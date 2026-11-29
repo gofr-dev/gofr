@@ -865,19 +865,19 @@ func TestClient_retryConnect(t *testing.T) {
 		{
 			name: "successful connection on first attempt",
 			setupMocks: func(client *Client, mockNATSConnector *MockConnector, mockJSCreator *MockJetStreamCreator,
-					mockConn *MockConnInterface, mockJS *MockJetStream) {
+				mockConn *MockConnInterface, mockJS *MockJetStream) {
 				gomock.InOrder(
 					mockNATSConnector.EXPECT().Connect(client.Config.Server, gomock.Any()).
 						Return(mockConn, nil).MaxTimes(1),
-						mockJSCreator.EXPECT().New(mockConn).Return(mockJS, nil).MaxTimes(1),
-					)
+					mockJSCreator.EXPECT().New(mockConn).Return(mockJS, nil).MaxTimes(1),
+				)
 			},
 			connSuccess: true,
 		},
 		{
 			name: "successful connection after retries",
 			setupMocks: func(client *Client, mockNATSConnector *MockConnector, mockJSCreator *MockJetStreamCreator,
-					mockConn *MockConnInterface, mockJS *MockJetStream) {
+				mockConn *MockConnInterface, mockJS *MockJetStream) {
 				gomock.InOrder(
 					// First attempt fails
 					mockNATSConnector.EXPECT().Connect(client.Config.Server, gomock.Any()).
@@ -885,15 +885,15 @@ func TestClient_retryConnect(t *testing.T) {
 					// Second attempt succeeds
 					mockNATSConnector.EXPECT().Connect(client.Config.Server, gomock.Any()).
 						Return(mockConn, nil).MaxTimes(1),
-						mockJSCreator.EXPECT().New(mockConn).
-							Return(mockJS, nil),
-					)
+					mockJSCreator.EXPECT().New(mockConn).
+						Return(mockJS, nil),
+				)
 			},
 		},
 		{
 			name: "JetStream creation fails after successful connection",
 			setupMocks: func(client *Client, mockNATSConnector *MockConnector, mockJSCreator *MockJetStreamCreator,
-					mockConn *MockConnInterface, mockJS *MockJetStream) {
+				mockConn *MockConnInterface, mockJS *MockJetStream) {
 				gomock.InOrder(
 					// Connection succeeds but JetStream creation fails
 					mockNATSConnector.EXPECT().Connect(client.Config.Server, gomock.Any()).Return(mockConn, nil),
@@ -902,7 +902,7 @@ func TestClient_retryConnect(t *testing.T) {
 					// Retry succeeds
 					mockNATSConnector.EXPECT().Connect(client.Config.Server, gomock.Any()).Return(mockConn, nil),
 					mockJSCreator.EXPECT().New(mockConn).Return(mockJS, nil),
-					)
+				)
 			},
 		},
 	}
@@ -985,33 +985,33 @@ func TestClient_establishConnection(t *testing.T) {
 		{
 			name: "successful connection",
 			setupMocks: func(client *Client, mockNATSConnector *MockConnector, _ *MockJetStreamCreator,
-					_ *MockConnInterface, mockJS *MockJetStream) {
+				_ *MockConnInterface, mockJS *MockJetStream) {
 				gomock.InOrder(
-						mockNATSConnector.EXPECT().Connect(client.Config.Server, gomock.Any()).
-							Return(mockConn, nil),
-						mockJSCreator.EXPECT().New(mockConn).Return(mockJS, nil),
-					)
+					mockNATSConnector.EXPECT().Connect(client.Config.Server, gomock.Any()).
+						Return(mockConn, nil),
+					mockJSCreator.EXPECT().New(mockConn).Return(mockJS, nil),
+				)
 			},
 			wantErr: nil,
 		},
 		{
 			name: "connection failure",
 			setupMocks: func(client *Client, mockNATSConnector *MockConnector, _ *MockJetStreamCreator,
-					_ *MockConnInterface, _ *MockJetStream) {
-					mockNATSConnector.EXPECT().Connect(client.Config.Server, gomock.Any()).
-						Return(nil, errConnectionError)
+				_ *MockConnInterface, _ *MockJetStream) {
+				mockNATSConnector.EXPECT().Connect(client.Config.Server, gomock.Any()).
+					Return(nil, errConnectionError)
 			},
 			wantErr: errConnectionError,
 		},
 		{
 			name: "connected without a jetstream context",
 			setupMocks: func(client *Client, mockNATSConnector *MockConnector, mockJSCreator *MockJetStreamCreator,
-					mockConn *MockConnInterface, _ *MockJetStream) {
+				mockConn *MockConnInterface, _ *MockJetStream) {
 				gomock.InOrder(
-						mockNATSConnector.EXPECT().Connect(client.Config.Server, gomock.Any()).
-							Return(mockConn, nil),
-						mockJSCreator.EXPECT().New(mockConn).Return(nil, nil),
-					)
+					mockNATSConnector.EXPECT().Connect(client.Config.Server, gomock.Any()).
+						Return(mockConn, nil),
+					mockJSCreator.EXPECT().New(mockConn).Return(nil, nil),
+				)
 			},
 			wantErr: errJetStreamNotConfigured,
 		},
