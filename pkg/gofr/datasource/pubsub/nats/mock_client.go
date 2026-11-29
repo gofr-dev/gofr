@@ -95,7 +95,7 @@ func (m *MockConnInterface) Status() nats.Status {
 // Status indicates an expected call of Status.
 func (mr *MockConnInterfaceMockRecorder) Status() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mn.mock, "Status", reflect.TypeOf((*MockConnInterface)(nil).Status))
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Status", reflect.TypeOf((*MockConnInterface)(nil).Status))
 }
 
 // MockNATSConnector is a mock of Connector interface.
@@ -364,20 +364,6 @@ func (mr *MockConnectionManagerInterfaceMockRecorder) Health() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Health", reflect.TypeOf((*MockConnectionManagerInterface)(nil).Health))
 }
 
-// IsConnected mocks base method.
-func (m *MockConnectionManagerInterface) isConnected() bool {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "isConnected")
-	ret0, _ := ret[0].(bool)
-	return ret0
-}
-
-// IsConnected indicates an expected call of IsConnected.
-func (mr *MockConnectionManagerInterfaceMockRecorder) IsConnected() *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "isConnected", reflect.TypeOf((*MockConnectionManagerInterface)(nil).isConnected))
-}
-
 // Publish mocks base method.
 func (m *MockConnectionManagerInterface) Publish(ctx context.Context, subject string, message []byte, metrics Metrics) error {
 	m.ctrl.T.Helper()
@@ -392,16 +378,21 @@ func (mr *MockConnectionManagerInterfaceMockRecorder) Publish(ctx, subject, mess
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Publish", reflect.TypeOf((*MockConnectionManagerInterface)(nil).Publish), ctx, subject, message, metrics)
 }
 
-// jetStream mocks base method.
-func (m *MockConnectionManagerInterface) JetStream() (jetstream.JetStream, error) {
+// IsConnected mocks base method.
+func (m *MockConnectionManagerInterface) isConnected() bool {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "jetStream")
-	ret0, _ := ret[0].(jetstream.JetStream)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
+	ret := m.ctrl.Call(m, "isConnected")
+	ret0, _ := ret[0].(bool)
+	return ret0
 }
 
-// JetStream mocks base method.
+// IsConnected indicates an expected call of IsConnected.
+func (mr *MockConnectionManagerInterfaceMockRecorder) IsConnected() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "isConnected", reflect.TypeOf((*MockConnectionManagerInterface)(nil).isConnected))
+}
+
+// jetStream mocks base method.
 func (m *MockConnectionManagerInterface) jetStream() (jetstream.JetStream, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "jStream")
@@ -410,9 +401,19 @@ func (m *MockConnectionManagerInterface) jetStream() (jetstream.JetStream, error
 	return ret0, ret1
 }
 
+// JetStream mocks base method.
+func (m *MockConnectionManagerInterface) JetStream() (jetstream.JetStream, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "jetStream")
+	ret0, _ := ret[0].(jetstream.JetStream)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// JetStream indicates an expected call of JetStream.
 func (mr *MockConnectionManagerInterfaceMockRecorder) JetStream() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "jStream", reflect.TypeOf((*MockConnectionManagerInterface)(nil).jetStream))
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "jetStream", reflect.TypeOf((*MockConnectionManagerInterface)(nil).jetStream))
 }
 
 // MockSubscriptionManagerInterface is a mock of SubscriptionManagerInterface interface.
