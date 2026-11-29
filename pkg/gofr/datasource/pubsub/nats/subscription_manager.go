@@ -32,7 +32,6 @@ func (sm *SubscriptionManager) Subscribe(
 	topic string,
 	js jetstream.JetStream,
 	cfg *Config,
-	logger pubsub.Logger,
 	metrics Metrics) (*pubsub.Message, error) {
 	metrics.IncrementCounter(ctx, "app_pubsub_subscribe_total_count", "topic", topic)
 
@@ -45,14 +44,21 @@ func (sm *SubscriptionManager) Subscribe(
 		return nil, err
 	}
 
-	msgs, err := cons.Fetch(1, jetstream.FetchMaxWait(cfg.MaxWait))
+	// The fetch is bounded by ctx as well as MaxWait, so a canceled context
+	// interrupts it at once instead of waiting out the window.
+	fetchCtx, cancel := context.WithTimeout(ctx, cfg.MaxWait)
+	defer cancel()
+
+	msgs, err := cons.Fetch(1, jetstream.FetchContext(fetchCtx))
 	if err != nil {
-		logger.Errorf("Error fetching messages for topic %s: %v", topic, err)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 
 		return nil, err
 	}
 
-	return sm.messageFromBatch(ctx, msgs, topic, logger, metrics)
+	return sm.messageFromBatch(ctx, fetchCtx, msgs, topic, metrics)
 }
 
 func (*SubscriptionManager) validateSubscribePrerequisites(js jetstream.JetStream, cfg *Config) error {
@@ -105,7 +111,7 @@ func (*SubscriptionManager) createOrUpdateConsumer(
 // messageFromBatch returns the fetched message, or nil when nothing arrived
 // before the fetch wait expired.
 func (sm *SubscriptionManager) messageFromBatch(
-	ctx context.Context, msgs jetstream.MessageBatch, topic string, logger pubsub.Logger, metrics Metrics) (*pubsub.Message, error) {
+	ctx context.Context, fetchCtx context.Context, msgs jetstream.MessageBatch, topic string, metrics Metrics) (*pubsub.Message, error) {
 	for msg := range msgs.Messages() {
 		metrics.IncrementCounter(ctx, "app_pubsub_subscribe_success_count", "topic", topic)
 
@@ -113,7 +119,10 @@ func (sm *SubscriptionManager) messageFromBatch(
 	}
 
 	if err := msgs.Error(); err != nil {
-		logger.Errorf("Error in message batch for topic %s: %v", topic, err)
+		if fetchCtx.Err() != nil && ctx.Err() == nil {
+			// MaxWait elapsed with no message: an idle topic, not an error.
+			return nil, nil
+		}
 
 		return nil, err
 	}
