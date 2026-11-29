@@ -327,6 +327,31 @@ func TestDB_SelectSingleColumnScanError(t *testing.T) {
 	assert.Equal(t, []int{1, 3}, ids)
 }
 
+func TestDB_SelectSingleRowScanError(t *testing.T) {
+	type user struct {
+		Name  string
+		ID    int
+		Image string `db:"image_url"`
+	}
+
+	u := user{}
+
+	out := testutil.StderrOutputForFunc(func() {
+		db, mock := getDB(t, logging.INFO)
+		defer db.DB.Close()
+
+		mock.ExpectQuery("select 1 user").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "name", "image_url"}).
+				AddRow(2, nil, "img"))
+		setupMetrics(t, db, gomock.Any())
+
+		db.Select(t.Context(), &u, "select 1 user")
+	})
+
+	assert.Contains(t, out, "error scanning row:")
+	assert.Equal(t, user{}, u)
+}
+
 func TestDB_SelectSliceRowsClosed(t *testing.T) {
 	db, mock := getDB(t, logging.INFO)
 	defer db.DB.Close()

@@ -342,14 +342,14 @@ func (d *DB) selectSlice(ctx context.Context, query string, args []any, rvo, rv 
 		val := reflect.New(rv.Type().Elem())
 
 		if rv.Type().Elem().Kind() == reflect.Struct {
-			if err := d.rowsToStruct(rows, val); err != nil {
-				continue
-			}
+			err = d.rowsToStruct(rows, val)
 		} else {
-			if err := rows.Scan(val.Interface()); err != nil {
-				d.logger.Errorf("error scanning row: %v", err)
-				continue
-			}
+			err = rows.Scan(val.Interface())
+		}
+
+		if err != nil {
+			d.logger.Errorf("error scanning row: %v", err)
+			continue
 		}
 
 		rv = reflect.Append(rv, val.Elem())
@@ -375,7 +375,9 @@ func (d *DB) selectStruct(ctx context.Context, query string, args []any, rv refl
 	defer rows.Close()
 
 	for rows.Next() {
-		_ = d.rowsToStruct(rows, rv)
+		if err := d.rowsToStruct(rows, rv); err != nil {
+			d.logger.Errorf("error scanning row: %v", err)
+		}
 	}
 
 	if rows.Err() != nil {
@@ -384,7 +386,7 @@ func (d *DB) selectStruct(ctx context.Context, query string, args []any, rv refl
 	}
 }
 
-func (d *DB) rowsToStruct(rows *sql.Rows, vo reflect.Value) error {
+func (*DB) rowsToStruct(rows *sql.Rows, vo reflect.Value) error {
 	v := vo
 	if vo.Kind() == reflect.Pointer {
 		v = vo.Elem()
@@ -408,12 +410,15 @@ func (d *DB) rowsToStruct(rows *sql.Rows, vo reflect.Value) error {
 		fieldNameIndex[name] = i
 	}
 
+	tmp := reflect.New(v.Type()).Elem()
+	tmp.Set(v)
+
 	fields := []any{}
 	columns, _ := rows.Columns()
 
 	for _, c := range columns {
 		if i, ok := fieldNameIndex[c]; ok {
-			fields = append(fields, v.Field(i).Addr().Interface())
+			fields = append(fields, tmp.Field(i).Addr().Interface())
 		} else {
 			var i any
 
@@ -422,12 +427,11 @@ func (d *DB) rowsToStruct(rows *sql.Rows, vo reflect.Value) error {
 	}
 
 	if err := rows.Scan(fields...); err != nil {
-		d.logger.Errorf("error scanning row: %v", err)
 		return err
 	}
 
-	if vo.CanSet() {
-		vo.Set(v)
+	if v.CanSet() {
+		v.Set(tmp)
 	}
 
 	return nil
