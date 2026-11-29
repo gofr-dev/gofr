@@ -276,6 +276,57 @@ func TestDB_SelectMultiRowMultiColumnWithTags(t *testing.T) {
 	}, users, "TEST Failed.\n")
 }
 
+func TestDB_SelectStructSliceScanError(t *testing.T) {
+	type user struct {
+		Name  string
+		ID    int
+		Image string `db:"image_url"`
+	}
+
+	users := []user{}
+
+	out := testutil.StderrOutputForFunc(func() {
+		db, mock := getDB(t, logging.INFO)
+		defer db.DB.Close()
+
+		mock.ExpectQuery("select users").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "name", "image_url"}).
+				AddRow("1", "Vikash", "http://via.placeholder.com/150").
+				AddRow("2", nil, "http://via.placeholder.com/200").
+				AddRow("3", "Gofr", "http://via.placeholder.com/300"))
+		setupMetrics(t, db, gomock.Any())
+
+		db.Select(t.Context(), &users, "select users")
+	})
+
+	assert.Contains(t, out, "error scanning row:")
+	assert.Equal(t, []user{
+		{Name: "Vikash", ID: 1, Image: "http://via.placeholder.com/150"},
+		{Name: "Gofr", ID: 3, Image: "http://via.placeholder.com/300"},
+	}, users)
+}
+
+func TestDB_SelectSingleColumnScanError(t *testing.T) {
+	ids := make([]int, 0)
+
+	out := testutil.StderrOutputForFunc(func() {
+		db, mock := getDB(t, logging.INFO)
+		defer db.DB.Close()
+
+		mock.ExpectQuery("select id from users").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).
+				AddRow(1).
+				AddRow(nil).
+				AddRow(3))
+		setupMetrics(t, db, gomock.Any())
+
+		db.Select(t.Context(), &ids, "select id from users")
+	})
+
+	assert.Contains(t, out, "error scanning row:")
+	assert.Equal(t, []int{1, 3}, ids)
+}
+
 func TestDB_SelectSliceRowsClosed(t *testing.T) {
 	db, mock := getDB(t, logging.INFO)
 	defer db.DB.Close()

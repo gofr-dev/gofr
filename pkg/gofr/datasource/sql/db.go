@@ -342,9 +342,14 @@ func (d *DB) selectSlice(ctx context.Context, query string, args []any, rvo, rv 
 		val := reflect.New(rv.Type().Elem())
 
 		if rv.Type().Elem().Kind() == reflect.Struct {
-			d.rowsToStruct(rows, val)
+			if err := d.rowsToStruct(rows, val); err != nil {
+				continue
+			}
 		} else {
-			_ = rows.Scan(val.Interface())
+			if err := rows.Scan(val.Interface()); err != nil {
+				d.logger.Errorf("error scanning row: %v", err)
+				continue
+			}
 		}
 
 		rv = reflect.Append(rv, val.Elem())
@@ -370,7 +375,7 @@ func (d *DB) selectStruct(ctx context.Context, query string, args []any, rv refl
 	defer rows.Close()
 
 	for rows.Next() {
-		d.rowsToStruct(rows, rv)
+		_ = d.rowsToStruct(rows, rv)
 	}
 
 	if rows.Err() != nil {
@@ -379,7 +384,7 @@ func (d *DB) selectStruct(ctx context.Context, query string, args []any, rv refl
 	}
 }
 
-func (*DB) rowsToStruct(rows *sql.Rows, vo reflect.Value) {
+func (d *DB) rowsToStruct(rows *sql.Rows, vo reflect.Value) error {
 	v := vo
 	if vo.Kind() == reflect.Pointer {
 		v = vo.Elem()
@@ -416,11 +421,16 @@ func (*DB) rowsToStruct(rows *sql.Rows, vo reflect.Value) {
 		}
 	}
 
-	_ = rows.Scan(fields...)
+	if err := rows.Scan(fields...); err != nil {
+		d.logger.Errorf("error scanning row: %v", err)
+		return err
+	}
 
 	if vo.CanSet() {
 		vo.Set(v)
 	}
+
+	return nil
 }
 
 var matchFirstCap = regexp.MustCompile("(.)([A-Z][a-z]+)")
