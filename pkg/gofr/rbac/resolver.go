@@ -262,8 +262,8 @@ func (c *Config) resolve(methodUpper, path string) (*EndpointMapping, bool) {
 // the ordered rule scan. When allowPublicPatternExact is false, exact hits on public mux patterns
 // are skipped and execution falls through to the ordered scan.
 func (c *Config) resolveEndpointInternal(methodUpper, path string, allowPublicPatternExact bool) (*EndpointMapping, bool) {
-	for _, key := range []string{methodUpper + ":" + path, "*:" + path} {
-		if endpoint, isPublic := c.getExactEndpoint(key); endpoint != nil {
+	for _, method := range [...]string{methodUpper, "*"} {
+		if endpoint, isPublic := c.getExactEndpoint(method + ":" + path); endpoint != nil {
 			if !isPublic || allowPublicPatternExact || !isMuxPattern(endpoint.Path) {
 				return endpoint, isPublic
 			}
