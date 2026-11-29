@@ -46,7 +46,7 @@ func TestNATSClient_Publish(t *testing.T) {
 
 	// Set up expected calls
 	gomock.InOrder(
-		mockConnManager.EXPECT().IsConnected().Return(true),
+		mockConnManager.EXPECT().isConnected().Return(true),
 		mockConnManager.EXPECT().Publish(ctx, subject, message, mockMetrics).Return(nil),
 	)
 
@@ -93,10 +93,10 @@ func TestNATSClient_PublishError(t *testing.T) {
 			expErr: errClientNotConnected},
 		{name: "not connected to NATS server", client: &Client{connManager: mockConnManager},
 			mockCall: func(mockConn *MockConnectionManagerInterface) {
-				mockConn.EXPECT().IsConnected().Return(false)
+				mockConn.EXPECT().isConnected().Return(false)
 			}, expErr: errClientNotConnected},
 		{name: "err in publishing", client: client, mockCall: func(mockConn *MockConnectionManagerInterface) {
-			mockConn.EXPECT().IsConnected().Return(true)
+			mockConn.EXPECT().isConnected().Return(true)
 			mockConn.EXPECT().Publish(gomock.Any(), subject, message, mockMetrics).Return(errPublishError)
 		}, expErr: errPublishError},
 	}
@@ -143,11 +143,11 @@ func TestNATSClient_SubscribeSuccess(t *testing.T) {
 		Value: []byte("test message"),
 	}
 
-	mockConnManager.EXPECT().IsConnected().Return(true)
-	mockConnManager.EXPECT().JetStream().Return(mockJetStream, nil).AnyTimes()
+	mockConnManager.EXPECT().isConnected().Return(true)
+	mockConnManager.EXPECT().jetStream().Return(mockJetStream, nil).AnyTimes()
 
 	mockSubManager.EXPECT().
-		Subscribe(ctx, "test-subject", mockJetStream, gomock.Any(), gomock.Any(), gomock.Any()).
+		Subscribe(ctx, "test-subject", mockJetStream, gomock.Any(), gomock.Any()).
 		Return(expectedMsg, nil)
 
 	msg, err := client.Subscribe(ctx, "test-subject")
@@ -182,11 +182,11 @@ func TestNATSClient_SubscribeError(t *testing.T) {
 	ctx := t.Context()
 	expectedErr := errSubscriptionError
 
-	mockConnManager.EXPECT().IsConnected().Return(true)
-	mockConnManager.EXPECT().JetStream().Return(mockJetStream, nil).AnyTimes()
+	mockConnManager.EXPECT().isConnected().Return(true)
+	mockConnManager.EXPECT().jetStream().Return(mockJetStream, nil).AnyTimes()
 
 	mockSubManager.EXPECT().
-		Subscribe(ctx, "test-subject", mockJetStream, gomock.Any(), gomock.Any(), gomock.Any()).
+		Subscribe(ctx, "test-subject", mockJetStream, gomock.Any(), gomock.Any()).
 		Return(nil, expectedErr)
 
 	msg, err := client.Subscribe(ctx, "test-subject")
@@ -280,7 +280,7 @@ func TestNATSClient_DeleteTopic(t *testing.T) {
 
 	ctx := t.Context()
 	gomock.InOrder(
-		mockConnManager.EXPECT().IsConnected().Return(true),
+		mockConnManager.EXPECT().isConnected().Return(true),
 		mockStreamManager.EXPECT().DeleteStream(ctx, "test-topic").Return(nil),
 	)
 
@@ -306,7 +306,7 @@ func TestNATSClient_DeleteTopic_Error(t *testing.T) {
 	expectedErr := errFailedToDeleteStream
 
 	gomock.InOrder(
-		mockConnManager.EXPECT().IsConnected().Return(true),
+		mockConnManager.EXPECT().isConnected().Return(true),
 		mockStreamManager.EXPECT().DeleteStream(ctx, "test-topic").Return(expectedErr),
 	)
 
@@ -330,7 +330,7 @@ func TestNATSClient_CreateTopic(t *testing.T) {
 
 	ctx := t.Context()
 
-	mockConnManager.EXPECT().IsConnected().Return(true)
+	mockConnManager.EXPECT().isConnected().Return(true)
 	mockStreamManager.EXPECT().
 		CreateStream(ctx, &StreamConfig{
 			Stream:   "test-topic",
@@ -347,7 +347,7 @@ func TestClient_Connect(t *testing.T) {
 
 	// Create mocks
 	mockLogger := logging.NewMockLogger(logging.DEBUG)
-	mockNATSConnector := NewMockNATSConnector(ctrl)
+	mockNATSConnector := NewMockConnector(ctrl)
 	mockJSCreator := NewMockJetStreamCreator(ctrl)
 	mockConn := NewMockConnInterface(ctrl)
 	mockJS := NewMockJetStream(ctrl)
@@ -538,7 +538,7 @@ func createTestConfig() *Config {
 }
 
 func setupCommonExpectations(mocks *testMocks) {
-	mocks.connManager.EXPECT().JetStream().Return(mocks.jetStream, nil).AnyTimes()
+	mocks.connManager.EXPECT().jetStream().Return(mocks.jetStream, nil).AnyTimes()
 	mocks.subManager.EXPECT().Close().Times(1)
 	mocks.connManager.EXPECT().Close(gomock.Any()).AnyTimes()
 }
@@ -763,7 +763,7 @@ func TestClient_CreateStream(t *testing.T) {
 		Subjects: []string{"test-subject"},
 	}
 
-	mockConnManager.EXPECT().IsConnected().Return(true)
+	mockConnManager.EXPECT().isConnected().Return(true)
 	mockStreamManager.EXPECT().CreateStream(gomock.Any(), &cfg).Return(nil)
 
 	err := client.CreateStream(t.Context(), &cfg)
@@ -781,7 +781,7 @@ func TestClient_DeleteStream(t *testing.T) {
 		streamManager: mockStreamManager,
 	}
 
-	mockConnManager.EXPECT().IsConnected().Return(true)
+	mockConnManager.EXPECT().isConnected().Return(true)
 	mockStreamManager.EXPECT().DeleteStream(gomock.Any(), "test-stream").Return(nil)
 
 	err := client.DeleteStream(t.Context(), "test-stream")
@@ -805,7 +805,7 @@ func TestClient_CreateOrUpdateStream(t *testing.T) {
 		Subjects: []string{"test-subject"},
 	}
 
-	mockConnManager.EXPECT().IsConnected().Return(true)
+	mockConnManager.EXPECT().isConnected().Return(true)
 	mockStreamManager.EXPECT().CreateOrUpdateStream(gomock.Any(), &cfg).Return(mockStream, nil)
 
 	stream, err := client.CreateOrUpdateStream(t.Context(), &cfg)
@@ -828,9 +828,9 @@ func Test_checkClient(t *testing.T) {
 		{name: "nil client", client: nil, expErr: errClientNotConnected},
 		{name: "nil connManager", client: &Client{connManager: nil}, expErr: errClientNotConnected},
 		{name: "not connected to NATS server", client: &Client{connManager: mockConn},
-			mockCall: mockConn.EXPECT().IsConnected().Return(false), expErr: errClientNotConnected},
+			mockCall: mockConn.EXPECT().isConnected().Return(false), expErr: errClientNotConnected},
 		{name: "valid client", client: &Client{connManager: mockConn},
-			mockCall: mockConn.EXPECT().IsConnected().Return(true), expErr: nil},
+			mockCall: mockConn.EXPECT().isConnected().Return(true), expErr: nil},
 	}
 
 	for i, tt := range tests {
@@ -846,7 +846,7 @@ func TestClient_retryConnect(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
-	mockNATSConnector := NewMockNATSConnector(ctrl)
+	mockNATSConnector := NewMockConnector(ctrl)
 	mockJSCreator := NewMockJetStreamCreator(ctrl)
 	mockConn := NewMockConnInterface(ctrl)
 	mockJS := NewMockJetStream(ctrl)
@@ -859,25 +859,25 @@ func TestClient_retryConnect(t *testing.T) {
 
 	tests := []struct {
 		name        string
-		setupMocks  func(*Client, *MockNATSConnector, *MockJetStreamCreator, *MockConnInterface, *MockJetStream)
+		setupMocks  func(*Client, *MockConnector, *MockJetStreamCreator, *MockConnInterface, *MockJetStream)
 		connSuccess bool
 	}{
 		{
 			name: "successful connection on first attempt",
-			setupMocks: func(client *Client, mockNATSConnector *MockNATSConnector, mockJSCreator *MockJetStreamCreator,
-				mockConn *MockConnInterface, mockJS *MockJetStream) {
+			setupMocks: func(client *Client, mockNATSConnector *MockConnector, mockJSCreator *MockJetStreamCreator,
+					mockConn *MockConnInterface, mockJS *MockJetStream) {
 				gomock.InOrder(
 					mockNATSConnector.EXPECT().Connect(client.Config.Server, gomock.Any()).
 						Return(mockConn, nil).MaxTimes(1),
-					mockJSCreator.EXPECT().New(mockConn).Return(mockJS, nil).MaxTimes(1),
-				)
+						mockJSCreator.EXPECT().New(mockConn).Return(mockJS, nil).MaxTimes(1),
+					)
 			},
 			connSuccess: true,
 		},
 		{
 			name: "successful connection after retries",
-			setupMocks: func(client *Client, mockNATSConnector *MockNATSConnector, mockJSCreator *MockJetStreamCreator,
-				mockConn *MockConnInterface, mockJS *MockJetStream) {
+			setupMocks: func(client *Client, mockNATSConnector *MockConnector, mockJSCreator *MockJetStreamCreator,
+					mockConn *MockConnInterface, mockJS *MockJetStream) {
 				gomock.InOrder(
 					// First attempt fails
 					mockNATSConnector.EXPECT().Connect(client.Config.Server, gomock.Any()).
@@ -885,15 +885,15 @@ func TestClient_retryConnect(t *testing.T) {
 					// Second attempt succeeds
 					mockNATSConnector.EXPECT().Connect(client.Config.Server, gomock.Any()).
 						Return(mockConn, nil).MaxTimes(1),
-					mockJSCreator.EXPECT().New(mockConn).
-						Return(mockJS, nil),
-				)
+						mockJSCreator.EXPECT().New(mockConn).
+							Return(mockJS, nil),
+					)
 			},
 		},
 		{
 			name: "JetStream creation fails after successful connection",
-			setupMocks: func(client *Client, mockNATSConnector *MockNATSConnector, mockJSCreator *MockJetStreamCreator,
-				mockConn *MockConnInterface, mockJS *MockJetStream) {
+			setupMocks: func(client *Client, mockNATSConnector *MockConnector, mockJSCreator *MockJetStreamCreator,
+					mockConn *MockConnInterface, mockJS *MockJetStream) {
 				gomock.InOrder(
 					// Connection succeeds but JetStream creation fails
 					mockNATSConnector.EXPECT().Connect(client.Config.Server, gomock.Any()).Return(mockConn, nil),
@@ -902,7 +902,7 @@ func TestClient_retryConnect(t *testing.T) {
 					// Retry succeeds
 					mockNATSConnector.EXPECT().Connect(client.Config.Server, gomock.Any()).Return(mockConn, nil),
 					mockJSCreator.EXPECT().New(mockConn).Return(mockJS, nil),
-				)
+					)
 			},
 		},
 	}
@@ -962,7 +962,7 @@ func TestClient_establishConnection(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
-	mockNATSConnector := NewMockNATSConnector(ctrl)
+	mockNATSConnector := NewMockConnector(ctrl)
 	mockJSCreator := NewMockJetStreamCreator(ctrl)
 	mockConn := NewMockConnInterface(ctrl)
 	mockJS := NewMockJetStream(ctrl)
@@ -979,39 +979,39 @@ func TestClient_establishConnection(t *testing.T) {
 	tests := []struct {
 		name       string
 		client     *Client
-		setupMocks func(*Client, *MockNATSConnector, *MockJetStreamCreator, *MockConnInterface, *MockJetStream)
+		setupMocks func(*Client, *MockConnector, *MockJetStreamCreator, *MockConnInterface, *MockJetStream)
 		wantErr    error
 	}{
 		{
 			name: "successful connection",
-			setupMocks: func(client *Client, mockNATSConnector *MockNATSConnector, _ *MockJetStreamCreator,
-				_ *MockConnInterface, mockJS *MockJetStream) {
+			setupMocks: func(client *Client, mockNATSConnector *MockConnector, _ *MockJetStreamCreator,
+					_ *MockConnInterface, mockJS *MockJetStream) {
 				gomock.InOrder(
-					mockNATSConnector.EXPECT().Connect(client.Config.Server, gomock.Any()).
-						Return(mockConn, nil),
-					mockJSCreator.EXPECT().New(mockConn).Return(mockJS, nil),
-				)
+						mockNATSConnector.EXPECT().Connect(client.Config.Server, gomock.Any()).
+							Return(mockConn, nil),
+						mockJSCreator.EXPECT().New(mockConn).Return(mockJS, nil),
+					)
 			},
 			wantErr: nil,
 		},
 		{
 			name: "connection failure",
-			setupMocks: func(client *Client, mockNATSConnector *MockNATSConnector, _ *MockJetStreamCreator,
-				_ *MockConnInterface, _ *MockJetStream) {
-				mockNATSConnector.EXPECT().Connect(client.Config.Server, gomock.Any()).
-					Return(nil, errConnectionError)
+			setupMocks: func(client *Client, mockNATSConnector *MockConnector, _ *MockJetStreamCreator,
+					_ *MockConnInterface, _ *MockJetStream) {
+					mockNATSConnector.EXPECT().Connect(client.Config.Server, gomock.Any()).
+						Return(nil, errConnectionError)
 			},
 			wantErr: errConnectionError,
 		},
 		{
 			name: "connected without a jetstream context",
-			setupMocks: func(client *Client, mockNATSConnector *MockNATSConnector, mockJSCreator *MockJetStreamCreator,
-				mockConn *MockConnInterface, _ *MockJetStream) {
+			setupMocks: func(client *Client, mockNATSConnector *MockConnector, mockJSCreator *MockJetStreamCreator,
+					mockConn *MockConnInterface, _ *MockJetStream) {
 				gomock.InOrder(
-					mockNATSConnector.EXPECT().Connect(client.Config.Server, gomock.Any()).
-						Return(mockConn, nil),
-					mockJSCreator.EXPECT().New(mockConn).Return(nil, nil),
-				)
+						mockNATSConnector.EXPECT().Connect(client.Config.Server, gomock.Any()).
+							Return(mockConn, nil),
+						mockJSCreator.EXPECT().New(mockConn).Return(nil, nil),
+					)
 			},
 			wantErr: errJetStreamNotConfigured,
 		},
@@ -1060,8 +1060,8 @@ func TestClient_Query_Success(t *testing.T) {
 	expectedMessages := []byte("message1\nmessage2")
 
 	// Mock expectations
-	mockConnManager.EXPECT().IsConnected().Return(true)
-	mockConnManager.EXPECT().JetStream().Return(mockJetStream, nil)
+	mockConnManager.EXPECT().isConnected().Return(true)
+	mockConnManager.EXPECT().jetStream().Return(mockJetStream, nil)
 	mockJetStream.EXPECT().CreateOrUpdateConsumer(gomock.Any(),
 		"test-stream", gomock.Any()).Return(mockConsumer, nil)
 	mockConsumer.EXPECT().CachedInfo().AnyTimes().Return(&jetstream.ConsumerInfo{
@@ -1103,7 +1103,7 @@ func TestClient_Query_EmptyQuery(t *testing.T) {
 	defer ctrl.Finish()
 
 	mockConnManager := NewMockConnectionManagerInterface(ctrl)
-	mockConnManager.EXPECT().IsConnected().Return(true).AnyTimes()
+	mockConnManager.EXPECT().isConnected().Return(true).AnyTimes()
 
 	client := &Client{
 		connManager: mockConnManager,
@@ -1147,8 +1147,8 @@ func TestClient_Query_JetStreamError(t *testing.T) {
 
 	query := "test-subject"
 
-	mockConnManager.EXPECT().IsConnected().Return(true)
-	mockConnManager.EXPECT().JetStream().Return(nil, errJetStream)
+	mockConnManager.EXPECT().isConnected().Return(true)
+	mockConnManager.EXPECT().jetStream().Return(nil, errJetStream)
 
 	result, err := client.Query(t.Context(), query)
 
@@ -1177,8 +1177,8 @@ func TestClient_Query_ConsumerCreationError(t *testing.T) {
 
 	query := "test-subject"
 
-	mockConnManager.EXPECT().IsConnected().Return(true)
-	mockConnManager.EXPECT().JetStream().Return(mockJetStream, nil)
+	mockConnManager.EXPECT().isConnected().Return(true)
+	mockConnManager.EXPECT().jetStream().Return(mockJetStream, nil)
 	mockJetStream.EXPECT().CreateOrUpdateConsumer(gomock.Any(), "test-stream", gomock.Any()).
 		Return(nil, errConsumerCreationError)
 
@@ -1213,8 +1213,8 @@ func TestClient_Query_MessageFetchError(t *testing.T) {
 	query := "test-subject"
 
 	// Mock expectations
-	mockConnManager.EXPECT().IsConnected().Return(true)
-	mockConnManager.EXPECT().JetStream().Return(mockJetStream, nil)
+	mockConnManager.EXPECT().isConnected().Return(true)
+	mockConnManager.EXPECT().jetStream().Return(mockJetStream, nil)
 	mockJetStream.EXPECT().CreateOrUpdateConsumer(gomock.Any(),
 		"test-stream", gomock.Any()).Return(mockConsumer, nil)
 	mockConsumer.EXPECT().Fetch(gomock.Any(), gomock.Any()).Return(mockMessageBatch, errHandlerError)
@@ -1241,7 +1241,7 @@ func TestClient_Connect_Failures(t *testing.T) {
 		name string
 		cfg  Config
 		// setupMocks returns a channel that is closed once any background retry has done its work.
-		setupMocks func(connector *MockNATSConnector, creator *MockJetStreamCreator, conn *MockConnInterface,
+		setupMocks func(connector *MockConnector, creator *MockJetStreamCreator, conn *MockConnInterface,
 			js *MockJetStream) <-chan struct{}
 		expErr    error
 		expStderr string
@@ -1249,7 +1249,7 @@ func TestClient_Connect_Failures(t *testing.T) {
 		{
 			name: "invalid configuration is rejected before dialing",
 			cfg:  Config{},
-			setupMocks: func(*MockNATSConnector, *MockJetStreamCreator, *MockConnInterface, *MockJetStream) <-chan struct{} {
+			setupMocks: func(*MockConnector, *MockJetStreamCreator, *MockConnInterface, *MockJetStream) <-chan struct{} {
 				done := make(chan struct{})
 				close(done)
 
@@ -1261,7 +1261,7 @@ func TestClient_Connect_Failures(t *testing.T) {
 		{
 			name: "failed connection is reported and retried in the background",
 			cfg:  validConfig,
-			setupMocks: func(connector *MockNATSConnector, creator *MockJetStreamCreator, conn *MockConnInterface,
+			setupMocks: func(connector *MockConnector, creator *MockJetStreamCreator, conn *MockConnInterface,
 				js *MockJetStream) <-chan struct{} {
 				done := make(chan struct{})
 
@@ -1286,7 +1286,7 @@ func TestClient_Connect_Failures(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 
-			connector := NewMockNATSConnector(ctrl)
+			connector := NewMockConnector(ctrl)
 			creator := NewMockJetStreamCreator(ctrl)
 
 			done := tt.setupMocks(connector, creator, NewMockConnInterface(ctrl), NewMockJetStream(ctrl))
@@ -1332,7 +1332,7 @@ func TestClient_Subscribe_WaitsForConnection(t *testing.T) {
 		{
 			name: "not connected gives up after one wait",
 			setupMocks: func(connManager *MockConnectionManagerInterface, _ *MockSubscriptionManagerInterface, _ *MockJetStream) {
-				connManager.EXPECT().IsConnected().Return(false)
+				connManager.EXPECT().isConnected().Return(false)
 			},
 			expMsg: nil,
 			expErr: errClientNotConnected,
@@ -1341,12 +1341,12 @@ func TestClient_Subscribe_WaitsForConnection(t *testing.T) {
 			name: "missing jetstream is retried until available",
 			setupMocks: func(connManager *MockConnectionManagerInterface, subManager *MockSubscriptionManagerInterface,
 				js *MockJetStream) {
-				connManager.EXPECT().IsConnected().Return(true).Times(2)
+				connManager.EXPECT().isConnected().Return(true).Times(2)
 				gomock.InOrder(
-					connManager.EXPECT().JetStream().Return(nil, errJetStreamNotConfigured),
-					connManager.EXPECT().JetStream().Return(js, nil),
+					connManager.EXPECT().jetStream().Return(nil, errJetStreamNotConfigured),
+					connManager.EXPECT().jetStream().Return(js, nil),
 				)
-				subManager.EXPECT().Subscribe(gomock.Any(), "test-subject", js, gomock.Any(), gomock.Any(), gomock.Any()).
+				subManager.EXPECT().Subscribe(gomock.Any(), "test-subject", js, gomock.Any(), gomock.Any()).
 					Return(msg, nil)
 			},
 			expMsg: msg,
@@ -1387,14 +1387,14 @@ func TestClient_SubscribeWithHandler_Errors(t *testing.T) {
 		{
 			name: "jetstream unavailable",
 			setupMocks: func(connManager *MockConnectionManagerInterface, _ *MockJetStream) {
-				connManager.EXPECT().JetStream().Return(nil, errJetStreamNotConfigured)
+				connManager.EXPECT().jetStream().Return(nil, errJetStreamNotConfigured)
 			},
 			expErr: errJetStreamNotConfigured,
 		},
 		{
 			name: "consumer creation fails",
 			setupMocks: func(connManager *MockConnectionManagerInterface, js *MockJetStream) {
-				connManager.EXPECT().JetStream().Return(js, nil)
+				connManager.EXPECT().jetStream().Return(js, nil)
 				js.EXPECT().CreateOrUpdateConsumer(gomock.Any(), "test-stream", jetstream.ConsumerConfig{
 					Durable:       "test-consumer_orders_created",
 					AckPolicy:     jetstream.AckExplicitPolicy,
@@ -1454,7 +1454,7 @@ func TestClient_StreamOperations_NotConnected(t *testing.T) {
 			ctrl := gomock.NewController(t)
 
 			connManager := NewMockConnectionManagerInterface(ctrl)
-			connManager.EXPECT().IsConnected().Return(false)
+			connManager.EXPECT().isConnected().Return(false)
 
 			// A strict stream-manager mock: any call reaching it fails the test.
 			client := &Client{connManager: connManager, streamManager: NewMockStreamManagerInterface(ctrl)}
@@ -1470,7 +1470,7 @@ func TestNATSClient_CreateTopic_Migrations(t *testing.T) {
 	connManager := NewMockConnectionManagerInterface(ctrl)
 	streamManager := NewMockStreamManagerInterface(ctrl)
 
-	connManager.EXPECT().IsConnected().Return(true)
+	connManager.EXPECT().isConnected().Return(true)
 	streamManager.EXPECT().CreateStream(gomock.Any(), &StreamConfig{
 		Stream:    goFrNatsStreamName,
 		Subjects:  []string{goFrNatsStreamName},
