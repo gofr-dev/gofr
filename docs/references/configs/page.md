@@ -374,19 +374,19 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 - DB_TLS_CA_CERT
-- Path to CA certificate file for TLS connections. Required for **verify-ca** and **verify-full** SSL modes.
+- Path to CA certificate file for TLS connections, used by the **verify-ca** and **verify-full** SSL modes. MySQL/MariaDB only, except that the [pgx](/docs/datasources/pgx) module also applies it to PostgreSQL, Supabase and CockroachDB; see that page for which SSL modes use it there.
 - None
 
 ---
 
 - DB_TLS_CLIENT_CERT
-- Path to client certificate file for mutual TLS authentication.
+- Path to client certificate file for mutual TLS authentication. MySQL/MariaDB only, except that the [pgx](/docs/datasources/pgx) module also applies it to PostgreSQL, Supabase and CockroachDB.
 - None
 
 ---
 
 - DB_TLS_CLIENT_KEY
-- Path to client private key file for mutual TLS authentication.
+- Path to client private key file for mutual TLS authentication. MySQL/MariaDB only, except that the [pgx](/docs/datasources/pgx) module also applies it to PostgreSQL, Supabase and CockroachDB.
 - None
 
 ---

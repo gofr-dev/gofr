@@ -356,6 +356,11 @@ export const navigation = [
                 desc: "Learn how to connect to and interact with oracle database in GoFr."
             },
             {
+                title: "pgx (PostgreSQL)",
+                href: "/docs/datasources/pgx",
+                desc: "Run ctx.SQL over the pgx driver for PostgreSQL, Supabase and CockroachDB, with the same DB_* configuration."
+            },
+            {
                 title: "ScyllaDB",
                 href: "/docs/datasources/scylladb",
                 desc: "Learn how to connect to and interact with scylla database in GoFr."
