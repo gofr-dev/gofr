@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -354,54 +355,6 @@ func TestSQL_getDBConnectionString(t *testing.T) {
 			expOut: "user:password@tcp(host:3201)/test?charset=utf8mb4&parseTime=True&loc=Local&interpolateParams=true",
 		},
 		{
-			desc: "mysql dialect with unsafe charset big5 omits interpolateParams",
-			configs: &DBConfig{
-				Dialect: "mysql", HostName: "host", User: "user", Password: "password",
-				Port: "3201", Database: "test", Charset: "big5",
-			},
-			expOut: "user:password@tcp(host:3201)/test?charset=big5&parseTime=True&loc=Local",
-		},
-		{
-			desc: "mysql dialect with unsafe charset sjis omits interpolateParams",
-			configs: &DBConfig{
-				Dialect: "mysql", HostName: "host", User: "user", Password: "password",
-				Port: "3201", Database: "test", Charset: "sjis",
-			},
-			expOut: "user:password@tcp(host:3201)/test?charset=sjis&parseTime=True&loc=Local",
-		},
-		{
-			desc: "mysql dialect with unsafe charset gbk omits interpolateParams",
-			configs: &DBConfig{
-				Dialect: "mysql", HostName: "host", User: "user", Password: "password",
-				Port: "3201", Database: "test", Charset: "gbk",
-			},
-			expOut: "user:password@tcp(host:3201)/test?charset=gbk&parseTime=True&loc=Local",
-		},
-		{
-			desc: "mysql dialect with unsafe charset cp932 omits interpolateParams",
-			configs: &DBConfig{
-				Dialect: "mysql", HostName: "host", User: "user", Password: "password",
-				Port: "3201", Database: "test", Charset: "cp932",
-			},
-			expOut: "user:password@tcp(host:3201)/test?charset=cp932&parseTime=True&loc=Local",
-		},
-		{
-			desc: "mysql dialect with unsafe charset gb18030 omits interpolateParams",
-			configs: &DBConfig{
-				Dialect: "mysql", HostName: "host", User: "user", Password: "password",
-				Port: "3201", Database: "test", Charset: "gb18030",
-			},
-			expOut: "user:password@tcp(host:3201)/test?charset=gb18030&parseTime=True&loc=Local",
-		},
-		{
-			desc: "mysql dialect unsafe charset match is case-insensitive",
-			configs: &DBConfig{
-				Dialect: "mysql", HostName: "host", User: "user", Password: "password",
-				Port: "3201", Database: "test", Charset: "GBK",
-			},
-			expOut: "user:password@tcp(host:3201)/test?charset=GBK&parseTime=True&loc=Local",
-		},
-		{
 			desc: "postgresql dialect",
 			configs: &DBConfig{
 				Dialect:  "postgres",
@@ -462,6 +415,58 @@ func TestSQL_getDBConnectionString(t *testing.T) {
 
 			assert.Equal(t, tc.expOut, connString)
 			assert.Equal(t, tc.expErr, err)
+		})
+	}
+}
+
+func TestSQL_getDBConnectionString_UnsafeCharset(t *testing.T) {
+	const prefix = "user:password@tcp(host:3201)/test?charset="
+
+	mysqlCfg := func(charset string) *DBConfig {
+		return &DBConfig{
+			Dialect: "mysql", HostName: "host", User: "user", Password: "password",
+			Port: "3201", Database: "test", Charset: charset,
+		}
+	}
+
+	testCases := []struct {
+		desc    string
+		charset string
+		// interpolate is true when interpolateParams is expected in the DSN, i.e. the charset is safe.
+		interpolate bool
+	}{
+		{"single safe charset keeps interpolateParams", "utf8mb4", true},
+		{"safe fallback list keeps interpolateParams", "utf8,utf8mb4", true},
+		{"unsafe big5 omits interpolateParams", "big5", false},
+		{"unsafe sjis omits interpolateParams", "sjis", false},
+		{"unsafe gbk omits interpolateParams", "gbk", false},
+		{"unsafe cp932 omits interpolateParams", "cp932", false},
+		{"unsafe gb18030 omits interpolateParams", "gb18030", false},
+		{"unsafe match is case-insensitive", "GBK", false},
+		// The driver splits DB_CHARSET on commas and trims quotes before its own unsafe check, so an
+		// unsafe entry anywhere in the list, or a quoted one, must omit interpolateParams too.
+		{"unsafe entry at end of fallback list", "utf8mb4,gbk", false},
+		{"unsafe entry at start of fallback list", "gbk,utf8mb4", false},
+		{"single-quoted unsafe charset", "'gbk'", false},
+		{"double-quoted unsafe charset", `"gbk"`, false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			connString, err := getDBConnectionString(mysqlCfg(tc.charset))
+			require.NoError(t, err)
+
+			expOut := prefix + tc.charset + "&parseTime=True&loc=Local"
+			if tc.interpolate {
+				expOut += "&interpolateParams=true"
+			}
+
+			assert.Equal(t, expOut, connString)
+
+			// Cross-check against the driver: the DSN we build must parse, proving our
+			// interpolateParams decision agrees with the driver's unsafe-charset check.
+			_, parseErr := mysql.ParseDSN(connString)
+			assert.NoError(t, parseErr, "driver rejected the DSN we built for charset %q", tc.charset)
 		})
 	}
 }

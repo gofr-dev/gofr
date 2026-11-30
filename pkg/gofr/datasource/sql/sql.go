@@ -524,17 +524,22 @@ func getDBConnectionString(dbConfig *DBConfig) (string, error) {
 	}
 }
 
-// isUnsafeMySQLCharset reports whether charset is one go-sql-driver/mysql refuses to use with
-// interpolateParams: a backslash can appear inside a multi-byte character, so client-side
-// interpolation is unsafe. Keep the set in sync with the driver's unsafeCharsets (collations.go).
-// The match is case-insensitive and ignores surrounding space, like the driver.
+// isUnsafeMySQLCharset reports whether charset selects an encoding go-sql-driver/mysql refuses to
+// use with interpolateParams: a backslash can appear inside a multi-byte character, so client-side
+// interpolation is unsafe. DB_CHARSET may be a comma-separated fallback list, and the driver trims
+// spaces and surrounding quotes from each entry before its own check, so mirror that here: split on
+// commas and treat the list as unsafe when any entry is. Keep the set in sync with the driver's
+// unsafeCharsets (collations.go).
 func isUnsafeMySQLCharset(charset string) bool {
-	switch strings.ToLower(strings.TrimSpace(charset)) {
-	case "big5", "sjis", "gbk", "cp932", "gb18030":
-		return true
-	default:
-		return false
+	for _, cs := range strings.Split(charset, ",") {
+		cs = strings.ToLower(strings.Trim(strings.TrimSpace(cs), `'"`))
+		switch cs {
+		case "big5", "sjis", "gbk", "cp932", "gb18030":
+			return true
+		}
 	}
+
+	return false
 }
 
 func pushDBMetrics(database *DB, metrics Metrics) {
