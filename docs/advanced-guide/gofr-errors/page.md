@@ -194,9 +194,11 @@ includes GoFr's predefined errors, such as `ErrorEntityNotFound` or `ErrorInvali
 
 > [!WARNING]
 > A message is kept whenever the error declares a status code, so text you put in your own errors still reaches
-> clients. Custom `ResponseMarshaller` fields are NOT hidden either: when an error's message is replaced, its
-> custom fields are still returned as they are, so keep internal detail out of them. This option keeps unclassified
-> and database error text out of responses; it does not inspect what your own errors say.
+> clients, and so do its custom `ResponseMarshaller` fields. This option keeps unclassified and database error text
+> out of responses; it does not inspect what your own errors say.
+
+When an error's message is replaced, its custom `ResponseMarshaller` fields are dropped too, so the client receives
+only `{"message":"Internal Server Error"}`. An error that is not replaced keeps its custom fields.
 
 #### Example:
 ```go
@@ -226,9 +228,9 @@ With `HIDE_INTERNAL_ERRORS=true`, the response is:
 #### Where it applies
 
 - **HTTP responses:** errors returned by handlers and errors written by GoFr's middleware (authentication, rate
-  limiting, the `QUERY` content-type check). Only `message` changes: the status code stays the same, custom
-  `ResponseMarshaller` fields are still included, and a handler that returns data together with an error still
-  responds with 206 (Partial Content) and its data.
+  limiting, the `QUERY` content-type check). The status code stays the same, the custom `ResponseMarshaller`
+  fields of a replaced error are dropped, and a handler that returns data together with an error still responds
+  with 206 (Partial Content) and its data.
 - **SSE and NDJSON streams:** the terminal error frame says `{"error":"Internal Server Error"}` when the stream's
   source fails with such an error.
 - **GraphQL:** a resolver's error, or a panic in a resolver, appears in `errors[].message` as `Internal Server Error`.

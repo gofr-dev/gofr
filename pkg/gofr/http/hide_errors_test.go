@@ -16,6 +16,15 @@ import (
 
 var errDriverText = errors.New(`dial tcp 10.0.3.7:5432: connect: connection refused`)
 
+// marshaledDriverError declares no status code but adds custom fields that carry internal detail.
+type marshaledDriverError struct{}
+
+func (marshaledDriverError) Error() string { return errDriverText.Error() }
+
+func (marshaledDriverError) Response() map[string]any {
+	return map[string]any{"detail": "host=db.internal pwd=hunter2", "sqlstate": "28P01"}
+}
+
 // hideErrors turns HIDE_INTERNAL_ERRORS on or off for one test and restores the previous value.
 // The switch is process-wide, so tests that use it must not run in parallel.
 func hideErrors(t *testing.T, on bool) {
@@ -50,6 +59,10 @@ func TestResponder_HideInternalErrors(t *testing.T) {
 			`{"error":{"message":"dial tcp 10.0.3.7:5432: connect: connection refused","title":"Missing","code":404}}`},
 		{"206 with data hides the message", map[string]string{"id": "1"}, errDriverText, http.StatusPartialContent,
 			`{"error":{"message":"Internal Server Error"},"data":{"id":"1"}}`},
+		{"hidden error drops its custom fields", nil, marshaledDriverError{}, http.StatusInternalServerError,
+			`{"error":{"message":"Internal Server Error"}}`},
+		{"status 0 error drops its custom fields", nil, &CustomError{Code: 0, Message: errDriverText.Error(), Title: "pwd=hunter2"},
+			http.StatusInternalServerError, `{"error":{"message":"Internal Server Error"}}`},
 	}
 
 	hideErrors(t, true)
