@@ -65,14 +65,12 @@ type Config struct {
 	ClientID string
 	QoS      byte
 	Order    bool
-	// PublishRetained sets the MQTT retain flag on every published message, so the broker keeps
-	// the last message per topic and delivers it to subscribers that connect later.
-	PublishRetained bool
 	// Deprecated: use PublishRetained. Despite its name, RetrieveRetained sets the retain flag on
 	// every published message; it does not control receiving retained messages, which MQTT 3.1.1
-	// brokers always deliver to new subscribers. When Hostname is set, it also enables paho's ResumeSubs,
-	// which queues subscribe requests made while disconnected; PublishRetained does not.
+	// brokers always deliver to new subscribers. When Hostname is set, it also enables paho's
+	// ResumeSubs option, which PublishRetained does not.
 	RetrieveRetained bool
+	PublishRetained  bool // retain every published message; the broker keeps the last one per topic for later subscribers
 	KeepAlive        time.Duration
 	CloseTimeout     time.Duration
 }
@@ -88,10 +86,7 @@ type subscription struct {
 // New establishes a connection to MQTT Broker using the configs and return pubsub.MqttPublisherSubscriber
 // with more MQTT focused functionalities related to subscribing(push), unsubscribing and disconnecting from broker.
 func New(config *Config, logger Logger, metrics Metrics) *MQTT {
-	if config.RetrieveRetained {
-		logger.Warnf("MQTT_RETRIEVE_RETAINED (Config.RetrieveRetained) is deprecated: it sets the retain flag " +
-			"on every published message. Use MQTT_PUBLISH_RETAINED (Config.PublishRetained) instead.")
-	}
+	warnDeprecated(config, logger)
 
 	if config.Hostname == "" {
 		return getDefaultClient(config, logger, metrics)
@@ -254,6 +249,14 @@ func (m *MQTT) Publish(ctx context.Context, topic string, message []byte) error 
 	m.metrics.IncrementCounter(ctx, "app_pubsub_publish_success_count", "topic", topic)
 
 	return nil
+}
+
+// warnDeprecated logs a warning for each deprecated setting in config.
+func warnDeprecated(config *Config, logger Logger) {
+	if config.RetrieveRetained {
+		logger.Warnf("MQTT_RETRIEVE_RETAINED (Config.RetrieveRetained) is deprecated: it sets the retain flag " +
+			"on every published message. Use MQTT_PUBLISH_RETAINED (Config.PublishRetained) instead.")
+	}
 }
 
 // retainOnPublish reports whether published messages carry the retain flag. The deprecated

@@ -258,8 +258,17 @@ MQTT_PASSWORD=password   // authentication password
 MQTT_PUBLISH_RETAINED=false  // publish with the retain flag, so the broker keeps the last message per topic for later subscribers
 ```
 > **Note** : `MQTT_RETRIEVE_RETAINED` is deprecated. Despite its name, it sets the retain flag on every published message.
-> Use `MQTT_PUBLISH_RETAINED` instead; unlike the old key, it does not queue subscribe requests made while disconnected.
-> If either key is `true`, messages are retained. Retained messages stay on the broker until an empty retained message is published to the topic.
+> Use `MQTT_PUBLISH_RETAINED` instead. If either key is `true`, messages are retained.
+>
+> A retained message is delivered to every subscriber that connects later, including a GoFr app subscribed to the same topic,
+> so its handler runs on the last message again after each restart. Keep handlers idempotent; a redelivered retained message
+> has the metadata key `retained` set to `"true"`, so a handler can skip it.
+>
+> Turning the key off does not remove messages already retained. To remove one, publish an empty message to the topic with the
+> retain flag set, for example `mosquitto_pub -t <topic> -r -n`, or `Publish` an empty message while `MQTT_PUBLISH_RETAINED=true`.
+> Current subscribers receive that empty message.
+>
+> Do not enable `MQTT_PUBLISH_RETAINED` against the public broker used when `MQTT_HOST` is not set: every message would stay on it.
 > **Note** : If `MQTT_HOST` config is not provided, the application will connect to a public broker
 > {% new-tab-link title="EMQX Broker" href="https://www.emqx.com/en/mqtt/public-mqtt5-broker" /%}
 

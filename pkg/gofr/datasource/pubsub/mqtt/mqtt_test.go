@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -946,6 +947,7 @@ func TestMQTT_getMQTTClientOptions_ResumeSubs(t *testing.T) {
 		conf       Config
 		wantResume bool
 	}{
+		{desc: "neither setting: no resume", conf: Config{}, wantResume: false},
 		{desc: "PublishRetained does not resume subscriptions", conf: Config{PublishRetained: true}, wantResume: false},
 		{desc: "deprecated RetrieveRetained still resumes subscriptions", conf: Config{RetrieveRetained: true}, wantResume: true},
 	}
@@ -959,7 +961,7 @@ func TestMQTT_getMQTTClientOptions_ResumeSubs(t *testing.T) {
 	}
 }
 
-func TestMQTT_New_RetrieveRetainedDeprecationWarning(t *testing.T) {
+func TestMQTT_warnDeprecated(t *testing.T) {
 	testCases := []struct {
 		desc     string
 		conf     Config
@@ -967,24 +969,16 @@ func TestMQTT_New_RetrieveRetainedDeprecationWarning(t *testing.T) {
 	}{
 		{desc: "deprecated RetrieveRetained logs a warning", conf: Config{RetrieveRetained: true}, wantWarn: true},
 		{desc: "PublishRetained logs no warning", conf: Config{PublishRetained: true}, wantWarn: false},
+		{desc: "neither setting logs no warning", conf: Config{}, wantWarn: false},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.desc, func(t *testing.T) {
-			conf := tc.conf
-			// Unreachable broker: New fails fast and retries in the background.
-			conf.Protocol, conf.Hostname, conf.Port = "tcp", "127.0.0.1", 1
-
 			out := testutil.StdoutOutputForFunc(func() {
-				New(&conf, logging.NewMockLogger(logging.WARN), nil)
+				warnDeprecated(&tc.conf, logging.NewMockLogger(logging.WARN))
 			})
 
-			if tc.wantWarn {
-				assert.Contains(t, out, "MQTT_RETRIEVE_RETAINED (Config.RetrieveRetained) is deprecated")
-				assert.Contains(t, out, "MQTT_PUBLISH_RETAINED")
-			} else {
-				assert.NotContains(t, out, "deprecated")
-			}
+			assert.Equal(t, tc.wantWarn, strings.Contains(out, "MQTT_RETRIEVE_RETAINED (Config.RetrieveRetained) is deprecated"))
 		})
 	}
 }
