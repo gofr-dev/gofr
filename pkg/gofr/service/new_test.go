@@ -637,7 +637,7 @@ func TestNewHTTPService_CrossHostRedirect307DropsAPIKey(t *testing.T) {
 
 	otherURL := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
 
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Location", otherURL+"/landing")
 		w.WriteHeader(http.StatusTemporaryRedirect)
 	}))
@@ -676,7 +676,7 @@ func TestNewHTTPService_StopsAfterMaxRedirects(t *testing.T) {
 		resp.Body.Close()
 	}
 
-	assert.ErrorContains(t, err, "stopped after 10 redirects")
+	require.ErrorIs(t, err, errTooManyRedirects)
 	// Go refuses the 11th request before it is sent, so the server sees exactly 10.
 	assert.EqualValues(t, maxRedirects, requests.Load())
 }
