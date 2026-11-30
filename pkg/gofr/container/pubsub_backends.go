@@ -82,7 +82,7 @@ func (c *Container) mqttConfigFromEnv(conf config.Config) *mqtt.Config {
 		ClientID:         conf.Get("MQTT_CLIENT_ID_SUFFIX"),
 		QoS:              qos,
 		Order:            order,
-		RetrieveRetained: retrieveRetained, //nolint:staticcheck // still read for backward compatibility
+		RetrieveRetained: retrieveRetained, //nolint:staticcheck,nolintlint // kept for backward compatibility
 		PublishRetained:  publishRetained,
 		KeepAlive:        keepAlive,
 		CloseTimeout:     0 * time.Millisecond,
