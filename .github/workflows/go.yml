@@ -1030,10 +1030,15 @@ jobs:
       - name: Check out code
         uses: actions/checkout@v7
 
+      # cache: false because this job builds nothing and finishes in seconds:
+      # with caching on it saved a near-empty cache under the Go 1.26 key
+      # first, and PKG Unit Testing (v1.26) then restored that and never saved
+      # its own, compiling cold on every run (#4670).
       - name: Set up Go environment
         uses: actions/setup-go@v7
         with:
           go-version: 1.26
+          cache: false
 
       # Check file naming conventions using ls-lint
       - name: Check for file names errors
