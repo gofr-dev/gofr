@@ -34,7 +34,7 @@ func (m natsMsgMatcher) String() string {
 func TestNewConnectionManager(t *testing.T) {
 	cfg := &Config{Server: "nats://localhost:4222"}
 	logger := logging.NewMockLogger(logging.DEBUG)
-	natsConnector := &MockNATSConnector{}
+	natsConnector := &MockConnector{}
 	jsCreator := &MockJetStreamCreator{}
 
 	cm := NewConnectionManager(cfg, logger, natsConnector, jsCreator)
@@ -52,7 +52,7 @@ func TestConnectionManager_Connect(t *testing.T) {
 
 	mockConn := NewMockConnInterface(ctrl)
 	mockJS := NewMockJetStream(ctrl)
-	mockNATSConnector := NewMockNATSConnector(ctrl)
+	mockNATSConnector := NewMockConnector(ctrl)
 	mockJSCreator := NewMockJetStreamCreator(ctrl)
 
 	cm := NewConnectionManager(
@@ -226,8 +226,8 @@ func startNATSServer(t *testing.T) (s *server.Server, u string) {
 	t.Helper()
 
 	opts := &server.Options{
-		Host: "127.0.0.1",
-		Port: -1, // Random available port
+		Host:    "127.0.0.1",
+		Port:    -1, // Random available port
 	}
 
 	ns, err := server.NewServer(opts)
@@ -268,14 +268,14 @@ func TestConnectionManager_Connect_Scenarios(t *testing.T) {
 	tests := []struct {
 		name       string
 		cfg        *Config
-		setupMocks func(connector *MockNATSConnector, creator *MockJetStreamCreator, conn *MockConnInterface, js *MockJetStream)
+		setupMocks func(connector *MockConnector, creator *MockJetStreamCreator, conn *MockConnInterface, js *MockJetStream)
 		expErr     error
 		expConn    bool
 	}{
 		{
 			name: "connector fails",
 			cfg:  &Config{Server: NATSServer},
-			setupMocks: func(connector *MockNATSConnector, _ *MockJetStreamCreator, _ *MockConnInterface, _ *MockJetStream) {
+			setupMocks: func(connector *MockConnector, _ *MockJetStreamCreator, _ *MockConnInterface, _ *MockJetStream) {
 				connector.EXPECT().Connect(NATSServer, gomock.Any()).Return(nil, errConnectionError)
 			},
 			expErr:  errConnectionError,
@@ -284,7 +284,7 @@ func TestConnectionManager_Connect_Scenarios(t *testing.T) {
 		{
 			name: "jetstream creation fails and closes the connection",
 			cfg:  &Config{Server: NATSServer},
-			setupMocks: func(connector *MockNATSConnector, creator *MockJetStreamCreator, conn *MockConnInterface, _ *MockJetStream) {
+			setupMocks: func(connector *MockConnector, creator *MockJetStreamCreator, conn *MockConnInterface, _ *MockJetStream) {
 				connector.EXPECT().Connect(NATSServer, gomock.Any()).Return(conn, nil)
 				creator.EXPECT().New(conn).Return(nil, errJetStreamCreationFailed)
 				conn.EXPECT().Close()
@@ -296,7 +296,7 @@ func TestConnectionManager_Connect_Scenarios(t *testing.T) {
 			// The name option plus the credentials option: exactly two options reach the connector.
 			name: "credentials file adds a connect option",
 			cfg:  &Config{Server: NATSServer, CredsFile: "/path/to/creds"},
-			setupMocks: func(connector *MockNATSConnector, creator *MockJetStreamCreator, conn *MockConnInterface, js *MockJetStream) {
+			setupMocks: func(connector *MockConnector, creator *MockJetStreamCreator, conn *MockConnInterface, js *MockJetStream) {
 				connector.EXPECT().Connect(NATSServer, gomock.Any(), gomock.Any()).Return(conn, nil)
 				creator.EXPECT().New(conn).Return(js, nil)
 			},
@@ -309,7 +309,7 @@ func TestConnectionManager_Connect_Scenarios(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 
-			connector := NewMockNATSConnector(ctrl)
+			connector := NewMockConnector(ctrl)
 			creator := NewMockJetStreamCreator(ctrl)
 			conn := NewMockConnInterface(ctrl)
 			js := NewMockJetStream(ctrl)

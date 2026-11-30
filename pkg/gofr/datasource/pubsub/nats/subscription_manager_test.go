@@ -17,7 +17,6 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.uber.org/mock/gomock"
-	"gofr.dev/pkg/gofr/logging"
 )
 
 func TestNewSubscriptionManager(t *testing.T) {
@@ -32,7 +31,6 @@ func TestSubscriptionManager_Subscribe(t *testing.T) {
 	mockJS := NewMockJetStream(ctrl)
 	mockConsumer := NewMockConsumer(ctrl)
 	mockMetrics := NewMockMetrics(ctrl)
-	mockLogger := logging.NewMockLogger(logging.DEBUG)
 
 	sm := newSubscriptionManager()
 	cfg := &Config{
@@ -51,7 +49,7 @@ func TestSubscriptionManager_Subscribe(t *testing.T) {
 	mockConsumer.EXPECT().Fetch(1, gomock.Any()).Return(createMockMessageBatch(ctrl), nil)
 	mockMetrics.EXPECT().IncrementCounter(gomock.Any(), "app_pubsub_subscribe_success_count", "topic", topic)
 
-	msg, err := sm.Subscribe(t.Context(), topic, mockJS, cfg, mockLogger, mockMetrics)
+	msg, err := sm.Subscribe(t.Context(), topic, mockJS, cfg, mockMetrics)
 	require.NoError(t, err)
 	require.NotNil(t, msg)
 	assert.Equal(t, topic, msg.Topic)
@@ -67,7 +65,6 @@ func TestSubscriptionManager_Subscribe_FetchesOnlyWhenCalled(t *testing.T) {
 	mockJS := NewMockJetStream(ctrl)
 	mockConsumer := NewMockConsumer(ctrl)
 	mockMetrics := NewMockMetrics(ctrl)
-	mockLogger := logging.NewMockLogger(logging.DEBUG)
 
 	sm := newSubscriptionManager()
 	cfg := &Config{
@@ -90,7 +87,7 @@ func TestSubscriptionManager_Subscribe_FetchesOnlyWhenCalled(t *testing.T) {
 	}).Times(2)
 
 	for range 2 {
-		msg, err := sm.Subscribe(t.Context(), topic, mockJS, cfg, mockLogger, mockMetrics)
+		msg, err := sm.Subscribe(t.Context(), topic, mockJS, cfg, mockMetrics)
 		require.NoError(t, err)
 		require.NotNil(t, msg)
 	}
@@ -102,14 +99,13 @@ func TestSubscriptionManager_Subscribe_PrerequisiteError(t *testing.T) {
 	ctrl := gomock.NewController(t)
 
 	mockMetrics := NewMockMetrics(ctrl)
-	mockLogger := logging.NewMockLogger(logging.DEBUG)
 
 	sm := newSubscriptionManager()
 	topic := "test.topic"
 
 	mockMetrics.EXPECT().IncrementCounter(gomock.Any(), "app_pubsub_subscribe_total_count", "topic", topic)
 
-	msg, err := sm.Subscribe(t.Context(), topic, nil, &Config{Consumer: "test-consumer"}, mockLogger, mockMetrics)
+	msg, err := sm.Subscribe(t.Context(), topic, nil, &Config{Consumer: "test-consumer"}, mockMetrics)
 	require.Error(t, err)
 	assert.Nil(t, msg)
 	assert.Equal(t, errJetStreamNotConfigured, err)
@@ -120,7 +116,6 @@ func TestSubscriptionManager_Subscribe_Error(t *testing.T) {
 
 	mockJS := NewMockJetStream(ctrl)
 	mockMetrics := NewMockMetrics(ctrl)
-	mockLogger := logging.NewMockLogger(logging.DEBUG)
 
 	sm := newSubscriptionManager()
 	cfg := &Config{
@@ -136,7 +131,7 @@ func TestSubscriptionManager_Subscribe_Error(t *testing.T) {
 	mockJS.EXPECT().CreateOrUpdateConsumer(gomock.Any(), cfg.Stream.Stream, gomock.Any()).Return(nil, expectedErr)
 	mockMetrics.EXPECT().IncrementCounter(gomock.Any(), "app_pubsub_subscribe_total_count", "topic", topic)
 
-	msg, err := sm.Subscribe(t.Context(), topic, mockJS, cfg, mockLogger, mockMetrics)
+	msg, err := sm.Subscribe(t.Context(), topic, mockJS, cfg, mockMetrics)
 	require.Error(t, err)
 	assert.Nil(t, msg)
 	assert.Equal(t, expectedErr, err)
@@ -148,7 +143,6 @@ func TestSubscriptionManager_Subscribe_FetchError(t *testing.T) {
 	mockJS := NewMockJetStream(ctrl)
 	mockConsumer := NewMockConsumer(ctrl)
 	mockMetrics := NewMockMetrics(ctrl)
-	mockLogger := logging.NewMockLogger(logging.DEBUG)
 
 	sm := newSubscriptionManager()
 	cfg := &Config{
@@ -163,7 +157,7 @@ func TestSubscriptionManager_Subscribe_FetchError(t *testing.T) {
 	mockMetrics.EXPECT().IncrementCounter(gomock.Any(), "app_pubsub_subscribe_total_count", "topic", topic)
 	mockConsumer.EXPECT().Fetch(1, gomock.Any()).Return(nil, errSubscriptionError)
 
-	msg, err := sm.Subscribe(t.Context(), topic, mockJS, cfg, mockLogger, mockMetrics)
+	msg, err := sm.Subscribe(t.Context(), topic, mockJS, cfg, mockMetrics)
 	require.Error(t, err)
 	assert.Nil(t, msg)
 	assert.Equal(t, errSubscriptionError, err)
@@ -175,7 +169,6 @@ func TestSubscriptionManager_Subscribe_NoMessage(t *testing.T) {
 	mockJS := NewMockJetStream(ctrl)
 	mockConsumer := NewMockConsumer(ctrl)
 	mockMetrics := NewMockMetrics(ctrl)
-	mockLogger := logging.NewMockLogger(logging.DEBUG)
 
 	sm := newSubscriptionManager()
 	cfg := &Config{
@@ -194,7 +187,7 @@ func TestSubscriptionManager_Subscribe_NoMessage(t *testing.T) {
 	mockMetrics.EXPECT().IncrementCounter(gomock.Any(), "app_pubsub_subscribe_total_count", "topic", topic)
 	mockConsumer.EXPECT().Fetch(1, gomock.Any()).Return(batch, nil)
 
-	msg, err := sm.Subscribe(t.Context(), topic, mockJS, cfg, mockLogger, mockMetrics)
+	msg, err := sm.Subscribe(t.Context(), topic, mockJS, cfg, mockMetrics)
 	require.NoError(t, err, "an empty fetch means no message right now, not an error")
 	assert.Nil(t, msg)
 }
@@ -205,7 +198,6 @@ func TestSubscriptionManager_Subscribe_BatchError(t *testing.T) {
 	mockJS := NewMockJetStream(ctrl)
 	mockConsumer := NewMockConsumer(ctrl)
 	mockMetrics := NewMockMetrics(ctrl)
-	mockLogger := logging.NewMockLogger(logging.DEBUG)
 
 	sm := newSubscriptionManager()
 	cfg := &Config{
@@ -224,10 +216,39 @@ func TestSubscriptionManager_Subscribe_BatchError(t *testing.T) {
 	mockMetrics.EXPECT().IncrementCounter(gomock.Any(), "app_pubsub_subscribe_total_count", "topic", topic)
 	mockConsumer.EXPECT().Fetch(1, gomock.Any()).Return(batch, nil)
 
-	msg, err := sm.Subscribe(t.Context(), topic, mockJS, cfg, mockLogger, mockMetrics)
+	msg, err := sm.Subscribe(t.Context(), topic, mockJS, cfg, mockMetrics)
 	require.Error(t, err)
 	assert.Nil(t, msg)
 	assert.Equal(t, errSubscriptionError, err)
+}
+
+func TestSubscriptionManager_Subscribe_CanceledContext(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	mockJS := NewMockJetStream(ctrl)
+	mockConsumer := NewMockConsumer(ctrl)
+	mockMetrics := NewMockMetrics(ctrl)
+
+	sm := newSubscriptionManager()
+	cfg := &Config{
+		Consumer: "test-consumer",
+		Stream:   StreamConfig{Stream: "test-stream"},
+		MaxWait:  time.Second,
+	}
+
+	topic := "test.topic"
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	mockJS.EXPECT().CreateOrUpdateConsumer(gomock.Any(), cfg.Stream.Stream, gomock.Any()).Return(mockConsumer, nil)
+	mockMetrics.EXPECT().IncrementCounter(gomock.Any(), "app_pubsub_subscribe_total_count", "topic", topic)
+	mockConsumer.EXPECT().Fetch(gomock.Any(), gomock.Any()).Return(nil, context.Canceled)
+
+	msg, err := sm.Subscribe(ctx, topic, mockJS, cfg, mockMetrics)
+
+	assert.Nil(t, msg)
+	require.ErrorIs(t, err, context.Canceled)
 }
 
 func TestSubscriptionManager_validateSubscribePrerequisites(t *testing.T) {
@@ -403,7 +424,7 @@ func TestSubscriptionManager_Subscribe_DoesNotPrefetch(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	msg, err := sm.Subscribe(ctx, topic, js, cfg, logging.NewMockLogger(logging.DEBUG), metrics)
+	msg, err := sm.Subscribe(ctx, topic, js, cfg, metrics)
 	require.NoError(t, err)
 	require.NotNil(t, msg)
 	assert.Equal(t, []byte("msg-0"), msg.Value)
@@ -422,7 +443,7 @@ func TestSubscriptionManager_Subscribe_DoesNotPrefetch(t *testing.T) {
 	seen := make(map[string]int, total)
 
 	for i := 1; i < total; i++ {
-		m, err := sm.Subscribe(ctx, topic, js, cfg, logging.NewMockLogger(logging.DEBUG), metrics)
+		m, err := sm.Subscribe(ctx, topic, js, cfg, metrics)
 		require.NoError(t, err)
 		require.NotNil(t, m)
 
