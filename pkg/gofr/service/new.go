@@ -39,6 +39,11 @@ const methodQuery = "QUERY"
 // maxRedirects mirrors the limit Go applies when following redirects.
 const maxRedirects = 10
 
+// errTooManyRedirects is the static sentinel returned when a redirect chain
+// exceeds maxRedirects. The count is attached with %w so callers can still use
+// errors.Is against it.
+var errTooManyRedirects = errors.New("stopped after too many redirects")
+
 // redactedUserInfo replaces the credentials of a service address wherever the address is logged,
 // used as a metric label or used as a span name.
 const redactedUserInfo = "REDACTED"
@@ -148,7 +153,7 @@ func NewHTTPService(serviceAddress string, logger Logger, metrics Metrics, optio
 // anything else. Every other redirect target loses the header.
 func redirectPolicy(req *http.Request, via []*http.Request) error {
 	if len(via) >= maxRedirects {
-		return fmt.Errorf("stopped after %d redirects", maxRedirects)
+		return fmt.Errorf("%w (%d)", errTooManyRedirects, maxRedirects)
 	}
 
 	if len(via) > 0 && !keepAPIKey(req.URL, via[0].URL) {
