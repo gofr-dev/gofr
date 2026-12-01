@@ -279,6 +279,11 @@ on degradation. Readiness checks registered with `AddReadinessCheck` do not appl
 the public endpoint only, so this one is a report, not a probe target. Setting `METRICS_PORT=0`
 disables the metrics server entirely, this endpoint with it.
 
+The path is `/health`, not `/.well-known/health`, on purpose. `/.well-known/` is the public, standard
+location that probes and load balancers look for on the application port. The metrics port is internal
+and uses its own short paths (`/metrics`, `/debug/pprof`). The two never share a port, and the framework
+registers no `/health` route on `HTTP_PORT`, so the detailed map is not reachable from the application port.
+
 Each request runs the health check of every configured datasource and service, so it costs a round
 trip per dependency — unlike `/metrics` next to it, which only reads counters. Concurrent requests
 share one round of checks; set `HEALTH_CACHE_TTL` (for example `5s`) to serve a recent result

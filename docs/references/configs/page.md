@@ -55,7 +55,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  METRICS_PORT
--  Port on which the application exposes the Prometheus pull endpoint. Set to 0 to disable it (e.g. push-only serverless).
+-  Port of the internal metrics server: the Prometheus pull endpoint (`/metrics`), pprof (`/debug/pprof`) and the detailed health map (`/health`). Set to 0 to disable it (e.g. push-only serverless).
 -  2121
 
 ---
