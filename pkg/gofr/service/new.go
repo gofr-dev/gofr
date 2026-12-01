@@ -147,25 +147,41 @@ func NewHTTPService(serviceAddress string, logger Logger, metrics Metrics, optio
 	return svc
 }
 
-// redirectPolicy keeps the api key on the same rules net/http uses for the
-// Authorization header: it survives a redirect to the same host or a subdomain
-// of it (the port is ignored) and is dropped when the scheme goes from https to
-// anything else. Every other redirect target loses the header.
+// redirectPolicy keeps the api key while the chain stays on the origin host. It
+// follows the rule net/http applies to the Authorization header, but is stricter
+// in two ways: a downgrade from https to http drops the key even on the same
+// host, and once the key has been dropped it stays dropped for the rest of the
+// chain, as net/http does for Authorization.
 func redirectPolicy(req *http.Request, via []*http.Request) error {
 	if len(via) >= maxRedirects {
 		return fmt.Errorf("%w (%d)", errTooManyRedirects, maxRedirects)
 	}
 
-	if len(via) > 0 && !keepAPIKey(req.URL, via[0].URL) {
+	if len(via) > 0 && leftOrigin(req, via) {
 		req.Header.Del(xAPIKeyHeader)
 	}
 
 	return nil
 }
 
-// keepAPIKey reports whether the api key may follow a redirect from initial to dest.
+// leftOrigin reports whether the key must be withheld from req. net/http copies
+// the original headers onto every hop, so comparing only the current hop would
+// let the key reappear when a later redirect points back at the origin; any hop
+// that left the origin makes the drop sticky.
+func leftOrigin(req *http.Request, via []*http.Request) bool {
+	for _, hop := range via {
+		if !keepAPIKey(hop.URL, via[0].URL) {
+			return true
+		}
+	}
+
+	return !keepAPIKey(req.URL, via[0].URL)
+}
+
+// keepAPIKey reports whether the api key may be sent on a redirect from initial
+// to dest. net/http still sends Authorization on an https to http hop to the same
+// host; the key is deliberately stricter and is dropped there.
 func keepAPIKey(dest, initial *url.URL) bool {
-	// net/http does not forward credentials when a redirect downgrades https to http.
 	if initial.Scheme == "https" && dest.Scheme != "https" {
 		return false
 	}
@@ -302,7 +318,6 @@ func (h *httpService) createAndSendRequest(ctx context.Context, method string, p
 
 	log := &Log{
 		Timestamp:     time.Now(),
-		LatencyUnit:   latencyUnit,
 		CorrelationID: trace.SpanFromContext(clientTraceCtx).SpanContext().TraceID().String(),
 		HTTPMethod:    method,
 		URI:           logURI,
