@@ -138,7 +138,7 @@ func (c *Client) QueryWithCtx(ctx context.Context, dest any, stmt string, values
 	rv := rvo.Elem()
 	iter := c.cassandra.session.query(stmt, values...).iter()
 
-	// gocql only reports a failed query through Close, scan/numRows just look
+	// gocql only reports a failed query through Close, a failed scan just looks
 	// like an empty result set. Close on every path and keep the first error.
 	defer func() {
 		if closeErr := iter.close(); closeErr != nil {
@@ -152,20 +152,16 @@ func (c *Client) QueryWithCtx(ctx context.Context, dest any, stmt string, values
 
 	switch rv.Kind() {
 	case reflect.Slice:
-		numRows := iter.numRows()
-
-		for numRows > 0 {
+		// Scan until the iterator is exhausted. gocql fetches the next page when a scan reaches the end
+		// of the current one, so stopping after the rows of the first page would drop the rest.
+		for {
 			val := reflect.New(rv.Type().Elem())
 
-			if rv.Type().Elem().Kind() == reflect.Struct {
-				c.rowsToStruct(iter, val)
-			} else {
-				_ = iter.scan(val.Interface())
+			if !c.scanRow(iter, val) {
+				break
 			}
 
 			rv = reflect.Append(rv, val.Elem())
-
-			numRows--
 		}
 
 		if rvo.Elem().CanSet() {
@@ -266,7 +262,17 @@ func toGocqlBatchType(batchType int) (gocql.BatchType, bool) {
 	}
 }
 
-func (c *Client) rowsToStruct(iter iterator, vo reflect.Value) {
+// scanRow scans the next row into val, a pointer to a new element, and reports whether there was one.
+func (c *Client) scanRow(iter iterator, val reflect.Value) bool {
+	if val.Elem().Kind() == reflect.Struct {
+		return c.rowsToStruct(iter, val)
+	}
+
+	return iter.scan(val.Interface())
+}
+
+// rowsToStruct scans the next row into the struct vo, and reports whether there was one.
+func (c *Client) rowsToStruct(iter iterator, vo reflect.Value) bool {
 	v := vo
 	if vo.Kind() == reflect.Pointer {
 		v = vo.Elem()
@@ -276,11 +282,13 @@ func (c *Client) rowsToStruct(iter iterator, vo reflect.Value) {
 	fieldNameIndex := c.getFieldNameIndex(v)
 	fields := c.getFields(columns, fieldNameIndex, v)
 
-	_ = iter.scan(fields...)
+	scanned := iter.scan(fields...)
 
 	if vo.CanSet() {
 		vo.Set(v)
 	}
+
+	return scanned
 }
 
 func (c *Client) rowsToStructCAS(query query, vo reflect.Value) (bool, error) {

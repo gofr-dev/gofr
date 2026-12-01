@@ -25,12 +25,6 @@ func (c *cassandraIterator) scan(dest ...any) bool {
 	return c.iter.Scan(dest...)
 }
 
-// numRows returns a number of rows.
-// This method wraps the `NumRows` method of the underlying `iter` object.
-func (c *cassandraIterator) numRows() int {
-	return c.iter.NumRows()
-}
-
 // close releases the iterator and returns any error the query failed with.
 // This method wraps the `Close` method of the underlying `iter` object.
 func (c *cassandraIterator) close() error {
