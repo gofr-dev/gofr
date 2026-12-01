@@ -1460,6 +1460,34 @@ func TestTx_Rollback_AfterCommitIsNotRecorded(t *testing.T) {
 	assert.NotContains(t, out, "TxRollback")
 }
 
+func TestTx_Commit_AfterContextCanceledIsNotRecorded(t *testing.T) {
+	out := testutil.StdoutOutputForFunc(func() {
+		db, mock := getDB(t, logging.DEBUG)
+		defer db.DB.Close()
+
+		// No stat is expected: a COMMIT stat would be an unexpected call and fail the test.
+		db.metrics = NewMockMetrics(gomock.NewController(t))
+
+		ctx, cancel := context.WithCancel(t.Context())
+
+		mock.ExpectBegin()
+		mock.ExpectRollback()
+
+		tx, err := db.BeginTxContext(ctx, nil)
+		require.NoError(t, err)
+
+		// database/sql rolls the transaction back itself once its context ends.
+		cancel()
+		require.Eventually(t, func() bool { return mock.ExpectationsWereMet() == nil },
+			time.Second, time.Millisecond)
+
+		err = tx.Commit()
+		require.ErrorIs(t, err, sql.ErrTxDone)
+	})
+
+	assert.NotContains(t, out, "TxCommit")
+}
+
 func TestContextIsPassedOn(t *testing.T) {
 	tests := []struct {
 		name string

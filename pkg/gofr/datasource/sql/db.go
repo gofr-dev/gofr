@@ -293,9 +293,20 @@ func (t *Tx) Select(ctx context.Context, data any, query string, args ...any) {
 	selectInto(ctx, t.logger, t.QueryContext, data, query, args...)
 }
 
+// Commit commits the transaction. Once the transaction is done (already committed, rolled
+// back, or rolled back by database/sql after the context passed to BeginTxContext ended) it
+// returns sql.ErrTxDone without reaching the database, so no COMMIT is recorded or logged.
 func (t *Tx) Commit() error {
-	defer t.sendOperationStats(time.Now(), "TxCommit", "COMMIT")
-	return t.Tx.Commit()
+	start := time.Now()
+
+	err := t.Tx.Commit()
+	if errors.Is(err, sql.ErrTxDone) {
+		return err
+	}
+
+	t.sendOperationStats(start, "TxCommit", "COMMIT")
+
+	return err
 }
 
 // Rollback aborts the transaction. Once the transaction is done (committed, rolled back, or
