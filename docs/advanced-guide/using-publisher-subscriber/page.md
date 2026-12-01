@@ -261,16 +261,32 @@ MQTT_PUBLISH_RETAINED=false  // publish with the retain flag, so the broker keep
 > Use `MQTT_PUBLISH_RETAINED` instead. If either key is `true`, messages are retained.
 >
 > A retained message is delivered to every subscriber that connects later, including a GoFr app subscribed to the same topic,
-> so its handler runs on the last message again after each restart. Keep handlers idempotent; a redelivered retained message
-> has the metadata key `retained` set to `"true"`, so a handler can skip it.
+> so its handler runs on the last message again after each restart or reconnect. Keep handlers idempotent; a redelivered retained
+> message has the metadata key `retained` set to `"true"`, so a handler can skip it (see the example below).
 >
 > Turning the key off does not remove messages already retained. To remove one, publish an empty message to the topic with the
 > retain flag set, for example `mosquitto_pub -t <topic> -r -n`, or `Publish` an empty message while `MQTT_PUBLISH_RETAINED=true`.
 > Current subscribers receive that empty message.
->
-> Do not enable `MQTT_PUBLISH_RETAINED` against the public broker used when `MQTT_HOST` is not set: every message would stay on it.
+
+To skip a redelivered retained message in a handler, read the message metadata:
+
+```go
+app.Subscribe("order-status", func(ctx *gofr.Context) error {
+	if msg, ok := ctx.Request.(*pubsub.Message); ok {
+		if meta, ok := msg.MetaData.(map[string]string); ok && meta["retained"] == "true" {
+			return nil
+		}
+	}
+
+	// handle the message
+	return nil
+})
+```
+
 > **Note** : If `MQTT_HOST` config is not provided, the application will connect to a public broker
 > {% new-tab-link title="EMQX Broker" href="https://www.emqx.com/en/mqtt/public-mqtt5-broker" /%}
+>
+> Do not enable `MQTT_PUBLISH_RETAINED` against this public broker: every message would stay on it.
 
 > **Note**: `Unsubscribe(topic)` on the MQTT client makes a `Subscribe` call waiting on that topic return `nil, nil`.
 > It does not stop a handler registered with `app.Subscribe`, because the next `Subscribe` call from its subscriber loop subscribes to the topic again.
