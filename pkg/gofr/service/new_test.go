@@ -560,7 +560,7 @@ func TestNewHTTPService_CrossHostRedirectDropsAPIKey(t *testing.T) {
 	assert.Empty(t, forwarded.Load())
 }
 
-func TestNewHTTPService_RedirectBackToOriginKeepsAPIKey(t *testing.T) {
+func TestNewHTTPService_RedirectBackToOriginDropsAPIKey(t *testing.T) {
 	var (
 		atB     atomic.Value // string
 		backAtA atomic.Value // string
@@ -612,9 +612,10 @@ func TestNewHTTPService_RedirectBackToOriginKeepsAPIKey(t *testing.T) {
 	require.True(t, landedB.Load(), "the first redirect never reached the second server")
 	require.True(t, landedA.Load(), "the redirect back to the origin never landed")
 
-	// A to B drops the key, B back to A restores it because A is the original host.
+	// The drop is sticky: once the chain leaves the origin the key stays off, even
+	// when a later hop points back at the origin host.
 	assert.Empty(t, atB.Load())
-	assert.Equal(t, "secret-key", backAtA.Load())
+	assert.Empty(t, backAtA.Load(), "the key must not come back when the chain returns to the origin")
 }
 
 func TestNewHTTPService_CrossHostRedirect307DropsAPIKey(t *testing.T) {
@@ -678,7 +679,9 @@ func TestNewHTTPService_StopsAfterMaxRedirects(t *testing.T) {
 
 	require.ErrorIs(t, err, errTooManyRedirects)
 	// Go refuses the 11th request before it is sent, so the server sees exactly 10.
-	assert.EqualValues(t, maxRedirects, requests.Load())
+	// Pinned to the literal on purpose: comparing with maxRedirects would follow the
+	// constant if someone changed it to 20, while the documented limit is 10.
+	assert.EqualValues(t, 10, requests.Load())
 }
 
 // TestKeepAPIKey pins the rule to the one net/http uses for the Authorization
