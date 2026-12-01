@@ -148,15 +148,9 @@ jobs:
           cache: false
         id: Go
 
-      # go.work pins a newer Go than the older matrix versions install, and a
-      # plain GOTOOLCHAIN=auto resolves that to a read-only toolchain module.
-      # See the action for why that breaks coverage builds.
-      - name: Allow Go toolchain auto-upgrade
-        uses: ./.github/actions/setup-go-toolchain
-
       # Restore only: this job finishes first, so a saving cache step here would
       # win the shared key with a build that lacks most of what PKG Unit Testing
-      # compiles (see there).
+      # compiles (see there). Before the toolchain step, as there.
       - name: Restore Go build and modules cache
         uses: actions/cache/restore@v6
         with:
@@ -166,6 +160,12 @@ jobs:
           key: go-test-${{ runner.os }}-go${{ steps.Go.outputs.go-version }}-${{ hashFiles('**/go.sum') }}
           restore-keys: |
             go-test-${{ runner.os }}-go${{ steps.Go.outputs.go-version }}-
+
+      # go.work pins a newer Go than the older matrix versions install, and a
+      # plain GOTOOLCHAIN=auto resolves that to a read-only toolchain module.
+      # See the action for why that breaks coverage builds.
+      - name: Allow Go toolchain auto-upgrade
+        uses: ./.github/actions/setup-go-toolchain
 
       - name: Get dependencies
         uses: ./.github/actions/go-mod-download
@@ -295,17 +295,15 @@ jobs:
           cache: false
         id: Go
 
-      # go.work pins a newer Go than the older matrix versions install, and a
-      # plain GOTOOLCHAIN=auto resolves that to a read-only toolchain module.
-      # See the action for why that breaks coverage builds.
-      - name: Allow Go toolchain auto-upgrade
-        uses: ./.github/actions/setup-go-toolchain
-
       # The only job that SAVES the Go build and module cache; Example and
       # Submodule restore it read-only (actions/cache/restore). restore-keys
       # falls back to the newest cache for this Go version when go.sum changes,
       # so a dependency bump starts warm instead of from nothing — the Go build
       # cache is content-addressed, so stale entries are never wrongly reused.
+      #
+      # It must run BEFORE the toolchain step: on the older matrix versions that
+      # step `go install`s golang.org/dl into the module cache, read-only, and
+      # restoring over those files fails tar with "Cannot open: File exists".
       - name: Cache Go build and modules
         uses: actions/cache@v6
         with:
@@ -315,6 +313,12 @@ jobs:
           key: go-test-${{ runner.os }}-go${{ steps.Go.outputs.go-version }}-${{ hashFiles('**/go.sum') }}
           restore-keys: |
             go-test-${{ runner.os }}-go${{ steps.Go.outputs.go-version }}-
+
+      # go.work pins a newer Go than the older matrix versions install, and a
+      # plain GOTOOLCHAIN=auto resolves that to a read-only toolchain module.
+      # See the action for why that breaks coverage builds.
+      - name: Allow Go toolchain auto-upgrade
+        uses: ./.github/actions/setup-go-toolchain
 
       - name: Get dependencies
         uses: ./.github/actions/go-mod-download
@@ -523,16 +527,11 @@ jobs:
           cache: false
         id: Go
 
-      # go.work pins a newer Go than the older matrix versions install, and a
-      # plain GOTOOLCHAIN=auto resolves that to a read-only toolchain module.
-      # See the action for why that breaks coverage builds.
-      - name: Allow Go toolchain auto-upgrade
-        uses: ./.github/actions/setup-go-toolchain
-
       # Restore only: the module cache and the dependencies PKG also compiles
       # come warm, but each submodule's coverage-instrumented build is not in
-      # it. A cache saved by this job would cover that too but adds ~0.9 GB per Go version to Actions caches that already
-      # total ~14 GB, evicting others.
+      # it. A cache saved by this job would cover that too but adds ~0.9 GB per
+      # Go version to Actions caches that already total ~14 GB, evicting others.
+      # Before the toolchain step, as in PKG Unit Testing.
       - name: Restore Go build and modules cache
         uses: actions/cache/restore@v6
         with:
@@ -542,6 +541,12 @@ jobs:
           key: go-test-${{ runner.os }}-go${{ steps.Go.outputs.go-version }}-${{ hashFiles('**/go.sum') }}
           restore-keys: |
             go-test-${{ runner.os }}-go${{ steps.Go.outputs.go-version }}-
+
+      # go.work pins a newer Go than the older matrix versions install, and a
+      # plain GOTOOLCHAIN=auto resolves that to a read-only toolchain module.
+      # See the action for why that breaks coverage builds.
+      - name: Allow Go toolchain auto-upgrade
+        uses: ./.github/actions/setup-go-toolchain
 
       # Find all submodules (directories with go.mod files) in the pkg directory
       - name: Detect Submodules
