@@ -14,6 +14,9 @@ import (
 	"github.com/elastic/go-elasticsearch/v8"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/mock/gomock"
 )
 
@@ -1015,4 +1018,119 @@ func TestClient_OperationsWithoutTracer(t *testing.T) {
 			require.NoError(t, tt.op(t.Context(), client))
 		})
 	}
+}
+
+// spanRecorder is a tracer that counts the spans it starts and ends, and the ones marked as failed.
+type spanRecorder struct {
+	noop.Tracer
+
+	started, ended, failed int
+}
+
+func (r *spanRecorder) Start(ctx context.Context, _ string, _ ...trace.SpanStartOption) (context.Context, trace.Span) {
+	r.started++
+
+	span := &recordedSpan{recorder: r}
+
+	return trace.ContextWithSpan(ctx, span), span
+}
+
+type recordedSpan struct {
+	noop.Span
+
+	recorder *spanRecorder
+}
+
+func (s *recordedSpan) End(...trace.SpanEndOption) { s.recorder.ended++ }
+
+func (s *recordedSpan) SetStatus(code codes.Code, _ string) {
+	if code == codes.Error {
+		s.recorder.failed++
+	}
+}
+
+func TestClient_OperationsRecordEveryCall(t *testing.T) {
+	operations := []struct {
+		name string
+		op   func(ctx context.Context, c *Client) error
+	}{
+		{"create index", func(ctx context.Context, c *Client) error { return c.CreateIndex(ctx, "idx", map[string]any{}) }},
+		{"delete index", func(ctx context.Context, c *Client) error { return c.DeleteIndex(ctx, "idx") }},
+		{"index document", func(ctx context.Context, c *Client) error { return c.IndexDocument(ctx, "idx", "1", map[string]any{}) }},
+		{"get document", func(ctx context.Context, c *Client) error { _, err := c.GetDocument(ctx, "idx", "1"); return err }},
+		{"update document", func(ctx context.Context, c *Client) error {
+			return c.UpdateDocument(ctx, "idx", "1", map[string]any{"a": 1})
+		}},
+		{"delete document", func(ctx context.Context, c *Client) error { return c.DeleteDocument(ctx, "idx", "1") }},
+		{"search", func(ctx context.Context, c *Client) error {
+			_, err := c.Search(ctx, []string{"idx"}, map[string]any{"query": map[string]any{}})
+			return err
+		}},
+		{"bulk", func(ctx context.Context, c *Client) error {
+			_, err := c.Bulk(ctx, []map[string]any{{"index": map[string]any{"_index": "idx"}}})
+			return err
+		}},
+	}
+
+	outcomes := []struct {
+		name      string
+		status    int
+		err       error
+		expFailed int
+	}{
+		{name: "success", status: http.StatusOK},
+		{name: "error response", status: http.StatusNotFound, expFailed: 1},
+		{name: "transport error", err: errTestFailed, expFailed: 1},
+	}
+
+	for _, op := range operations {
+		for _, outcome := range outcomes {
+			t.Run(op.name+" "+outcome.name, func(t *testing.T) {
+				client, transport, recorder := setupRecordingTest(t)
+
+				transport.response = createMockResponse(outcome.status, `{"acknowledged":true}`)
+				defer transport.response.Body.Close()
+
+				transport.err = outcome.err
+
+				err := op.op(t.Context(), client)
+
+				require.Equal(t, outcome.expFailed == 1, err != nil, "unexpected result: %v", err)
+				require.Equal(t, 1, recorder.started)
+				require.Equal(t, 1, recorder.ended, "every span that is started must be ended")
+				require.Equal(t, outcome.expFailed, recorder.failed)
+			})
+		}
+	}
+}
+
+// setupRecordingTest creates a client whose tracer counts spans, and whose metrics expect exactly one duration
+// sample.
+func setupRecordingTest(t *testing.T) (*Client, *mockTransport, *spanRecorder) {
+	t.Helper()
+
+	ctrl := gomock.NewController(t)
+	mockLogger := NewMockLogger(ctrl)
+	mockMetrics := NewMockMetrics(ctrl)
+	transport := &mockTransport{}
+
+	es, err := elasticsearch.NewClient(elasticsearch.Config{
+		Transport:               transport,
+		EnableCompatibilityMode: true,
+		DisableRetry:            true,
+	})
+	require.NoError(t, err)
+
+	recorder := &spanRecorder{}
+
+	client := New(Config{Addresses: []string{"http://localhost:9200"}})
+	client.client = es
+	client.UseLogger(mockLogger)
+	client.UseMetrics(mockMetrics)
+	client.UseTracer(recorder)
+
+	mockMetrics.EXPECT().RecordHistogram(gomock.Any(), "es_request_duration_ms", gomock.Any()).Times(1)
+	mockLogger.EXPECT().Debug(gomock.Any()).Times(1)
+
+	return client, transport, recorder
 }

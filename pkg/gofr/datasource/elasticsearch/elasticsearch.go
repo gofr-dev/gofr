@@ -12,6 +12,7 @@ import (
 	es "github.com/elastic/go-elasticsearch/v8"
 	"github.com/elastic/go-elasticsearch/v8/esapi"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -115,7 +116,7 @@ func (c *Client) Connect() {
 }
 
 // CreateIndex creates an index in Elasticsearch with the specified settings.
-func (c *Client) CreateIndex(ctx context.Context, index string, settings map[string]any) error {
+func (c *Client) CreateIndex(ctx context.Context, index string, settings map[string]any) (err error) {
 	if strings.TrimSpace(index) == "" {
 		return errEmptyIndex
 	}
@@ -123,6 +124,10 @@ func (c *Client) CreateIndex(ctx context.Context, index string, settings map[str
 	start := time.Now()
 
 	tracedCtx, span := c.addTrace(ctx, "create-index", []string{index}, "")
+
+	defer func() {
+		c.sendOperationStats(start, fmt.Sprintf("CREATE INDEX %s", index), []string{index}, "", settings, span, err)
+	}()
 
 	body, err := json.Marshal(settings)
 	if err != nil {
@@ -144,13 +149,10 @@ func (c *Client) CreateIndex(ctx context.Context, index string, settings map[str
 		return fmt.Errorf("%w: %s", errResponse, res.String())
 	}
 
-	c.sendOperationStats(start, fmt.Sprintf("CREATE INDEX %s", index),
-		[]string{index}, "", settings, span)
-
 	return nil
 }
 
-func (c *Client) DeleteIndex(ctx context.Context, index string) error {
+func (c *Client) DeleteIndex(ctx context.Context, index string) (err error) {
 	if strings.TrimSpace(index) == "" {
 		return errEmptyIndex
 	}
@@ -158,6 +160,10 @@ func (c *Client) DeleteIndex(ctx context.Context, index string) error {
 	start := time.Now()
 
 	tracedCtx, span := c.addTrace(ctx, "delete-index", []string{index}, "")
+
+	defer func() {
+		c.sendOperationStats(start, fmt.Sprintf("DELETE INDEX %s", index), []string{index}, "", nil, span, err)
+	}()
 
 	req := esapi.IndicesDeleteRequest{
 		Index: []string{index},
@@ -173,15 +179,12 @@ func (c *Client) DeleteIndex(ctx context.Context, index string) error {
 		return fmt.Errorf("%w: %s", errResponse, res.String())
 	}
 
-	c.sendOperationStats(start, fmt.Sprintf("DELETE INDEX %s", index),
-		[]string{index}, "", nil, span)
-
 	return nil
 }
 
 // Search executes a query against one or more indices.
 // Returns the entire response JSON as a map.
-func (c *Client) Search(ctx context.Context, indices []string, query map[string]any) (map[string]any, error) {
+func (c *Client) Search(ctx context.Context, indices []string, query map[string]any) (result map[string]any, err error) {
 	if len(indices) == 0 {
 		return nil, errEmptyIndex
 	}
@@ -193,6 +196,8 @@ func (c *Client) Search(ctx context.Context, indices []string, query map[string]
 	start := time.Now()
 
 	tracedCtx, span := c.addTrace(ctx, "search", indices, "")
+
+	defer func() { c.sendOperationStats(start, "SEARCH", indices, "", query, span, err) }()
 
 	body, err := json.Marshal(query)
 	if err != nil {
@@ -215,12 +220,9 @@ func (c *Client) Search(ctx context.Context, indices []string, query map[string]
 		return nil, fmt.Errorf("%w: %s", errResponse, res.String())
 	}
 
-	var result map[string]any
 	if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("%w: %w", errParsingResponse, err)
 	}
-
-	c.sendOperationStats(start, "SEARCH", indices, "", query, span)
 
 	return result, nil
 }
@@ -228,7 +230,7 @@ func (c *Client) Search(ctx context.Context, indices []string, query map[string]
 // Bulk executes multiple indexing/updating/deleting operations in one request.
 // Each entry in `operations` should be a JSON‑serializable object
 // following the Elasticsearch bulk API format.
-func (c *Client) Bulk(ctx context.Context, operations []map[string]any) (map[string]any, error) {
+func (c *Client) Bulk(ctx context.Context, operations []map[string]any) (result map[string]any, err error) {
 	if len(operations) == 0 {
 		return nil, errEmptyOperations
 	}
@@ -236,9 +238,11 @@ func (c *Client) Bulk(ctx context.Context, operations []map[string]any) (map[str
 	start := time.Now()
 	tracedCtx, span := c.addTrace(ctx, "bulk", nil, "")
 
+	defer func() { c.sendOperationStats(start, "BULK", nil, "", operations, span, err) }()
+
 	var buf bytes.Buffer
 	for _, op := range operations {
-		if err := json.NewEncoder(&buf).Encode(op); err != nil {
+		if err = json.NewEncoder(&buf).Encode(op); err != nil {
 			return nil, fmt.Errorf("%w: %w", errEncodingOperation, err)
 		}
 	}
@@ -259,12 +263,9 @@ func (c *Client) Bulk(ctx context.Context, operations []map[string]any) (map[str
 		return nil, fmt.Errorf("%w: %s", errResponse, res.String())
 	}
 
-	var result map[string]any
 	if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("%w: %w", errParsingResponse, err)
 	}
-
-	c.sendOperationStats(start, "BULK", nil, "", operations, span)
 
 	return result, nil
 }
@@ -348,8 +349,10 @@ func (c *Client) addTrace(ctx context.Context, method string, indices []string,
 	return tracedCtx, span
 }
 
+// sendOperationStats ends the span, records the duration and logs the operation. Each operation defers it right
+// after starting its span, so failed operations are recorded too, with opErr set on the span.
 func (c *Client) sendOperationStats(start time.Time,
-	operation string, indices []string, documentID string, request any, span trace.Span) {
+	operation string, indices []string, documentID string, request any, span trace.Span, opErr error) {
 	duration := time.Since(start).Milliseconds()
 
 	if span != nil {
@@ -361,6 +364,11 @@ func (c *Client) sendOperationStats(start time.Time,
 			if b, err := json.Marshal(request); err == nil {
 				span.SetAttributes(attribute.String("elasticsearch.query", clean(string(b))))
 			}
+		}
+
+		if opErr != nil {
+			span.RecordError(opErr)
+			span.SetStatus(codes.Error, opErr.Error())
 		}
 
 		span.End()
