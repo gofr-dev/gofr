@@ -515,33 +515,80 @@ func (*graphQLManager) parseGraphQLRequest(r *http.Request) (gqlRequest, error) 
 	return req, err
 }
 
-func (*graphQLManager) parseOperation(query, operationName string) (opName, opType string) {
-	opName = operationName
-	opType = graphqlQuery
-
+// parseOperation returns the operation name and type used as metric labels and span attributes. operationName
+// is client input, so it is used only when the document has an operation of that name. For an unnamed request,
+// the first field is used only when it is a registered query or mutation. Anything else is labeled unknown, so
+// invalid or made-up names cannot create new label values.
+func (m *graphQLManager) parseOperation(query, operationName string) (opName, opType string) {
 	astDoc, err := parser.ParseQuery(&ast.Source{Input: query})
-	if err != nil || len(astDoc.Operations) == 0 {
-		if opName == "" {
-			opName = graphqlUnknown
-		}
-
-		return opName, opType
+	if err != nil {
+		return graphqlUnknown, graphqlQuery
 	}
 
-	op := astDoc.Operations[0]
+	op := findOperation(astDoc.Operations, operationName)
+	if op == nil {
+		return graphqlUnknown, graphqlQuery
+	}
+
 	opType = string(op.Operation)
 
-	if opName == "" && len(op.SelectionSet) > 0 {
-		if field, ok := op.SelectionSet[0].(*ast.Field); ok {
-			opName = field.Name
+	if operationName != "" {
+		return operationName, opType
+	}
+
+	return m.rootFieldName(op), opType
+}
+
+// findOperation returns the operation that a request runs: the one named operationName, or the only operation
+// when no name is given. It returns nil when there is no such operation, which GraphQL rejects too.
+func findOperation(operations ast.OperationList, operationName string) *ast.OperationDefinition {
+	if operationName == "" {
+		if len(operations) == 1 {
+			return operations[0]
+		}
+
+		return nil
+	}
+
+	for _, op := range operations {
+		if op.Name == operationName {
+			return op
 		}
 	}
 
-	if opName == "" {
-		opName = graphqlUnknown
+	return nil
+}
+
+// rootFieldName returns the first field of op when it is a registered query or mutation, or an introspection
+// field, and unknown otherwise.
+func (m *graphQLManager) rootFieldName(op *ast.OperationDefinition) string {
+	if len(op.SelectionSet) == 0 {
+		return graphqlUnknown
 	}
 
-	return opName, opType
+	field, ok := op.SelectionSet[0].(*ast.Field)
+	if !ok {
+		return graphqlUnknown
+	}
+
+	switch field.Name {
+	case "__schema", "__type", "__typename":
+		return field.Name
+	}
+
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	registered := m.queries
+	if op.Operation == ast.Mutation {
+		registered = m.mutations
+	}
+
+	if _, ok := registered[field.Name]; ok {
+		return field.Name
+	}
+
+	return graphqlUnknown
 }
 
 func (m *graphQLManager) respondWithErrors(w http.ResponseWriter, status int, message string) {
