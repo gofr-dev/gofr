@@ -25,7 +25,7 @@ func TestIntegration_RealPostgres(t *testing.T) {
 
 	conf := configFromURL(t, raw)
 
-	connector, cleanup, err := New(conf, WithLogger(&fakeLogger{})).Connect()
+	connector, cleanup, err := New(conf).Connect()
 	require.NoError(t, err)
 	require.Nil(t, cleanup)
 
@@ -100,6 +100,66 @@ func TestIntegration_RealPostgres(t *testing.T) {
 		})
 		require.NoError(t, err)
 	})
+}
+
+// TestIntegration_QueryExecMode shows the cached-plan failure after ALTER TABLE ADD
+// COLUMN with the default mode, and that DB_QUERY_EXEC_MODE=exec avoids it. It runs
+// under the same PGX_TEST_DSN condition as the test above.
+func TestIntegration_QueryExecMode(t *testing.T) {
+	raw := os.Getenv("PGX_TEST_DSN")
+	if raw == "" {
+		t.Skip("PGX_TEST_DSN not set")
+	}
+
+	for mode, wantErr := range map[string]bool{"": true, queryExecModeExec: false} {
+		t.Run("mode="+mode, func(t *testing.T) {
+			conf := configFromURL(t, raw)
+			conf["DB_QUERY_EXEC_MODE"] = mode
+
+			connector, _, err := New(conf).Connect()
+			require.NoError(t, err)
+
+			db := sql.OpenDB(connector)
+
+			t.Cleanup(func() { _ = db.Close() })
+
+			// One connection, so the statement cache is shared by every call.
+			db.SetMaxOpenConns(1)
+
+			ctx := context.Background()
+
+			_, err = db.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS exec_mode_t (id int)")
+			require.NoError(t, err)
+
+			t.Cleanup(func() { _, _ = db.ExecContext(ctx, "DROP TABLE IF EXISTS exec_mode_t") })
+
+			read := func() error {
+				rows, qErr := db.QueryContext(ctx, "SELECT * FROM exec_mode_t")
+				if qErr != nil {
+					return qErr
+				}
+
+				defer rows.Close()
+
+				for rows.Next() {
+				}
+
+				return rows.Err()
+			}
+
+			require.NoError(t, read(), "caches the statement for SELECT *")
+
+			_, err = db.ExecContext(ctx, "ALTER TABLE exec_mode_t ADD COLUMN extra int")
+			require.NoError(t, err)
+
+			err = read()
+			if wantErr {
+				require.ErrorContains(t, err, "cached plan must not change result type")
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
 }
 
 func configFromURL(t *testing.T, raw string) fakeConfig {

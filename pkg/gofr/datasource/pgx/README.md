@@ -27,14 +27,24 @@ import (
 func main() {
 	app := gofr.New()
 
-	app.AddSQLDB(pgx.New(app.Config, pgx.WithLogger(app.Logger())))
+	app.AddSQLDB(pgx.New(app.Config))
 
 	app.Run()
 }
 ```
 
-`pgx.WithLogger` is optional. Without it, configuration warnings go to standard
-error through Go's `log` package.
+Set `DB_PORT` explicitly (`5432`, or `26257` for CockroachDB):
+
+```dotenv
+DB_DIALECT=postgres
+DB_HOST=localhost
+DB_PORT=5432
+DB_USER=postgres
+DB_PASSWORD=password
+DB_NAME=postgres
+```
+
+GoFr logs configuration warnings itself; the module has no logger of its own.
 
 ## Configuration
 
@@ -42,11 +52,12 @@ error through Go's `log` package.
 |---------|-------------|---------|
 | `DB_DIALECT` | `postgres`, `supabase` or `cockroachdb`; anything else is an error | — |
 | `DB_HOST` | Database host; required (empty is an error) | Supabase: `db.<SUPABASE_PROJECT_REF>.supabase.co` |
-| `DB_PORT` | Database port | `5432`; `26257` for `cockroachdb` |
+| `DB_PORT` | Database port; set it explicitly (`5432`, `26257` for `cockroachdb`), because GoFr's built-in `lib/pq` connection dials `3306` when it is unset | Module fallback only: `5432`; `26257` for `cockroachdb` |
 | `DB_USER` / `DB_PASSWORD` | Credentials | — |
 | `DB_NAME` | Database name | Supabase: `postgres` |
 | `DB_SSL_MODE` | `disable`, `allow`, `prefer`, `require`, `verify-ca`, `verify-full`; Supabase keeps `verify-ca`/`verify-full` and turns any other value into `require` | `disable` |
-| `DB_CONNECT_TIMEOUT` | Whole seconds; unset or `0` means none; negative or invalid logs a warning and is ignored | `0` |
+| `DB_CONNECT_TIMEOUT` | Whole seconds; unset or `0` means none; negative or invalid is ignored (GoFr logs a warning) | `0` |
+| `DB_QUERY_EXEC_MODE` | `cache_statement`, `cache_describe`, `describe_exec`, `exec` or `simple_protocol` (pgx `default_query_exec_mode`); any other value is an error | unset: `cache_statement` |
 | `DB_TLS_CA_CERT` | CA certificate path (`sslrootcert`); an error with `DB_SSL_MODE=disable` | — |
 | `DB_TLS_CLIENT_CERT` / `DB_TLS_CLIENT_KEY` | Client certificate and key paths (`sslcert`, `sslkey`); set both or neither; an error with `DB_SSL_MODE=disable` | — |
 | `DB_MAX_IDLE_CONNECTION` / `DB_MAX_OPEN_CONNECTION` | Pool sizing, applied by GoFr | `2` / `0` |
@@ -57,6 +68,12 @@ direct `driverConn.(*stdlib.Conn)` assertion panics; its comma-ok form reports f
 
 The Supabase transaction pooler (port 6543) is not supported yet; use the direct
 connection or the session pooler.
+
+pgx caches prepared statements per connection. After `ALTER TABLE ... ADD COLUMN`, a
+`SELECT *` on a pooled connection that cached it fails with `cached plan must not
+change result type (SQLSTATE 0A000)`, for example during a rolling deploy whose
+migration adds a column. PgBouncer in transaction mode has the same problem. Set
+`DB_QUERY_EXEC_MODE=exec` or `simple_protocol` to opt out.
 
 Full documentation: https://gofr.dev/docs/datasources/pgx
 

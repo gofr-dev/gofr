@@ -45,7 +45,7 @@ func main() {
 	app := gofr.New()
 
 	// From here on ctx.SQL runs over pgx instead of lib/pq.
-	app.AddSQLDB(pgx.New(app.Config, pgx.WithLogger(app.Logger())))
+	app.AddSQLDB(pgx.New(app.Config))
 
 	app.GET("/customers", func(ctx *gofr.Context) (any, error) {
 		var count int
@@ -59,9 +59,20 @@ func main() {
 }
 ```
 
-`pgx.WithLogger` is optional. It sends the module's configuration warnings (for
-example an invalid `DB_CONNECT_TIMEOUT`) to GoFr's logger. Without it they are
-written to standard error through Go's `log` package.
+Set `DB_PORT` explicitly (`5432` for PostgreSQL and Supabase, `26257` for
+CockroachDB), for example in `configs/.env`:
+
+```dotenv
+DB_DIALECT=postgres
+DB_HOST=localhost
+DB_PORT=5432
+DB_USER=postgres
+DB_PASSWORD=password
+DB_NAME=postgres
+```
+
+GoFr's configuration warnings, such as an invalid `DB_CONNECT_TIMEOUT`, are logged by
+GoFr itself; the module has no logger of its own.
 
 Call `app.AddSQLDB` before `app.Migrate`, so migrations run over the pgx connection.
 
@@ -73,19 +84,20 @@ The module reads the same variables as GoFr's built-in PostgreSQL support.
 |----------|-------------|---------|
 | `DB_DIALECT` | `postgres`, `supabase` or `cockroachdb`. Any other value, or no value, is an error. | — |
 | `DB_HOST` | Database host. Required: an empty host is an error. | Supabase: `db.<SUPABASE_PROJECT_REF>.supabase.co` |
-| `DB_PORT` | Database port. | `5432` for `postgres` and `supabase`, `26257` for `cockroachdb` |
+| `DB_PORT` | Database port. Set it explicitly: `5432` for `postgres` and `supabase`, `26257` for `cockroachdb`. GoFr's built-in `lib/pq` connection, which opens first, dials port `3306` when it is unset (see [Startup behavior](#startup-behavior)). | The module falls back to `5432` (`26257` for `cockroachdb`), but do not rely on it |
 | `DB_USER` | Username. | — |
 | `DB_PASSWORD` | Password. | — |
 | `DB_NAME` | Database name. | Supabase: `postgres` |
 | `DB_SSL_MODE` | pgx/libpq SSL mode: `disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full`. For Supabase, see below. | `disable` |
 | `DB_CONNECT_TIMEOUT` | Whole seconds allowed for establishing a connection. Unset or `0` means GoFr sets no timeout. A negative or non-numeric value logs a warning and is ignored. | `0` |
+| `DB_QUERY_EXEC_MODE` | pgx's `default_query_exec_mode`: `cache_statement`, `cache_describe`, `describe_exec`, `exec` or `simple_protocol`. Any other value is an error. See [Prepared statements and schema changes](#prepared-statements-and-schema-changes). | Unset: pgx's default, `cache_statement` |
 | `DB_TLS_CA_CERT` | Path to the CA certificate used to verify the server (`sslrootcert`). **pgx only: the built-in `lib/pq` connection ignores it.** | — |
 | `DB_TLS_CLIENT_CERT` | Path to the client certificate for mutual TLS (`sslcert`). Must be set together with `DB_TLS_CLIENT_KEY`. **pgx only.** | — |
 | `DB_TLS_CLIENT_KEY` | Path to the client private key for mutual TLS (`sslkey`). Must be set together with `DB_TLS_CLIENT_CERT`. **pgx only.** | — |
 | `DB_MAX_IDLE_CONNECTION` / `DB_MAX_OPEN_CONNECTION` | Pool sizing, applied by GoFr exactly as for the built-in driver. | `2` / `0` (unlimited) |
 
-The default port follows the dialect. The built-in driver defaults `DB_PORT` to
-`3306` for every dialect.
+If `DB_PORT` is unset, the module's fallback port follows the dialect, but GoFr's
+built-in driver defaults it to `3306` for every dialect, so always set it.
 
 ### TLS
 
@@ -151,6 +163,28 @@ Connect directly, or through Supabase's **session** pooler: set `DB_HOST` and
 `DB_PORT` (`5432`) to the pooler's address and `DB_USER` to `postgres.<project-ref>`.
 The **transaction** pooler (port `6543`) is not supported yet. pgx caches prepared
 statements on each connection, which a transaction-mode pooler does not allow.
+
+### Prepared statements and schema changes
+
+By default pgx caches a prepared statement per connection. After a schema change
+such as `ALTER TABLE ... ADD COLUMN`, a `SELECT *` on a connection that already
+cached it fails with `cached plan must not change result type (SQLSTATE 0A000)`.
+This can happen during a rolling deploy whose migration adds a column: pooled
+connections opened before the migration keep the old plan until they are replaced.
+A pooler in transaction mode, such as PgBouncer, can break the cache too: the next
+transaction may run on a different server connection, where the statement pgx
+cached does not exist.
+
+Set `DB_QUERY_EXEC_MODE` to opt out of the statement cache:
+
+- `exec` sends each query with its arguments in one round trip and does not cache
+  a prepared statement;
+- `simple_protocol` sends the query as text with the arguments interpolated by the
+  client, which also works behind poolers that reject the extended protocol.
+
+`cache_statement` (the default), `cache_describe` and `describe_exec` are also
+accepted. Any other value makes `AddSQLDB` fail with `pgx: invalid DB_QUERY_EXEC_MODE`,
+because GoFr core does not know this key and would not report it.
 
 ## Switching from lib/pq
 
@@ -262,11 +296,10 @@ so nothing leaks. It does cost extra connection attempts at startup:
 - closing waits up to 5 seconds for the retry to stop, and logs a warning if it
   has not.
 
-**Any SQL error or warning logged before the pgx connection's `connected` line
-comes from that discarded `lib/pq` connection.** It can be ignored when pgx
-connects. Both connections log a `connected` line; pgx's is the one with no port
-after the host, because the connector, not GoFr, chooses the port. Typical causes
-are settings only pgx handles:
+**Connection errors that show a port after the host come from that discarded
+`lib/pq` connection.** They can be ignored when pgx connects. Both connections log
+a `connected` line; pgx's is the one with no port after the host, because the
+connector, not GoFr, chooses the port. Typical causes are settings only pgx handles:
 
 - `DB_PORT` unset: the built-in driver dials port `3306`;
 - a password with a space, a leading quote or a backslash, which the built-in
@@ -274,4 +307,7 @@ are settings only pgx handles:
   string`);
 - a server that requires the client certificate from `DB_TLS_*`.
 
-With Supabase, the SSL-mode warning can also appear twice, once from each connection.
+Other messages are not from the discarded connection and apply to the pgx
+connection: an invalid `DB_CONNECT_TIMEOUT`, the Supabase SSL override and
+`failed to initialize SQL connector`. GoFr logs the first two once; the module does
+not repeat them.

@@ -3,7 +3,6 @@ package pgx
 import (
 	"database/sql/driver"
 	"errors"
-	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5/stdlib"
@@ -23,15 +22,6 @@ func (f fakeConfig) GetOrDefault(key, defaultValue string) string {
 	}
 
 	return defaultValue
-}
-
-// fakeLogger records every warning so tests can assert on them.
-type fakeLogger struct {
-	warnings []string
-}
-
-func (l *fakeLogger) Warnf(format string, args ...any) {
-	l.warnings = append(l.warnings, fmt.Sprintf(format, args...))
 }
 
 // baseConfig is a complete postgres configuration that each case adjusts.
@@ -96,7 +86,7 @@ func TestSettings_DSN(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			s, err := parseSettings(tc.conf, &fakeLogger{})
+			s, err := parseSettings(tc.conf)
 			require.NoError(t, err)
 
 			assert.Equal(t, tc.want, s.dsn())
@@ -106,33 +96,26 @@ func TestSettings_DSN(t *testing.T) {
 
 func TestSettings_ConnectTimeout(t *testing.T) {
 	tests := []struct {
-		name        string
-		value       string
-		want        int
-		wantWarning bool
+		name  string
+		value string
+		want  int
 	}{
 		{name: "unset", value: "", want: 0},
 		{name: "zero", value: "0", want: 0},
 		{name: "positive", value: "5", want: 5},
-		{name: "negative", value: "-1", want: 0, wantWarning: true},
-		{name: "not a number", value: "abc", want: 0, wantWarning: true},
+		{name: "negative", value: "-1", want: 0},
+		{name: "not a number", value: "abc", want: 0},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			logger := &fakeLogger{}
-
-			s, err := parseSettings(baseConfig(map[string]string{"DB_CONNECT_TIMEOUT": tc.value}), logger)
+			s, err := parseSettings(baseConfig(map[string]string{"DB_CONNECT_TIMEOUT": tc.value}))
 			require.NoError(t, err)
 
 			assert.Equal(t, tc.want, s.connectTimeout)
 
-			if tc.wantWarning {
-				require.Len(t, logger.warnings, 1)
-				assert.Contains(t, logger.warnings[0], "DB_CONNECT_TIMEOUT")
+			if tc.want == 0 {
 				assert.NotContains(t, s.dsn(), "connect_timeout")
-			} else {
-				assert.Empty(t, logger.warnings)
 			}
 		})
 	}
@@ -185,7 +168,7 @@ func TestSettings_TLS(t *testing.T) {
 				overrides[k] = v
 			}
 
-			s, err := parseSettings(baseConfig(overrides), &fakeLogger{})
+			s, err := parseSettings(baseConfig(overrides))
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
 				return
@@ -215,24 +198,21 @@ func TestSettings_Supabase(t *testing.T) {
 	const derived = "host=db.abcd.supabase.co port=5432 user=postgres password=pw dbname=postgres "
 
 	tests := []struct {
-		name        string
-		conf        fakeConfig
-		wantDSN     string
-		wantWarning bool
+		name    string
+		conf    fakeConfig
+		wantDSN string
 	}{
 		{
-			name:        "defaults from the project ref",
-			conf:        supabaseConfig(nil),
-			wantDSN:     derived + "sslmode=require",
-			wantWarning: true,
+			name:    "defaults from the project ref",
+			conf:    supabaseConfig(nil),
+			wantDSN: derived + "sslmode=require",
 		},
 		{
 			name: "explicit host, name and port win",
 			conf: supabaseConfig(map[string]string{
 				"DB_HOST": "pooler.supabase.com", "DB_PORT": "6543", "DB_NAME": "app", "DB_USER": "postgres.abcd",
 			}),
-			wantDSN:     "host=pooler.supabase.com port=6543 user=postgres.abcd password=pw dbname=app sslmode=require",
-			wantWarning: true,
+			wantDSN: "host=pooler.supabase.com port=6543 user=postgres.abcd password=pw dbname=app sslmode=require",
 		},
 		{
 			name:    "require already set gives no warning",
@@ -250,46 +230,33 @@ func TestSettings_Supabase(t *testing.T) {
 			wantDSN: derived + "sslmode=verify-ca",
 		},
 		{
-			name:        "allow is raised to require",
-			conf:        supabaseConfig(map[string]string{"DB_SSL_MODE": "allow"}),
-			wantDSN:     derived + "sslmode=require",
-			wantWarning: true,
+			name:    "allow is raised to require",
+			conf:    supabaseConfig(map[string]string{"DB_SSL_MODE": "allow"}),
+			wantDSN: derived + "sslmode=require",
 		},
 		{
-			name:        "prefer is raised to require",
-			conf:        supabaseConfig(map[string]string{"DB_SSL_MODE": "prefer"}),
-			wantDSN:     derived + "sslmode=require",
-			wantWarning: true,
+			name:    "prefer is raised to require",
+			conf:    supabaseConfig(map[string]string{"DB_SSL_MODE": "prefer"}),
+			wantDSN: derived + "sslmode=require",
 		},
 		{
-			name:        "an unknown mode is raised to require",
-			conf:        supabaseConfig(map[string]string{"DB_SSL_MODE": "bogus"}),
-			wantDSN:     derived + "sslmode=require",
-			wantWarning: true,
+			name:    "an unknown mode is raised to require",
+			conf:    supabaseConfig(map[string]string{"DB_SSL_MODE": "bogus"}),
+			wantDSN: derived + "sslmode=require",
 		},
 		{
-			name:        "TLS certificates are allowed, since the mode is never disable",
-			conf:        supabaseConfig(map[string]string{"DB_TLS_CA_CERT": "/certs/ca.pem"}),
-			wantDSN:     derived + "sslmode=require sslrootcert=/certs/ca.pem",
-			wantWarning: true,
+			name:    "TLS certificates are allowed, since the mode is never disable",
+			conf:    supabaseConfig(map[string]string{"DB_TLS_CA_CERT": "/certs/ca.pem"}),
+			wantDSN: derived + "sslmode=require sslrootcert=/certs/ca.pem",
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			logger := &fakeLogger{}
-
-			s, err := parseSettings(tc.conf, logger)
+			s, err := parseSettings(tc.conf)
 			require.NoError(t, err)
 
 			assert.Equal(t, tc.wantDSN, s.dsn())
-
-			if tc.wantWarning {
-				require.Len(t, logger.warnings, 1)
-				assert.Contains(t, logger.warnings[0], "require")
-			} else {
-				assert.Empty(t, logger.warnings)
-			}
 		})
 	}
 }
@@ -330,7 +297,7 @@ func TestSettings_Errors(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := parseSettings(tc.conf, &fakeLogger{})
+			_, err := parseSettings(tc.conf)
 			require.ErrorIs(t, err, tc.wantErr)
 		})
 	}
@@ -339,7 +306,7 @@ func TestSettings_Errors(t *testing.T) {
 func TestConnector_Connect(t *testing.T) {
 	for _, dialect := range []string{"postgres", "supabase", "cockroachdb"} {
 		t.Run(dialect, func(t *testing.T) {
-			c := New(baseConfig(map[string]string{"DB_DIALECT": dialect}), WithLogger(&fakeLogger{}))
+			c := New(baseConfig(map[string]string{"DB_DIALECT": dialect}))
 
 			connector, cleanup, err := c.Connect()
 			require.NoError(t, err)
@@ -365,7 +332,7 @@ func TestConnector_Connect_Errors(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			connector, cleanup, err := New(tc.conf, WithLogger(&fakeLogger{})).Connect()
+			connector, cleanup, err := New(tc.conf).Connect()
 
 			require.ErrorIs(t, err, tc.wantErr)
 			assert.Nil(t, connector)
@@ -389,7 +356,7 @@ func TestConnector_ParseErrorHidesPassword(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			conf := baseConfig(map[string]string{"DB_PASSWORD": tc.password, "DB_SSL_MODE": "bogus"})
 
-			_, _, err := New(conf, WithLogger(&fakeLogger{})).Connect()
+			_, _, err := New(conf).Connect()
 
 			require.ErrorIs(t, err, errParseConfig)
 			assert.Contains(t, err.Error(), "sslmode", "the cause of the failure is kept")
@@ -401,14 +368,44 @@ func TestConnector_ParseErrorHidesPassword(t *testing.T) {
 	}
 }
 
-func TestNew_DefaultLogger(t *testing.T) {
-	c := New(baseConfig(map[string]string{"DB_CONNECT_TIMEOUT": "-1"}))
+func TestSettings_QueryExecMode(t *testing.T) {
+	for _, mode := range validQueryExecModes() {
+		t.Run(mode, func(t *testing.T) {
+			s, err := parseSettings(baseConfig(map[string]string{"DB_QUERY_EXEC_MODE": mode}))
+			require.NoError(t, err)
 
-	require.NotNil(t, c.logger, "without WithLogger, warnings still go somewhere")
+			assert.Equal(t, "host=db.internal port=5432 user=app password=secret dbname=orders sslmode=disable "+
+				"default_query_exec_mode="+mode, s.dsn())
+		})
+	}
 
-	connector, _, err := c.Connect()
+	t.Run("unset adds no parameter", func(t *testing.T) {
+		s, err := parseSettings(baseConfig(nil))
+		require.NoError(t, err)
+
+		assert.NotContains(t, s.dsn(), "default_query_exec_mode")
+	})
+}
+
+func TestSettings_QueryExecMode_Invalid(t *testing.T) {
+	for _, mode := range []string{"bogus", "EXEC", "exec sslmode=disable", "'exec'"} {
+		t.Run(mode, func(t *testing.T) {
+			_, err := parseSettings(baseConfig(map[string]string{"DB_QUERY_EXEC_MODE": mode}))
+
+			require.ErrorIs(t, err, errInvalidQueryExecMode)
+		})
+	}
+}
+
+func TestConnector_Connect_QueryExecMode(t *testing.T) {
+	connector, _, err := New(baseConfig(map[string]string{"DB_QUERY_EXEC_MODE": queryExecModeExec})).Connect()
 	require.NoError(t, err)
-	assert.NotNil(t, connector)
+	require.NotNil(t, connector)
+
+	connector, cleanup, err := New(baseConfig(map[string]string{"DB_QUERY_EXEC_MODE": "bogus"})).Connect()
+	require.ErrorIs(t, err, errInvalidQueryExecMode)
+	assert.Nil(t, connector)
+	assert.Nil(t, cleanup)
 }
 
 // rawWrapper stands in for GoFr's tracing wrapper (otelsql), which exposes the
