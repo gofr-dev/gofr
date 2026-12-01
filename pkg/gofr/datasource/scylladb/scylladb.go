@@ -191,7 +191,7 @@ func (c *Client) QueryWithCtx(ctx context.Context, dest any, stmt string, values
 	rv := rvo.Elem()
 	iter := c.scylla.session.Query(stmt, values...).Iter()
 
-	// gocql only reports a failed query through Close, Scan/NumRows just look
+	// gocql only reports a failed query through Close, a failed Scan just looks
 	// like an empty result set. Close on every path and keep the first error.
 	defer func() {
 		if closeErr := iter.Close(); closeErr != nil {
@@ -205,20 +205,16 @@ func (c *Client) QueryWithCtx(ctx context.Context, dest any, stmt string, values
 
 	switch rv.Kind() {
 	case reflect.Slice:
-		numRows := iter.NumRows()
-
-		for numRows > 0 {
+		// Scan until the iterator is exhausted. gocql fetches the next page when a scan reaches the end
+		// of the current one, so stopping after the rows of the first page would drop the rest.
+		for {
 			val := reflect.New(rv.Type().Elem())
 
-			if rv.Type().Elem().Kind() == reflect.Struct {
-				c.rowsToStruct(iter, val)
-			} else {
-				_ = iter.Scan(val.Interface())
+			if !c.scanRow(iter, val) {
+				break
 			}
 
 			rv = reflect.Append(rv, val.Elem())
-
-			numRows--
 		}
 
 		if rvo.Elem().CanSet() {
