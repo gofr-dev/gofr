@@ -6,15 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
+	"gofr.dev/pkg/gofr/config"
 	"gofr.dev/pkg/gofr/container"
 	"gofr.dev/pkg/gofr/metrics"
 )
 
 type metricServer struct {
 	port int
+	// healthCacheTTL is the cache TTL of the /health route; see metricsHealthCacheTTL.
+	healthCacheTTL time.Duration
 	// srvMu guards srv and stopped; see the note on httpServer.stopped for why a
 	// nil srv alone cannot tell Shutdown whether a start is still coming.
 	srvMu   sync.Mutex
@@ -34,7 +38,7 @@ func (m *metricServer) Run(c *container.Container) {
 		// ListenAndServe call never holds it while Shutdown reads srv.
 		srv := &http.Server{
 			Addr:              fmt.Sprintf(":%d", m.port),
-			Handler:           newMetricsMux(c),
+			Handler:           newMetricsMux(c, m.healthCacheTTL),
 			ReadHeaderTimeout: 5 * time.Second,
 		}
 
@@ -73,17 +77,78 @@ func (m *metricServer) Shutdown(ctx context.Context) error {
 	}, nil)
 }
 
+// healthCacheTTLKey is the setting Container.Health caches by; see the container package.
+const healthCacheTTLKey = "HEALTH_CACHE_TTL"
+
+// defaultMetricsHealthCacheTTL is how long the metrics /health route serves one result when
+// HEALTH_CACHE_TTL is unset. The route is unauthenticated and every uncached request checks
+// every dependency, so without it anything that can reach the port sets the check rate.
+const defaultMetricsHealthCacheTTL = 5 * time.Second
+
+// metricsHealthCacheTTL returns the cache TTL of the metrics /health route itself. It is the
+// default only while HEALTH_CACHE_TTL is unset. Any value there — a duration, or 0 or
+// "disabled" to turn caching off — is the operator's choice and Container.Health applies it,
+// so the route adds no second layer of staleness on top.
+//
+// The default lives on this route, not in Container.Health, so the public
+// /.well-known/health endpoint keeps answering from a fresh round of checks.
+func metricsHealthCacheTTL(conf config.Config) time.Duration {
+	if conf == nil || strings.TrimSpace(conf.Get(healthCacheTTLKey)) != "" {
+		return 0
+	}
+
+	return defaultMetricsHealthCacheTTL
+}
+
 // newMetricsMux builds the metrics server's router: /metrics and /debug/pprof come from
 // metrics.GetHandler, and the detailed health map is served at /health for ops tooling —
 // the counterpart to the redacted public /.well-known/health endpoint. The /health route
 // is registered here rather than inside metrics.GetHandler so that function's exported
 // signature, and the metrics package's independence from container, stay untouched.
-func newMetricsMux(c *container.Container) http.Handler {
+func newMetricsMux(c *container.Container, healthCacheTTL time.Duration) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/health", detailedHealthHandler(c))
+	mux.HandleFunc("/health", detailedHealthHandler(c, healthCacheTTL))
 	mux.Handle("/", metrics.GetHandler(c.Metrics()))
 
 	return mux
+}
+
+// healthBodyCache holds the last encoded body of the metrics /health route for ttl.
+// A zero ttl never hits.
+type healthBodyCache struct {
+	ttl time.Duration
+
+	// Guarded by mu.
+	mu       sync.Mutex
+	body     []byte
+	storedAt time.Time
+}
+
+func (h *healthBodyCache) get() ([]byte, bool) {
+	if h.ttl == 0 {
+		return nil, false
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if h.body == nil || time.Since(h.storedAt) > h.ttl {
+		return nil, false
+	}
+
+	return h.body, true
+}
+
+func (h *healthBodyCache) set(body []byte) {
+	if h.ttl == 0 {
+		return
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.body = body
+	h.storedAt = time.Now()
 }
 
 // detailedHealthHandler serves the full map computed by Container.Health — per-dependency
@@ -91,24 +156,37 @@ func newMetricsMux(c *container.Container) http.Handler {
 // /metrics and /debug/pprof, never on the public HTTP port, which is what makes serving
 // the unredacted map acceptable. METRICS_PORT=0 disables the whole metrics server, this
 // endpoint with it.
-func detailedHealthHandler(c *container.Container) http.HandlerFunc {
+//
+// The body is served from cache for cacheTTL; see metricsHealthCacheTTL. Requests that
+// miss together still share one round of checks, because Container.Health collapses them.
+func detailedHealthHandler(c *container.Container, cacheTTL time.Duration) http.HandlerFunc {
+	cache := &healthBodyCache{ttl: cacheTTL}
+
 	return func(w http.ResponseWriter, r *http.Request) {
-		// The route carries no method matcher — deliberately, so a non-GET does not
-		// fall through to the "/" catch-all and answer 404 for a path that exists.
-		// GET-only matches /metrics next to it, which registers Methods(GET).
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", http.MethodGet)
+		// The route carries no method matcher — deliberately, so any other method does
+		// not fall through to the "/" catch-all and answer 404 for a path that exists.
+		// HEAD is allowed for probes and uptime checkers that send it; net/http drops
+		// the body and keeps the headers.
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", http.MethodGet+", "+http.MethodHead)
 			http.Error(w, "method not allowed on health endpoint", http.StatusMethodNotAllowed)
 
 			return
 		}
 
-		body, err := json.Marshal(c.Health(r.Context()))
-		if err != nil {
-			c.Errorf("failed to encode detailed health response: %v", err)
-			http.Error(w, "failed to encode health response", http.StatusInternalServerError)
+		body, ok := cache.get()
+		if !ok {
+			var err error
 
-			return
+			body, err = json.Marshal(c.Health(r.Context()))
+			if err != nil {
+				c.Errorf("failed to encode detailed health response: %v", err)
+				http.Error(w, "failed to encode health response", http.StatusInternalServerError)
+
+				return
+			}
+
+			cache.set(body)
 		}
 
 		w.Header().Set("Content-Type", "application/json")

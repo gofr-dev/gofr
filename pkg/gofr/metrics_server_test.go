@@ -9,11 +9,13 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"gofr.dev/pkg/gofr/config"
 	"gofr.dev/pkg/gofr/container"
 	"gofr.dev/pkg/gofr/datasource"
 	gofrHTTP "gofr.dev/pkg/gofr/http"
@@ -50,7 +52,7 @@ func TestMetricsMux_DetailedHealth(t *testing.T) {
 
 	app := New()
 
-	srv := httptest.NewServer(newMetricsMux(app.container))
+	srv := httptest.NewServer(newMetricsMux(app.container, 0))
 	defer srv.Close()
 
 	t.Run("GET serves the full detail map", func(t *testing.T) {
@@ -70,11 +72,19 @@ func TestMetricsMux_DetailedHealth(t *testing.T) {
 		assert.Contains(t, got, "version")
 	})
 
-	t.Run("non-GET is refused", func(t *testing.T) {
+	t.Run("HEAD answers like GET, without the body", func(t *testing.T) {
+		status, header, body := metricsMuxDo(t, srv, http.MethodHead, metricsHealthPath)
+
+		assert.Equal(t, http.StatusOK, status)
+		assert.Contains(t, header.Get("Content-Type"), "application/json")
+		assert.Empty(t, body)
+	})
+
+	t.Run("other methods are refused", func(t *testing.T) {
 		status, header, _ := metricsMuxDo(t, srv, http.MethodPost, metricsHealthPath)
 
 		assert.Equal(t, http.StatusMethodNotAllowed, status)
-		assert.Equal(t, http.MethodGet, header.Get("Allow"))
+		assert.Equal(t, "GET, HEAD", header.Get("Allow"))
 	})
 
 	t.Run("unknown paths still reach the underlying metrics router", func(t *testing.T) {
@@ -122,7 +132,7 @@ func TestMetricsMux_DetailedHealth_Datasource(t *testing.T) {
 			kv.EXPECT().HealthCheck(gomock.Any()).Return(tc.health, tc.err).AnyTimes()
 			app.AddKVStore(kv)
 
-			srv := httptest.NewServer(newMetricsMux(app.container))
+			srv := httptest.NewServer(newMetricsMux(app.container, 0))
 			defer srv.Close()
 
 			status, _, body := metricsMuxDo(t, srv, http.MethodGet, metricsHealthPath)
@@ -174,11 +184,80 @@ func TestMetricsMux_DetailedHealth_EncodeError(t *testing.T) {
 	}, nil).AnyTimes()
 	app.AddKVStore(kv)
 
-	srv := httptest.NewServer(newMetricsMux(app.container))
+	srv := httptest.NewServer(newMetricsMux(app.container, 0))
 	defer srv.Close()
 
 	status, _, body := metricsMuxDo(t, srv, http.MethodGet, metricsHealthPath)
 
 	assert.Equal(t, http.StatusInternalServerError, status)
 	assert.Contains(t, string(body), "failed to encode health response")
+}
+
+// TestMetricsMux_DetailedHealth_Cache covers the route's own cache: inside the TTL a scrape
+// is served without re-checking the datasource, and a zero TTL checks on every request.
+func TestMetricsMux_DetailedHealth_Cache(t *testing.T) {
+	tests := []struct {
+		desc       string
+		ttl        time.Duration
+		wait       time.Duration
+		wantChecks int
+	}{
+		{desc: "inside the TTL the datasource is checked once", ttl: time.Minute, wantChecks: 1},
+		{desc: "after the TTL the datasource is checked again", ttl: time.Millisecond, wait: 20 * time.Millisecond, wantChecks: 2},
+		{desc: "zero TTL checks on every request", ttl: 0, wantChecks: 2},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			testutil.NewServerConfigs(t)
+
+			app := New()
+
+			kv := container.NewMockKVStore(gomock.NewController(t))
+			kv.EXPECT().HealthCheck(gomock.Any()).
+				Return(datasource.Health{Status: datasource.StatusUp}, nil).Times(tc.wantChecks)
+			app.AddKVStore(kv)
+
+			srv := httptest.NewServer(newMetricsMux(app.container, tc.ttl))
+			defer srv.Close()
+
+			_, _, first := metricsMuxDo(t, srv, http.MethodGet, metricsHealthPath)
+
+			time.Sleep(tc.wait)
+
+			status, _, second := metricsMuxDo(t, srv, http.MethodGet, metricsHealthPath)
+
+			assert.Equal(t, http.StatusOK, status)
+
+			// Only a cache hit promises the same bytes: a fresh round may report other
+			// backends, whose stats move between rounds. The mock's call count is the check.
+			if tc.wantChecks == 1 {
+				assert.Equal(t, string(first), string(second))
+			}
+		})
+	}
+}
+
+// TestMetricsHealthCacheTTL pins when the route caches on its own: only while
+// HEALTH_CACHE_TTL is unset. Any value there is left to Container.Health.
+func TestMetricsHealthCacheTTL(t *testing.T) {
+	tests := []struct {
+		desc string
+		conf map[string]string
+		want time.Duration
+	}{
+		{desc: "unset uses the route default", conf: map[string]string{}, want: defaultMetricsHealthCacheTTL},
+		{desc: "blank counts as unset", conf: map[string]string{healthCacheTTLKey: "  "}, want: defaultMetricsHealthCacheTTL},
+		{desc: "a duration is left to Container.Health", conf: map[string]string{healthCacheTTLKey: "30s"}, want: 0},
+		{desc: "0 turns the route cache off", conf: map[string]string{healthCacheTTLKey: "0"}, want: 0},
+		{desc: "disabled turns the route cache off", conf: map[string]string{healthCacheTTLKey: "disabled"}, want: 0},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			assert.Equal(t, tc.want, metricsHealthCacheTTL(config.NewMockConfig(tc.conf)))
+		})
+	}
+
+	assert.Zero(t, metricsHealthCacheTTL(nil))
 }

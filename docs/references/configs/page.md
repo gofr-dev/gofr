@@ -230,7 +230,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  HEALTH_CACHE_TTL
--  How long a health result may be served without re-checking the backends, as a duration (`5s`, `10s`, `1m`). Unset, `0` or `disabled` turns caching off, which is the default: within a TTL a recovered backend still reports DOWN and a failed one still reports UP, so it is a trade to opt into rather than inherit.
+-  How long a health result may be served without re-checking the backends, as a duration (`5s`, `10s`, `1m`). Unset, `0` or `disabled` turns caching off, which is the default: within a TTL a recovered backend still reports DOWN and a failed one still reports UP, so it is a trade to opt into rather than inherit. One exception: while this is unset, `/health` on the metrics server (`METRICS_PORT`) caches for `5s`; set `0` or `disabled` to turn that off too.
 -  disabled
 
 ---

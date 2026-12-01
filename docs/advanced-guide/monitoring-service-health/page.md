@@ -262,7 +262,7 @@ application-level dependency checks.
 
 ### 3. Detailed health map - /health on the metrics server
 
-Ops tooling that needs the full per-dependency map can scrape `GET /health` on `METRICS_PORT`
+Ops tooling that needs the full per-dependency map can scrape `GET /health` (or `HEAD`) on `METRICS_PORT`
 (default `2121`), next to `/metrics` and `/debug/pprof`:
 
 ```json
@@ -274,6 +274,10 @@ Ops tooling that needs the full per-dependency map can scrape `GET /health` on `
 }
 ```
 
+> **Migrating from the old public map:** `/.well-known/health` used to wrap the map as
+> `{"data": {...}}`. This endpoint returns it bare, so tooling that read `data.<backend>` must
+> read `<backend>` at the top level.
+
 It always answers `200`, whatever the aggregate `status` — read the `status` field itself to act
 on degradation. Readiness checks registered with `AddReadinessCheck` do not apply here: they gate
 the public endpoint only, so this one is a report, not a probe target. Setting `METRICS_PORT=0`
@@ -284,11 +288,16 @@ location that probes and load balancers look for on the application port. The me
 and uses its own short paths (`/metrics`, `/debug/pprof`). The two never share a port, and the framework
 registers no `/health` route on `HTTP_PORT`, so the detailed map is not reachable from the application port.
 
-Each request runs the health check of every configured datasource and service, so it costs a round
-trip per dependency — unlike `/metrics` next to it, which only reads counters. Concurrent requests
-share one round of checks; set `HEALTH_CACHE_TTL` (for example `5s`) to serve a recent result
-instead of re-checking on every scrape, and `HEALTH_CHECK_TIMEOUT` to bound a round against a
-backend that does not answer. Both are unset by default.
+A round of checks runs the health check of every configured datasource and service, so it costs a
+round trip per dependency — unlike `/metrics` next to it, which only reads counters. Concurrent
+requests share one round. While `HEALTH_CACHE_TTL` is unset, this endpoint also serves each result
+for `5s`, so the scrape rate does not set the check rate; inside that window a backend that has
+just failed still reads `UP`, and a recovered one still reads `DOWN`. The public
+`/.well-known/health` endpoint has no such default and keeps checking on every request.
+
+Set `HEALTH_CACHE_TTL` to choose the window for both endpoints, or to `0` to turn caching off on
+both. Set `HEALTH_CHECK_TIMEOUT` to bound a round against a backend that does not answer; it is
+unset by default.
 
 > **Note:** "private" here means *not exposed through ingress*, identical to `/debug/pprof`'s
 > current guarantee — the metrics server binds all interfaces, so the boundary is network
