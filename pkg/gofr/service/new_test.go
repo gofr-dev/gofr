@@ -525,6 +525,7 @@ func TestHTTPService_Query_EmptyBody(t *testing.T) {
 func TestNewHTTPService_CrossHostRedirectDropsAPIKey(t *testing.T) {
 	var (
 		forwarded atomic.Value // string
+		atOrigin  atomic.Value // string
 		landed    atomic.Bool
 	)
 
@@ -541,6 +542,8 @@ func TestNewHTTPService_CrossHostRedirectDropsAPIKey(t *testing.T) {
 	otherURL := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
 
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atOrigin.Store(r.Header.Get(xAPIKeyHeader))
+
 		http.Redirect(w, r, otherURL+"/landing", http.StatusFound)
 	}))
 	defer upstream.Close()
@@ -557,15 +560,19 @@ func TestNewHTTPService_CrossHostRedirectDropsAPIKey(t *testing.T) {
 
 	// Without this the test passes even when the redirect is never followed.
 	require.True(t, landed.Load(), "the redirect never reached the second server")
+
+	// And without this it passes even when no key was ever attached.
+	assert.Equal(t, "secret-key", atOrigin.Load(), "the origin must have received the key")
 	assert.Empty(t, forwarded.Load())
 }
 
 func TestNewHTTPService_RedirectBackToOriginDropsAPIKey(t *testing.T) {
 	var (
-		atB     atomic.Value // string
-		backAtA atomic.Value // string
-		landedB atomic.Bool
-		landedA atomic.Bool
+		firstAtA atomic.Value // string
+		atB      atomic.Value // string
+		backAtA  atomic.Value // string
+		landedB  atomic.Bool
+		landedA  atomic.Bool
 	)
 
 	var (
@@ -593,6 +600,8 @@ func TestNewHTTPService_RedirectBackToOriginDropsAPIKey(t *testing.T) {
 			return
 		}
 
+		firstAtA.Store(r.Header.Get(xAPIKeyHeader))
+
 		http.Redirect(w, r, serverB.URL+"/hop", http.StatusFound)
 	}))
 	defer serverA.Close()
@@ -612,6 +621,8 @@ func TestNewHTTPService_RedirectBackToOriginDropsAPIKey(t *testing.T) {
 	require.True(t, landedB.Load(), "the first redirect never reached the second server")
 	require.True(t, landedA.Load(), "the redirect back to the origin never landed")
 
+	assert.Equal(t, "secret-key", firstAtA.Load(), "the origin must have received the key")
+
 	// The drop is sticky: once the chain leaves the origin the key stays off, even
 	// when a later hop points back at the origin host.
 	assert.Empty(t, atB.Load())
@@ -621,6 +632,7 @@ func TestNewHTTPService_RedirectBackToOriginDropsAPIKey(t *testing.T) {
 func TestNewHTTPService_CrossHostRedirect307DropsAPIKey(t *testing.T) {
 	var (
 		forwarded atomic.Value // string
+		atOrigin  atomic.Value // string
 		body      atomic.Value // string
 		method    atomic.Value // string
 		landed    atomic.Bool
@@ -640,7 +652,9 @@ func TestNewHTTPService_CrossHostRedirect307DropsAPIKey(t *testing.T) {
 
 	otherURL := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
 
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atOrigin.Store(r.Header.Get(xAPIKeyHeader))
+
 		w.Header().Set("Location", otherURL+"/landing")
 		w.WriteHeader(http.StatusTemporaryRedirect)
 	}))
@@ -657,6 +671,7 @@ func TestNewHTTPService_CrossHostRedirect307DropsAPIKey(t *testing.T) {
 	defer resp.Body.Close()
 
 	require.True(t, landed.Load(), "the 307 redirect never reached the second server")
+	assert.Equal(t, "secret-key", atOrigin.Load(), "the origin must have received the key")
 	assert.Empty(t, forwarded.Load())
 	assert.Equal(t, http.MethodPost, method.Load(), "307 must preserve the method")
 	assert.Equal(t, "payload", body.Load())
@@ -665,6 +680,7 @@ func TestNewHTTPService_CrossHostRedirect307DropsAPIKey(t *testing.T) {
 func TestNewHTTPService_CrossHostRedirect308DropsAPIKey(t *testing.T) {
 	var (
 		forwarded atomic.Value // string
+		atOrigin  atomic.Value // string
 		body      atomic.Value // string
 		method    atomic.Value // string
 		landed    atomic.Bool
@@ -684,7 +700,9 @@ func TestNewHTTPService_CrossHostRedirect308DropsAPIKey(t *testing.T) {
 
 	otherURL := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
 
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atOrigin.Store(r.Header.Get(xAPIKeyHeader))
+
 		w.Header().Set("Location", otherURL+"/landing")
 		w.WriteHeader(http.StatusPermanentRedirect)
 	}))
@@ -701,6 +719,7 @@ func TestNewHTTPService_CrossHostRedirect308DropsAPIKey(t *testing.T) {
 	defer resp.Body.Close()
 
 	require.True(t, landed.Load(), "the 308 redirect never reached the second server")
+	assert.Equal(t, "secret-key", atOrigin.Load(), "the origin must have received the key")
 	assert.Empty(t, forwarded.Load())
 	assert.Equal(t, http.MethodPost, method.Load(), "308 must preserve the method")
 	assert.Equal(t, "payload", body.Load())
