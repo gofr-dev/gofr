@@ -12,8 +12,8 @@ type kafkaMessage struct {
 	msg    *kafka.Message
 	reader Reader
 	logger pubsub.Logger
-	// release drops the reader this message came from, so that the next Subscribe starts a new one.
-	release func(Reader)
+	// retry hands the message back to the client, so that the next Subscribe on its topic returns it again.
+	retry func(*kafka.Message)
 }
 
 func newKafkaMessage(msg *kafka.Message, reader Reader, logger pubsub.Logger) *kafkaMessage {
@@ -33,10 +33,10 @@ func (kmsg *kafkaMessage) Commit() {
 	}
 }
 
-// Redeliver makes the consumer group deliver this message again. It commits the message's own offset as the
-// group's position (CommitMessages stores Offset+1) and releases the reader, which has already fetched past the
-// message. The next Subscribe starts a new reader that resumes from that position, even when the group had no
-// committed offset yet and PUBSUB_OFFSET would otherwise start it at the latest message.
+// Redeliver makes the consumer deliver this message again. The reader has already fetched past it, and commits
+// are cumulative, so the next successful message would otherwise commit past it. Redeliver commits the message's
+// own offset as the group's position (CommitMessages stores Offset+1), so a restart resumes at it, and hands the
+// message back to the client, which returns it from the next Subscribe without leaving the consumer group.
 func (kmsg *kafkaMessage) Redeliver() {
 	if kmsg.reader == nil {
 		return
@@ -48,7 +48,7 @@ func (kmsg *kafkaMessage) Redeliver() {
 		kmsg.logger.Errorf("unable to reset the kafka offset to redeliver the message: %v", err)
 	}
 
-	if kmsg.release != nil {
-		kmsg.release(kmsg.reader)
+	if kmsg.retry != nil {
+		kmsg.retry(kmsg.msg)
 	}
 }

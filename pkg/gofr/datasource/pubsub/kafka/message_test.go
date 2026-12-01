@@ -77,7 +77,7 @@ func TestKafkaMessage_Redeliver(t *testing.T) {
 			expRewind: kafka.Message{Topic: "orders", Partition: 0, Offset: -1},
 		},
 		{
-			desc:      "commit failure is logged and the reader is still released",
+			desc:      "commit failure is logged and the message is still retried",
 			msg:       kafka.Message{Topic: "orders", Partition: 1, Offset: 9},
 			expRewind: kafka.Message{Topic: "orders", Partition: 1, Offset: 8},
 			commitErr: errCommit,
@@ -90,28 +90,28 @@ func TestKafkaMessage_Redeliver(t *testing.T) {
 			mockReader := NewMockReader(gomock.NewController(t))
 			mockReader.EXPECT().CommitMessages(gomock.Any(), tc.expRewind).Return(tc.commitErr)
 
-			var released Reader
+			var retried []*kafka.Message
 
 			out := testutil.StderrOutputForFunc(func() {
 				k := newKafkaMessage(&tc.msg, mockReader, logging.NewMockLogger(logging.ERROR))
-				k.release = func(r Reader) { released = r }
+				k.retry = func(m *kafka.Message) { retried = append(retried, m) }
 
 				k.Redeliver()
 			})
 
-			assert.Equal(t, mockReader, released)
+			assert.Equal(t, []*kafka.Message{&tc.msg}, retried)
 			assert.Contains(t, out, tc.expLog)
 		})
 	}
 }
 
 func TestKafkaMessage_Redeliver_WithoutReader(t *testing.T) {
-	released := false
+	retried := false
 
 	k := newKafkaMessage(&kafka.Message{Topic: "orders"}, nil, nil)
-	k.release = func(Reader) { released = true }
+	k.retry = func(*kafka.Message) { retried = true }
 
 	k.Redeliver()
 
-	assert.False(t, released)
+	assert.False(t, retried)
 }

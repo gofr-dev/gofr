@@ -48,7 +48,9 @@ func (s *SubscriptionManager) startSubscriber(ctx context.Context, topic string,
 		case <-time.After(delay):
 			err := s.handleSubscription(ctx, topic, handler)
 			if err != nil {
-				s.container.Logger.Errorf("error in subscription for topic %s: %v", topic, err)
+				if !errors.Is(err, errSubscriberHandlerPanic) {
+					s.container.Logger.Errorf("error in subscription for topic %s: %v", topic, err)
+				}
 
 				delay = time.Second * 2
 
@@ -90,7 +92,7 @@ func (s *SubscriptionManager) handleSubscription(ctx context.Context, topic stri
 	if errors.Is(err, errSubscriberHandlerPanic) {
 		redeliver(msg)
 
-		return nil
+		return err
 	}
 
 	if err != nil {

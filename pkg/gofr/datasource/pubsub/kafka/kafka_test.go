@@ -1060,56 +1060,40 @@ func TestKafkaClient_GetReadContext(t *testing.T) {
 	})
 }
 
-func TestKafkaClient_releaseReader(t *testing.T) {
-	errClose := testutil.CustomError{ErrorMessage: "close failed"}
-
+func TestKafkaClient_holdForRetry(t *testing.T) {
 	tests := []struct {
-		desc       string
-		released   func(current, other *MockReader) Reader
-		setup      func(current, other *MockReader)
-		expRemains bool
-		expLog     string
+		desc  string
+		retry map[string]*kafka.Message
+		held  []kafka.Message
+		exp   map[string]*kafka.Message
 	}{
 		{
-			desc:     "current reader is closed and removed",
-			released: func(current, _ *MockReader) Reader { return current },
-			setup:    func(current, _ *MockReader) { current.EXPECT().Close().Return(nil) },
+			desc: "a client built without New keeps the message",
+			held: []kafka.Message{{Topic: "orders", Offset: 3}},
+			exp:  map[string]*kafka.Message{"orders": {Topic: "orders", Offset: 3}},
 		},
 		{
-			desc:       "a reader that was already replaced leaves the map alone",
-			released:   func(_, other *MockReader) Reader { return other },
-			setup:      func(*MockReader, *MockReader) {},
-			expRemains: true,
-		},
-		{
-			desc:     "close error is logged and the reader is still removed",
-			released: func(current, _ *MockReader) Reader { return current },
-			setup:    func(current, _ *MockReader) { current.EXPECT().Close().Return(errClose) },
-			expLog:   "failed to close kafka reader for topic orders: close failed",
+			desc:  "each topic keeps its own message",
+			retry: map[string]*kafka.Message{"users": {Topic: "users", Offset: 1}},
+			held:  []kafka.Message{{Topic: "orders", Offset: 3}},
+			exp:   map[string]*kafka.Message{"users": {Topic: "users", Offset: 1}, "orders": {Topic: "orders", Offset: 3}},
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.desc, func(t *testing.T) {
-			ctrl := gomock.NewController(t)
-			current, other := NewMockReader(ctrl), NewMockReader(ctrl)
-			tc.setup(current, other)
+			k := &kafkaClient{retry: tc.retry}
 
-			k := &kafkaClient{reader: map[string]Reader{"orders": current}}
+			for i := range tc.held {
+				k.holdForRetry(tc.held[i].Topic, &tc.held[i])
+			}
 
-			out := testutil.StderrOutputForFunc(func() {
-				k.logger = logging.NewMockLogger(logging.ERROR)
-				k.releaseReader("orders", tc.released(current, other))
-			})
-
-			_, remains := k.reader["orders"]
-			assert.Equal(t, tc.expRemains, remains)
-			assert.Contains(t, out, tc.expLog)
+			assert.Equal(t, tc.exp, k.retry)
 		})
 	}
 }
 
-func TestKafkaClient_Subscribe_RedeliverStartsANewReader(t *testing.T) {
+func TestKafkaClient_Subscribe_RedeliverReturnsTheMessageAgain(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	mockReader := NewMockReader(ctrl)
 	mockMetrics := NewMockMetrics(ctrl)
@@ -1124,24 +1108,36 @@ func TestKafkaClient_Subscribe_RedeliverStartsANewReader(t *testing.T) {
 		metrics: mockMetrics,
 	}
 
-	fetched := kafka.Message{Topic: "orders", Partition: 0, Offset: 7, Value: []byte("m1")}
+	failed := kafka.Message{Topic: "orders", Partition: 0, Offset: 7, Value: []byte("m1")}
+	next := kafka.Message{Topic: "orders", Partition: 0, Offset: 8, Value: []byte("m2")}
 
-	mockConnection.EXPECT().Controller().Return(kafka.Broker{}, nil)
+	mockConnection.EXPECT().Controller().Return(kafka.Broker{}, nil).AnyTimes()
 	mockMetrics.EXPECT().IncrementCounter(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
-	mockReader.EXPECT().FetchMessage(gomock.Any()).Return(fetched, nil)
 
-	msg, err := k.Subscribe(t.Context(), "orders")
+	// The reader is never closed: closing it would make the consumer leave the group and rebalance it.
+	gomock.InOrder(
+		mockReader.EXPECT().FetchMessage(gomock.Any()).Return(failed, nil),
+		mockReader.EXPECT().CommitMessages(gomock.Any(), kafka.Message{Topic: "orders", Partition: 0, Offset: 6}).Return(nil),
+		mockReader.EXPECT().CommitMessages(gomock.Any(), failed).Return(nil),
+		mockReader.EXPECT().FetchMessage(gomock.Any()).Return(next, nil),
+	)
+
+	first, err := k.Subscribe(t.Context(), "orders")
 	require.NoError(t, err)
 
-	redeliverer, ok := msg.Committer.(interface{ Redeliver() })
+	redeliverer, ok := first.Committer.(interface{ Redeliver() })
 	require.True(t, ok, "a kafka message must support Redeliver")
-
-	gomock.InOrder(
-		mockReader.EXPECT().CommitMessages(gomock.Any(), kafka.Message{Topic: "orders", Partition: 0, Offset: 6}).Return(nil),
-		mockReader.EXPECT().Close().Return(nil),
-	)
 
 	redeliverer.Redeliver()
 
-	assert.NotContains(t, k.reader, "orders", "the next Subscribe must create a new reader")
+	again, err := k.Subscribe(t.Context(), "orders")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("m1"), again.Value, "the failed message must be returned again without a fetch")
+	assert.Equal(t, mockReader, k.reader["orders"], "the reader must stay in place")
+
+	again.Commit()
+
+	after, err := k.Subscribe(t.Context(), "orders")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("m2"), after.Value, "once committed, the message is not returned again")
 }
