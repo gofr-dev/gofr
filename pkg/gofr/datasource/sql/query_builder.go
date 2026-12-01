@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sort"
 	"strings"
 )
 
@@ -44,7 +45,32 @@ func InsertQuery(dialect, tableName string, fieldNames []string, values []any,
 		strings.Join(bindVars, ", "),
 	)
 
-	return stmt, nil
+	return stmt + returningClause(dialect, constraints), nil
+}
+
+// returningClause makes a Postgres INSERT return its auto-increment columns, because the Postgres
+// driver does not support LastInsertId. Other dialects report the generated id through LastInsertId.
+func returningClause(dialect string, constraints map[string]FieldConstraints) string {
+	if dialect != dialectPostgres {
+		return ""
+	}
+
+	q := quote(dialect)
+	columns := make([]string, 0, 1)
+
+	for fieldName, constraint := range constraints {
+		if constraint.AutoIncrement {
+			columns = append(columns, quotedString(q, fieldName))
+		}
+	}
+
+	if len(columns) == 0 {
+		return ""
+	}
+
+	sort.Strings(columns)
+
+	return " RETURNING " + strings.Join(columns, ", ")
 }
 
 func SelectQuery(dialect, tableName string) string {
