@@ -622,12 +622,14 @@ func TestNewHTTPService_CrossHostRedirect307DropsAPIKey(t *testing.T) {
 	var (
 		forwarded atomic.Value // string
 		body      atomic.Value // string
+		method    atomic.Value // string
 		landed    atomic.Bool
 	)
 
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		landed.Store(true)
 		forwarded.Store(r.Header.Get(xAPIKeyHeader))
+		method.Store(r.Method)
 
 		b, _ := io.ReadAll(r.Body)
 		body.Store(string(b))
@@ -656,6 +658,51 @@ func TestNewHTTPService_CrossHostRedirect307DropsAPIKey(t *testing.T) {
 
 	require.True(t, landed.Load(), "the 307 redirect never reached the second server")
 	assert.Empty(t, forwarded.Load())
+	assert.Equal(t, http.MethodPost, method.Load(), "307 must preserve the method")
+	assert.Equal(t, "payload", body.Load())
+}
+
+func TestNewHTTPService_CrossHostRedirect308DropsAPIKey(t *testing.T) {
+	var (
+		forwarded atomic.Value // string
+		body      atomic.Value // string
+		method    atomic.Value // string
+		landed    atomic.Bool
+	)
+
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		landed.Store(true)
+		forwarded.Store(r.Header.Get(xAPIKeyHeader))
+		method.Store(r.Method)
+
+		b, _ := io.ReadAll(r.Body)
+		body.Store(string(b))
+
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer other.Close()
+
+	otherURL := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", otherURL+"/landing")
+		w.WriteHeader(http.StatusPermanentRedirect)
+	}))
+	defer upstream.Close()
+
+	apiKey, err := NewAPIKeyConfig("secret-key")
+	require.NoError(t, err)
+
+	service := NewHTTPService(upstream.URL, logging.NewMockLogger(logging.ERROR), nil, apiKey)
+
+	resp, err := service.Post(t.Context(), "orders", nil, []byte("payload"))
+	require.NoError(t, err)
+
+	defer resp.Body.Close()
+
+	require.True(t, landed.Load(), "the 308 redirect never reached the second server")
+	assert.Empty(t, forwarded.Load())
+	assert.Equal(t, http.MethodPost, method.Load(), "308 must preserve the method")
 	assert.Equal(t, "payload", body.Load())
 }
 
