@@ -159,3 +159,26 @@ func TestMetricsMux_DetailedHealth_Datasource(t *testing.T) {
 		})
 	}
 }
+
+// TestMetricsMux_DetailedHealth_EncodeError covers a datasource whose health details cannot
+// be encoded as JSON: the route answers 500 instead of a partial or empty body.
+func TestMetricsMux_DetailedHealth_EncodeError(t *testing.T) {
+	testutil.NewServerConfigs(t)
+
+	app := New()
+
+	kv := container.NewMockKVStore(gomock.NewController(t))
+	kv.EXPECT().HealthCheck(gomock.Any()).Return(datasource.Health{
+		Status:  datasource.StatusUp,
+		Details: map[string]any{"unencodable": make(chan int)},
+	}, nil).AnyTimes()
+	app.AddKVStore(kv)
+
+	srv := httptest.NewServer(newMetricsMux(app.container))
+	defer srv.Close()
+
+	status, _, body := metricsMuxDo(t, srv, http.MethodGet, metricsHealthPath)
+
+	assert.Equal(t, http.StatusInternalServerError, status)
+	assert.Contains(t, string(body), "failed to encode health response")
+}
