@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -1486,6 +1487,72 @@ func TestTx_Commit_AfterContextCanceledIsNotRecorded(t *testing.T) {
 	})
 
 	assert.NotContains(t, out, "TxCommit")
+}
+
+func TestTx_Commit_RightAfterContextEndsIsNotRecorded(t *testing.T) {
+	tests := []struct {
+		name    string
+		wantErr error
+		// newCtx returns a context and a function that blocks until it has ended.
+		newCtx func(parent context.Context) (context.Context, func())
+	}{
+		{
+			name:    "canceled",
+			wantErr: context.Canceled,
+			newCtx: func(parent context.Context) (context.Context, func()) {
+				ctx, cancel := context.WithCancel(parent)
+
+				return ctx, cancel
+			},
+		},
+		{
+			name:    "deadline exceeded",
+			wantErr: context.DeadlineExceeded,
+			newCtx: func(parent context.Context) (context.Context, func()) {
+				ctx, cancel := context.WithTimeout(parent, 10*time.Millisecond)
+
+				return ctx, func() {
+					<-ctx.Done()
+					cancel()
+				}
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			out := testutil.StdoutOutputForFunc(func() {
+				db, mock := getDB(t, logging.DEBUG)
+				defer db.DB.Close()
+
+				// No stat is expected: a COMMIT stat would be an unexpected call and fail the test.
+				db.metrics = NewMockMetrics(gomock.NewController(t))
+
+				mock.ExpectBegin()
+				mock.ExpectRollback()
+
+				ctx, endCtx := tc.newCtx(t.Context())
+
+				tx, err := db.BeginTxContext(ctx, nil)
+				require.NoError(t, err)
+
+				endCtx()
+
+				// Commit straight away, without waiting for database/sql's own rollback:
+				// depending on timing it returns the context's error or sql.ErrTxDone,
+				// and neither reaches the database.
+				err = tx.Commit()
+				require.Error(t, err)
+				assert.True(t, errors.Is(err, tc.wantErr) || errors.Is(err, sql.ErrTxDone),
+					"unexpected error: %v", err)
+
+				require.Eventually(t, func() bool { return mock.ExpectationsWereMet() == nil },
+					time.Second, time.Millisecond)
+			})
+
+			assert.NotContains(t, out, "TxCommit")
+		})
+	}
 }
 
 func TestContextIsPassedOn(t *testing.T) {

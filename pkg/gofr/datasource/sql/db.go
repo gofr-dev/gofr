@@ -293,14 +293,16 @@ func (t *Tx) Select(ctx context.Context, data any, query string, args ...any) {
 	selectInto(ctx, t.logger, t.QueryContext, data, query, args...)
 }
 
-// Commit commits the transaction. Once the transaction is done (already committed, rolled
-// back, or rolled back by database/sql after the context passed to BeginTxContext ended) it
-// returns sql.ErrTxDone without reaching the database, so no COMMIT is recorded or logged.
+// Commit commits the transaction. It records and logs a COMMIT only when the commit reached
+// the database. Once the transaction is done (already committed or rolled back) it returns
+// sql.ErrTxDone, and once the context passed to BeginTxContext has ended it returns
+// sql.ErrTxDone or the context's error, depending on whether database/sql has rolled the
+// transaction back yet. In each case nothing is sent to the database, so nothing is recorded.
 func (t *Tx) Commit() error {
 	start := time.Now()
 
 	err := t.Tx.Commit()
-	if errors.Is(err, sql.ErrTxDone) {
+	if errors.Is(err, sql.ErrTxDone) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
 
