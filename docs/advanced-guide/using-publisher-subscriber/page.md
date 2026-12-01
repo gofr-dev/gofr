@@ -255,9 +255,38 @@ MQTT_PROTOCOL=tcp              // protocol for connecting to broker can be tcp, 
 MQTT_MESSAGE_ORDER=true  // config to maintain/retain message publish order, by default this is false
 MQTT_USER=username       // authentication username
 MQTT_PASSWORD=password   // authentication password 
+MQTT_PUBLISH_RETAINED=false  // publish with the retain flag, so the broker keeps the last message per topic for later subscribers
 ```
+> **Note** : `MQTT_RETRIEVE_RETAINED` is deprecated. Despite its name, it sets the retain flag on every published message.
+> Use `MQTT_PUBLISH_RETAINED` instead. If either key is `true`, messages are retained.
+>
+> A retained message is delivered to every subscriber that connects later, including a GoFr app subscribed to the same topic,
+> so its handler runs on the last message again after each restart or reconnect. Keep handlers idempotent; a redelivered retained
+> message has the metadata key `retained` set to `"true"`, so a handler can skip it (see the example below).
+>
+> Turning the key off does not remove messages already retained. To remove one, publish an empty message to the topic with the
+> retain flag set, for example `mosquitto_pub -t <topic> -r -n`, or `Publish` an empty message while `MQTT_PUBLISH_RETAINED=true`.
+> Current subscribers receive that empty message.
+
+To skip a redelivered retained message in a handler, read the message metadata:
+
+```go
+app.Subscribe("order-status", func(ctx *gofr.Context) error {
+	if msg, ok := ctx.Request.(*pubsub.Message); ok {
+		if meta, ok := msg.MetaData.(map[string]string); ok && meta["retained"] == "true" {
+			return nil
+		}
+	}
+
+	// handle the message
+	return nil
+})
+```
+
 > **Note** : If `MQTT_HOST` config is not provided, the application will connect to a public broker
 > {% new-tab-link title="EMQX Broker" href="https://www.emqx.com/en/mqtt/public-mqtt5-broker" /%}
+>
+> Do not enable `MQTT_PUBLISH_RETAINED` against this public broker: every message would stay on it.
 
 > **Note**: `Unsubscribe(topic)` on the MQTT client makes a `Subscribe` call waiting on that topic return `nil, nil`.
 > It does not stop a handler registered with `app.Subscribe`, because the next `Subscribe` call from its subscriber loop subscribes to the topic again.
