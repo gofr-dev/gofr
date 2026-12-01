@@ -566,6 +566,45 @@ func TestNewHTTPService_CrossHostRedirectDropsAPIKey(t *testing.T) {
 	assert.Empty(t, forwarded.Load())
 }
 
+func TestNewHTTPService_SameHostOtherPortKeepsAPIKey(t *testing.T) {
+	var (
+		forwarded atomic.Value // string
+		atOrigin  atomic.Value // string
+		landed    atomic.Bool
+	)
+
+	// Same host, different port: net/http ignores the port when it decides
+	// whether a credential may follow, and so does this.
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		landed.Store(true)
+		forwarded.Store(r.Header.Get(xAPIKeyHeader))
+
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atOrigin.Store(r.Header.Get(xAPIKeyHeader))
+
+		http.Redirect(w, r, target.URL+"/landing", http.StatusFound)
+	}))
+	defer upstream.Close()
+
+	apiKey, err := NewAPIKeyConfig("secret-key")
+	require.NoError(t, err)
+
+	service := NewHTTPService(upstream.URL, logging.NewMockLogger(logging.ERROR), nil, apiKey)
+
+	resp, err := service.Get(t.Context(), "orders", nil)
+	require.NoError(t, err)
+
+	defer resp.Body.Close()
+
+	require.True(t, landed.Load(), "the redirect never reached the other port")
+	assert.Equal(t, "secret-key", atOrigin.Load(), "the origin must have received the key")
+	assert.Equal(t, "secret-key", forwarded.Load(), "a port change alone must keep the key")
+}
+
 func TestNewHTTPService_RedirectBackToOriginDropsAPIKey(t *testing.T) {
 	var (
 		firstAtA atomic.Value // string
