@@ -140,10 +140,12 @@ jobs:
           fetch-depth: 0  # Full git history for accurate testing
 
       # Set up the Go environment with the specified version
+      # cache: false — restore-only cache below; PKG Unit Testing owns the save.
       - name: Set up Go ${{ matrix.go-version }}
         uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go-version }}
+          cache: false
         id: Go
 
       # go.work pins a newer Go than the older matrix versions install, and a
@@ -151,6 +153,19 @@ jobs:
       # See the action for why that breaks coverage builds.
       - name: Allow Go toolchain auto-upgrade
         uses: ./.github/actions/setup-go-toolchain
+
+      # Restore only: this job finishes first, so a saving cache step here would
+      # win the shared key with a build that lacks most of what PKG Unit Testing
+      # compiles (see there).
+      - name: Restore Go build and modules cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-test-${{ runner.os }}-go${{ steps.Go.outputs.go-version }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            go-test-${{ runner.os }}-go${{ steps.Go.outputs.go-version }}-
 
       - name: Get dependencies
         uses: ./.github/actions/go-mod-download
@@ -267,10 +282,17 @@ jobs:
         with:
           fetch-depth: 0
 
+      # cache: false — the Go cache is handled by the step below, which this job
+      # owns. With setup-go's cache, the Example, PKG and Submodule jobs shared
+      # one key per Go version and whichever finished first saved it: always
+      # Example, whose build lacks the -race + coverage build of pkg/gofr.
+      # This job then compiled most of it cold on every run (#4670 was the same
+      # race, lost to Linting Party).
       - name: Set up Go ${{ matrix.go-version }}
         uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go-version }}
+          cache: false
         id: Go
 
       # go.work pins a newer Go than the older matrix versions install, and a
@@ -278,6 +300,21 @@ jobs:
       # See the action for why that breaks coverage builds.
       - name: Allow Go toolchain auto-upgrade
         uses: ./.github/actions/setup-go-toolchain
+
+      # The only job that SAVES the Go build and module cache; Example and
+      # Submodule restore it read-only (actions/cache/restore). restore-keys
+      # falls back to the newest cache for this Go version when go.sum changes,
+      # so a dependency bump starts warm instead of from nothing — the Go build
+      # cache is content-addressed, so stale entries are never wrongly reused.
+      - name: Cache Go build and modules
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-test-${{ runner.os }}-go${{ steps.Go.outputs.go-version }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            go-test-${{ runner.os }}-go${{ steps.Go.outputs.go-version }}-
 
       - name: Get dependencies
         uses: ./.github/actions/go-mod-download
@@ -287,7 +324,11 @@ jobs:
         id: test
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
         with:
-          timeout_minutes: 5
+          # Sized for a cold Go build cache, not a warm one: any change to
+          # go.sum gives setup-go a new cache key, and the -race + coverage
+          # build of pkg/gofr then compiles from scratch (~5m11s on v1.25 for
+          # the Go 1.27 bump, #4673). retry_on: error does not retry a timeout.
+          timeout_minutes: 10
           max_attempts: 2
           retry_on: error
           command: |
@@ -474,10 +515,12 @@ jobs:
         with:
           fetch-depth: 0
 
+      # cache: false — restore-only cache below; PKG Unit Testing owns the save.
       - name: Set up Go ${{ matrix.go-version }}
         uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go-version }}
+          cache: false
         id: Go
 
       # go.work pins a newer Go than the older matrix versions install, and a
@@ -485,6 +528,20 @@ jobs:
       # See the action for why that breaks coverage builds.
       - name: Allow Go toolchain auto-upgrade
         uses: ./.github/actions/setup-go-toolchain
+
+      # Restore only: the module cache and the dependencies PKG also compiles
+      # come warm, but each submodule's coverage-instrumented build is not in
+      # it. A cache saved by this job would cover that too but adds ~0.9 GB per Go version to Actions caches that already
+      # total ~14 GB, evicting others.
+      - name: Restore Go build and modules cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-test-${{ runner.os }}-go${{ steps.Go.outputs.go-version }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            go-test-${{ runner.os }}-go${{ steps.Go.outputs.go-version }}-
 
       # Find all submodules (directories with go.mod files) in the pkg directory
       - name: Detect Submodules
@@ -499,7 +556,9 @@ jobs:
         id: test_submodules
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
         with:
-          timeout_minutes: 5
+          # Sized for a cold Go build cache (see the PKG step above): with 5
+          # the first attempt timed out cold and only the retry passed.
+          timeout_minutes: 10
           max_attempts: 2
           command: |
             # The retry action runs this block with a plain shell (no errexit),
