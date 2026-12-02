@@ -116,6 +116,7 @@ type httpClient interface {
 // It initializes the http.Client, url, Tracer, and Logger fields of the httpService struct with the provided values.
 func NewHTTPService(serviceAddress string, logger Logger, metrics Metrics, options ...Options) HTTP {
 	h := &httpService{
+		// using default HTTP client to do HTTP communication
 		Client:  &http.Client{CheckRedirect: redirectPolicy},
 		url:     serviceAddress,
 		Tracer:  otel.Tracer("gofr-http-client"),
@@ -148,10 +149,10 @@ func NewHTTPService(serviceAddress string, logger Logger, metrics Metrics, optio
 }
 
 // redirectPolicy keeps the api key while the chain stays on the origin host. It
-// follows the rule net/http applies to the Authorization header, but is stricter
-// in two ways: a downgrade from https to http drops the key even on the same
-// host, and once the key has been dropped it stays dropped for the rest of the
-// chain, as net/http does for Authorization.
+// follows the rule net/http applies to the Authorization header, with one
+// difference: a downgrade from https to http drops the key even on the same host.
+// The drop is sticky, as it is for Authorization: once a hop has left the origin
+// the key is not sent again, even if a later redirect points back at the origin.
 func redirectPolicy(req *http.Request, via []*http.Request) error {
 	if len(via) >= maxRedirects {
 		return fmt.Errorf("%w (%d)", errTooManyRedirects, maxRedirects)
@@ -318,6 +319,7 @@ func (h *httpService) createAndSendRequest(ctx context.Context, method string, p
 
 	log := &Log{
 		Timestamp:     time.Now(),
+		LatencyUnit:   latencyUnit,
 		CorrelationID: trace.SpanFromContext(clientTraceCtx).SpanContext().TraceID().String(),
 		HTTPMethod:    method,
 		URI:           logURI,
