@@ -351,6 +351,12 @@ This document lists all the configuration options supported by the GoFr framewor
 
 ---
 
+-  DB_AUTH
+-  How GoFr authenticates to the database. **password** uses DB_USER and DB_PASSWORD (an empty password is allowed, e.g. for trust authentication in local development). **iam** means a connector module supplies the connection through `app.AddSQLDB`; GoFr then does not open a connection from the DB_* config at startup, and `ctx.SQL` stays unset until `app.AddSQLDB` is called. Any other value logs an error and SQL is not initialized. **iam** is not supported for SQLite. `DB_IAM_AUTH=true`, which the cloudsql module reads, is also treated as **iam**; combining it with `DB_AUTH=password` logs an error and SQL is not initialized. The `gofr.dev/pkg/gofr/datasource/cloudsql` module selects IAM from `DB_IAM_AUTH=true`, not from `DB_AUTH`, so set `DB_IAM_AUTH=true` when you use it. If the connector supplies no connection and none was opened from the DB_* config, `app.AddSQLDB` logs an error.
+-  password
+
+---
+
 -  DB_NAME
 -  Name of the database to use.
 
@@ -707,14 +713,14 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  PUBSUB_OFFSET
--  Offset to start consuming messages from. -1 for earliest, 0 for latest.
+-  Where a consumer group starts reading a partition that has no committed offset. Must be a number: `0` for the earliest message, `-1` for the latest (only messages published after the consumer starts). A value that is not a number is logged as an error and the default is used.
 -  -1
 
 ---
 
 - KAFKA_BATCH_SIZE
 - Number of messages to batch before sending to Kafka
-- 1
+- 100
 
 ---
 
@@ -725,8 +731,8 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 - KAFKA_BATCH_TIMEOUT
-- Time to wait before sending a batch to Kafka
-- 100ms
+- Time limit on how often incomplete message batches will be flushed to Kafka (in milliseconds).
+- 1000
 
 ---
 
