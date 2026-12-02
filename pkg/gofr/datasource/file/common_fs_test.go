@@ -764,17 +764,42 @@ func TestCommonFileSystem_OpenFile_LocalRDWR(t *testing.T) {
 	assert.Equal(t, "hello World", string(content))
 }
 
-func TestCommonFileSystem_OpenFile_Append_Success(t *testing.T) {
+func TestCommonFileSystem_OpenFile_AppendNotSupported(t *testing.T) {
+	tests := []struct {
+		desc string
+		flag int
+	}{
+		{desc: "write only", flag: os.O_WRONLY | os.O_APPEND},
+		{desc: "read and write", flag: os.O_RDWR | os.O_APPEND},
+		{desc: "create write only", flag: os.O_CREATE | os.O_WRONLY | os.O_APPEND},
+		{desc: "create read and write", flag: os.O_CREATE | os.O_RDWR | os.O_APPEND},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			// The provider has no expectations, so a call to NewWriter, which would
+			// replace the stored file, fails the test.
+			_, _, fs := setupCommonFS(t)
+
+			f, err := fs.OpenFile("append.txt", tc.flag, 0o644)
+
+			require.ErrorIs(t, err, errAppendNotSupported)
+			require.ErrorIs(t, err, errUnsupportedFlags)
+			assert.Nil(t, f)
+		})
+	}
+}
+
+func TestCommonFileSystem_OpenFile_AppendWithTruncate_Creates(t *testing.T) {
 	ctrl, mockProvider, fs := setupCommonFS(t)
 	defer ctrl.Finish()
 
-	mockWriter := NewMockWriteCloser(ctrl)
-
 	mockProvider.EXPECT().
 		NewWriter(gomock.Any(), "append.txt").
-		Return(mockWriter)
+		Return(NewMockWriteCloser(ctrl))
 
-	f, err := fs.OpenFile("append.txt", os.O_APPEND|os.O_WRONLY, 0)
+	// O_TRUNC asks for the stored file to be replaced, so the writer is fine here.
+	f, err := fs.OpenFile("append.txt", os.O_WRONLY|os.O_TRUNC|os.O_APPEND, 0o644)
 	require.NoError(t, err)
 	assert.NotNil(t, f)
 }
@@ -1320,12 +1345,10 @@ func TestCommonFileSystem_OpenFile_RDWRThroughProvider(t *testing.T) {
 			expErr:     errUnsupportedFlags,
 		},
 		{
-			name: "read-write append falls back to provider writer which is nil",
-			flag: os.O_RDWR | os.O_APPEND,
-			setupMocks: func(p *MockStorageProvider) {
-				p.EXPECT().NewWriter(gomock.Any(), missing).Return(nil)
-			},
-			expErr: errWriterNil,
+			name:       "read-write append is refused without opening a writer",
+			flag:       os.O_RDWR | os.O_APPEND,
+			setupMocks: func(*MockStorageProvider) {},
+			expErr:     errAppendNotSupported,
 		},
 	}
 
