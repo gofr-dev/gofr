@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -646,6 +648,52 @@ func TestDB_Prepare(t *testing.T) {
 	}
 }
 
+func TestDB_PrepareContext(t *testing.T) {
+	tests := []struct {
+		name      string
+		setupMock func(sqlmock.Sqlmock)
+		wantErr   bool
+	}{
+		{
+			name: "success",
+			setupMock: func(mock sqlmock.Sqlmock) {
+				mock.ExpectPrepare("SELECT name FROM employee WHERE id = ?")
+			},
+		},
+		{
+			name: "error",
+			setupMock: func(mock sqlmock.Sqlmock) {
+				mock.ExpectPrepare("SELECT name FROM employee WHERE id = ?").WillReturnError(errSyntax)
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			out := testutil.StdoutOutputForFunc(func() {
+				db, mock := getDB(t, logging.DEBUG)
+				defer db.DB.Close()
+
+				setupMetrics(t, db, "SELECT")
+
+				tc.setupMock(mock)
+
+				stmt, err := db.PrepareContext(t.Context(), "SELECT name FROM employee WHERE id = ?")
+				if tc.wantErr {
+					require.Error(t, err)
+					assert.Nil(t, stmt)
+				} else {
+					require.NoError(t, err)
+					assert.NotNil(t, stmt)
+				}
+			})
+
+			assert.Contains(t, out, "PrepareContext SELECT name FROM employee WHERE id = ?")
+		})
+	}
+}
+
 func TestDB_Begin(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -683,18 +731,112 @@ func TestDB_Begin(t *testing.T) {
 	}
 }
 
-func TestDB_BeginTx(t *testing.T) {
-	db, mock := getDB(t, logging.DEBUG)
-	defer db.DB.Close()
+// DB embeds *sql.DB, so the promoted BeginTx is part of DB's public API. Shadowing it with
+// a different signature would break applications that store its result as a *sql.Tx.
+var _ func(*DB, context.Context, *sql.TxOptions) (*sql.Tx, error) = (*DB).BeginTx
 
-	db.metrics = NewMockMetrics(gomock.NewController(t))
+func TestDB_BeginTxContext(t *testing.T) {
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
 
-	mock.ExpectBegin()
+	tests := []struct {
+		name    string
+		ctx     context.Context
+		setup   func(sqlmock.Sqlmock)
+		wantErr error
+	}{
+		{
+			name: "success returns a logging transaction",
+			ctx:  t.Context(),
+			setup: func(mock sqlmock.Sqlmock) {
+				mock.ExpectBegin()
+				mock.ExpectExec("UPDATE employee SET name = ?").WithArgs("doe").
+					WillReturnResult(sqlmock.NewResult(0, 1))
+			},
+		},
+		{
+			name:    "begin error",
+			ctx:     t.Context(),
+			setup:   func(mock sqlmock.Sqlmock) { mock.ExpectBegin().WillReturnError(errBegin) },
+			wantErr: errBegin,
+		},
+		{
+			name:    "context already canceled",
+			ctx:     canceled,
+			setup:   func(sqlmock.Sqlmock) {},
+			wantErr: context.Canceled,
+		},
+	}
 
-	tx, err := db.BeginTx(t.Context(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	require.NoError(t, err)
-	assert.NotNil(t, tx)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			out := testutil.StdoutOutputForFunc(func() {
+				db, mock := getDB(t, logging.DEBUG)
+				defer db.DB.Close()
+
+				tc.setup(mock)
+
+				tx, err := db.BeginTxContext(tc.ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+				if tc.wantErr != nil {
+					require.ErrorIs(t, err, tc.wantErr)
+					assert.Nil(t, tx)
+				} else {
+					require.NoError(t, err)
+
+					_, err = tx.ExecContext(tc.ctx, "UPDATE employee SET name = ?", "doe")
+					require.NoError(t, err)
+				}
+
+				require.NoError(t, mock.ExpectationsWereMet())
+			})
+
+			if tc.wantErr == nil {
+				assert.Contains(t, out, "TxExecContext UPDATE employee SET name = ?")
+			}
+		})
+	}
+
+	// sqlmock discards TxOptions, so a recording connector checks they reach the driver.
+	t.Run("options reach the driver", func(t *testing.T) {
+		var got driver.TxOptions
+
+		db := &DB{DB: sql.OpenDB(optsConnector{got: &got}), config: &DBConfig{}}
+		defer db.DB.Close()
+
+		tx, err := db.BeginTxContext(t.Context(), &sql.TxOptions{Isolation: sql.LevelSerializable, ReadOnly: true})
+		require.NoError(t, err)
+		require.NoError(t, tx.Commit())
+
+		assert.Equal(t, driver.TxOptions{Isolation: driver.IsolationLevel(sql.LevelSerializable), ReadOnly: true}, got)
+	})
 }
+
+// optsConnector opens connections that record the options BeginTxContext passes to the driver.
+type optsConnector struct{ got *driver.TxOptions }
+
+func (c optsConnector) Connect(context.Context) (driver.Conn, error) { return optsConn(c), nil }
+
+func (optsConnector) Driver() driver.Driver { return nil }
+
+type optsConn struct{ got *driver.TxOptions }
+
+func (optsConn) Prepare(string) (driver.Stmt, error) { return nil, errDB }
+
+func (optsConn) Close() error { return nil }
+
+func (optsConn) Begin() (driver.Tx, error) { return nil, errBegin }
+
+func (c optsConn) BeginTx(_ context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	*c.got = opts
+
+	return optsTx{}, nil
+}
+
+type optsTx struct{}
+
+func (optsTx) Commit() error { return nil }
+
+func (optsTx) Rollback() error { return nil }
 
 func TestDB_Close(t *testing.T) {
 	db, mock := getDB(t, logging.INFO)
@@ -780,6 +922,95 @@ func TestDB_sendOperationStats_RecordsMilliseconds(t *testing.T) {
 	db.sendOperationStats(start, "SELECT", "SELECT * FROM users")
 }
 
+// queryLogRecorder is a datasource.Logger that keeps every *Log passed to Debug,
+// so a test can assert on the logged Args rather than on printed output.
+type queryLogRecorder struct {
+	logs []*Log
+}
+
+func (r *queryLogRecorder) Debug(args ...any) {
+	for _, a := range args {
+		if l, ok := a.(*Log); ok {
+			r.logs = append(r.logs, l)
+		}
+	}
+}
+
+func (*queryLogRecorder) Debugf(string, ...any) {}
+func (*queryLogRecorder) Info(...any)           {}
+func (*queryLogRecorder) Infof(string, ...any)  {}
+func (*queryLogRecorder) Warn(...any)           {}
+func (*queryLogRecorder) Warnf(string, ...any)  {}
+func (*queryLogRecorder) Error(...any)          {}
+func (*queryLogRecorder) Errorf(string, ...any) {}
+
+func TestSendStats(t *testing.T) {
+	const query = "UPDATE employee SET name = ? WHERE id = ?"
+
+	testCases := []struct {
+		desc     string
+		hideArgs bool
+		run      func(t *testing.T, db *DB, mock sqlmock.Sqlmock)
+		wantArgs []any
+	}{
+		{
+			desc: "args shown by default",
+			run: func(_ *testing.T, db *DB, _ sqlmock.Sqlmock) {
+				sendStats(db.logger, nil, db.config, time.Now(), "Exec", query, "doe", 2)
+			},
+			wantArgs: []any{"doe", 2},
+		},
+		{
+			desc:     "args masked when hidden",
+			hideArgs: true,
+			run: func(_ *testing.T, db *DB, _ sqlmock.Sqlmock) {
+				sendStats(db.logger, nil, db.config, time.Now(), "Exec", query, "doe", 2)
+			},
+			wantArgs: []any{redactedPassword, redactedPassword},
+		},
+		{
+			desc:     "no args stays empty when hidden",
+			hideArgs: true,
+			run: func(_ *testing.T, db *DB, _ sqlmock.Sqlmock) {
+				sendStats(db.logger, nil, db.config, time.Now(), "Exec", "SELECT 1")
+			},
+			wantArgs: nil,
+		},
+		{
+			desc:     "args masked inside a transaction",
+			hideArgs: true,
+			run: func(t *testing.T, db *DB, mock sqlmock.Sqlmock) {
+				t.Helper()
+
+				tx := getTransaction(db, mock)
+				mock.ExpectExec(query).WithArgs("doe", 2).WillReturnResult(sqlmock.NewResult(1, 1))
+
+				_, err := tx.Exec(query, "doe", 2)
+				require.NoError(t, err)
+			},
+			wantArgs: []any{redactedPassword, redactedPassword},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			db, mock := getDB(t, logging.DEBUG)
+			defer db.DB.Close()
+
+			recorder := &queryLogRecorder{}
+			db.logger = recorder
+			db.config.hideArgs = tc.hideArgs
+
+			tc.run(t, db, mock)
+
+			require.NotEmpty(t, recorder.logs)
+
+			last := recorder.logs[len(recorder.logs)-1]
+			assert.Equal(t, tc.wantArgs, last.Args)
+		})
+	}
+}
+
 // --- Tx method tests ---
 
 func TestTx_Query(t *testing.T) {
@@ -832,6 +1063,54 @@ func TestTx_Query(t *testing.T) {
 			})
 
 			assert.Contains(t, out, tc.logContains)
+		})
+	}
+}
+
+func TestTx_QueryContext(t *testing.T) {
+	tests := []struct {
+		name      string
+		setupMock func(sqlmock.Sqlmock)
+		wantErr   bool
+	}{
+		{
+			name: "success",
+			setupMock: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery("SELECT 1").WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow("1"))
+			},
+		},
+		{
+			name: "error",
+			setupMock: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery("SELECT 1").WillReturnError(errSyntax)
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			out := testutil.StdoutOutputForFunc(func() {
+				db, mock := getDB(t, logging.DEBUG)
+				defer db.DB.Close()
+
+				setupMetrics(t, db, "SELECT")
+
+				tx := getTransaction(db, mock)
+				tc.setupMock(mock)
+
+				rows, err := tx.QueryContext(t.Context(), "SELECT 1")
+				if tc.wantErr {
+					require.Error(t, err)
+					assert.Nil(t, rows)
+				} else {
+					require.NoError(t, err)
+					require.NoError(t, rows.Err())
+					assert.NotNil(t, rows)
+				}
+			})
+
+			assert.Contains(t, out, "TxQueryContext SELECT 1")
 		})
 	}
 }
@@ -1030,6 +1309,53 @@ func TestTx_Prepare(t *testing.T) {
 	}
 }
 
+func TestTx_PrepareContext(t *testing.T) {
+	tests := []struct {
+		name      string
+		setupMock func(sqlmock.Sqlmock)
+		wantErr   bool
+	}{
+		{
+			name: "success",
+			setupMock: func(mock sqlmock.Sqlmock) {
+				mock.ExpectPrepare("SELECT name FROM employee WHERE id = ?")
+			},
+		},
+		{
+			name: "error",
+			setupMock: func(mock sqlmock.Sqlmock) {
+				mock.ExpectPrepare("SELECT name FROM employee WHERE id = ?").WillReturnError(errSyntax)
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			out := testutil.StdoutOutputForFunc(func() {
+				db, mock := getDB(t, logging.DEBUG)
+				defer db.DB.Close()
+
+				setupMetrics(t, db, "SELECT")
+
+				tx := getTransaction(db, mock)
+				tc.setupMock(mock)
+
+				stmt, err := tx.PrepareContext(t.Context(), "SELECT name FROM employee WHERE id = ?")
+				if tc.wantErr {
+					require.Error(t, err)
+					assert.Nil(t, stmt)
+				} else {
+					require.NoError(t, err)
+					assert.NotNil(t, stmt)
+				}
+			})
+
+			assert.Contains(t, out, "TxPrepareContext SELECT name FROM employee WHERE id = ?")
+		})
+	}
+}
+
 func TestTx_Commit(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -1111,6 +1437,316 @@ func TestTx_Rollback(t *testing.T) {
 
 			assert.Contains(t, out, "TxRollback ROLLBACK")
 		})
+	}
+}
+
+func TestTx_Rollback_AfterCommitIsNotRecorded(t *testing.T) {
+	out := testutil.StdoutOutputForFunc(func() {
+		db, mock := getDB(t, logging.DEBUG)
+		defer db.DB.Close()
+
+		// Only COMMIT is expected: a ROLLBACK stat would be an unexpected call and fail the test.
+		setupMetrics(t, db, "COMMIT")
+
+		tx := getTransaction(db, mock)
+		mock.ExpectCommit()
+
+		require.NoError(t, tx.Commit())
+
+		err := tx.Rollback()
+		require.ErrorIs(t, err, sql.ErrTxDone)
+	})
+
+	assert.Contains(t, out, "TxCommit COMMIT")
+	assert.NotContains(t, out, "TxRollback")
+}
+
+func TestTx_Commit_AfterContextCanceledIsNotRecorded(t *testing.T) {
+	out := testutil.StdoutOutputForFunc(func() {
+		db, mock := getDB(t, logging.DEBUG)
+		defer db.DB.Close()
+
+		// No stat is expected: a COMMIT stat would be an unexpected call and fail the test.
+		db.metrics = NewMockMetrics(gomock.NewController(t))
+
+		ctx, cancel := context.WithCancel(t.Context())
+
+		mock.ExpectBegin()
+		mock.ExpectRollback()
+
+		tx, err := db.BeginTxContext(ctx, nil)
+		require.NoError(t, err)
+
+		// database/sql rolls the transaction back itself once its context ends.
+		cancel()
+		require.Eventually(t, func() bool { return mock.ExpectationsWereMet() == nil },
+			time.Second, time.Millisecond)
+
+		err = tx.Commit()
+		require.ErrorIs(t, err, sql.ErrTxDone)
+	})
+
+	assert.NotContains(t, out, "TxCommit")
+}
+
+func TestTx_Commit_RightAfterContextEndsIsNotRecorded(t *testing.T) {
+	tests := []struct {
+		name    string
+		wantErr error
+		// newCtx returns a context and a function that blocks until it has ended.
+		newCtx func(parent context.Context) (context.Context, func())
+	}{
+		{
+			name:    "canceled",
+			wantErr: context.Canceled,
+			newCtx: func(parent context.Context) (context.Context, func()) {
+				ctx, cancel := context.WithCancel(parent)
+
+				return ctx, cancel
+			},
+		},
+		{
+			name:    "deadline exceeded",
+			wantErr: context.DeadlineExceeded,
+			newCtx: func(parent context.Context) (context.Context, func()) {
+				ctx, cancel := context.WithTimeout(parent, 10*time.Millisecond)
+
+				return ctx, func() {
+					<-ctx.Done()
+					cancel()
+				}
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			out := testutil.StdoutOutputForFunc(func() {
+				db, mock := getDB(t, logging.DEBUG)
+				defer db.DB.Close()
+
+				// No stat is expected: a COMMIT stat would be an unexpected call and fail the test.
+				db.metrics = NewMockMetrics(gomock.NewController(t))
+
+				mock.ExpectBegin()
+				mock.ExpectRollback()
+
+				ctx, endCtx := tc.newCtx(t.Context())
+
+				tx, err := db.BeginTxContext(ctx, nil)
+				require.NoError(t, err)
+
+				endCtx()
+
+				// Commit straight away, without waiting for database/sql's own rollback:
+				// depending on timing it returns the context's error or sql.ErrTxDone,
+				// and neither reaches the database.
+				err = tx.Commit()
+				require.Error(t, err)
+				assert.True(t, errors.Is(err, tc.wantErr) || errors.Is(err, sql.ErrTxDone),
+					"unexpected error: %v", err)
+
+				require.Eventually(t, func() bool { return mock.ExpectationsWereMet() == nil },
+					time.Second, time.Millisecond)
+			})
+
+			assert.NotContains(t, out, "TxCommit")
+		})
+	}
+}
+
+func TestContextIsPassedOn(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(db *DB, mock sqlmock.Sqlmock, ctx context.Context) error
+	}{
+		{
+			name: "Tx.QueryContext",
+			run: func(db *DB, mock sqlmock.Sqlmock, ctx context.Context) error {
+				tx := getTransaction(db, mock)
+				mock.ExpectQuery("SELECT 1")
+
+				rows, err := tx.QueryContext(ctx, "SELECT 1")
+				if rows != nil {
+					defer rows.Close()
+
+					if rowsErr := rows.Err(); err == nil {
+						err = rowsErr
+					}
+				}
+
+				return err
+			},
+		},
+		{
+			name: "Tx.PrepareContext",
+			run: func(db *DB, mock sqlmock.Sqlmock, ctx context.Context) error {
+				tx := getTransaction(db, mock)
+				mock.ExpectPrepare("SELECT 1")
+
+				stmt, err := tx.PrepareContext(ctx, "SELECT 1")
+				if stmt != nil {
+					stmt.Close()
+				}
+
+				return err
+			},
+		},
+		{
+			name: "DB.PrepareContext",
+			run: func(db *DB, mock sqlmock.Sqlmock, ctx context.Context) error {
+				mock.ExpectPrepare("SELECT 1")
+
+				stmt, err := db.PrepareContext(ctx, "SELECT 1")
+				if stmt != nil {
+					stmt.Close()
+				}
+
+				return err
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := getDB(t, logging.DEBUG)
+			defer db.DB.Close()
+
+			setupMetrics(t, db, gomock.Any())
+
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+
+			err := tc.run(db, mock, ctx)
+
+			require.ErrorIs(t, err, context.Canceled)
+		})
+	}
+}
+
+type txSelectUser struct {
+	ID    int
+	Name  string
+	Image string `db:"image_url"`
+}
+
+type txSelectCase struct {
+	name      string
+	ctx       context.Context
+	query     string
+	args      []any
+	data      any
+	setupMock func(sqlmock.Sqlmock)
+	want      any
+	logs      string
+	errLogs   string
+}
+
+func TestTx_Select(t *testing.T) {
+	for _, tc := range txSelectCases(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			var out string
+
+			errOut := testutil.StderrOutputForFunc(func() {
+				out = testutil.StdoutOutputForFunc(func() {
+					db, mock := getDB(t, logging.DEBUG)
+					defer db.DB.Close()
+
+					tx := getTransaction(db, mock)
+					tc.setupMock(mock)
+
+					tx.Select(tc.ctx, tc.data, tc.query, tc.args...)
+
+					require.NoError(t, mock.ExpectationsWereMet())
+				})
+			})
+
+			assert.Equal(t, tc.want, tc.data)
+			assert.Contains(t, out, tc.logs)
+			assert.Contains(t, errOut, tc.errLogs)
+		})
+	}
+}
+
+func txSelectCases(t *testing.T) []txSelectCase {
+	t.Helper()
+
+	type user = txSelectUser
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	userRows := func() *sqlmock.Rows {
+		return sqlmock.NewRows([]string{"id", "name", "image_url"}).
+			AddRow(1, "Vikash", "http://via.placeholder.com/150").
+			AddRow(2, "Umang", "http://via.placeholder.com/200")
+	}
+
+	return []txSelectCase{
+		{
+			name:  "slice of single column",
+			ctx:   t.Context(),
+			query: "select id from users",
+			data:  &[]int{},
+			setupMock: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery("select id from users").
+					WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1).AddRow(2))
+			},
+			want: &[]int{1, 2},
+			logs: "TxQueryContext select id from users",
+		},
+		{
+			name:      "slice of structs",
+			ctx:       t.Context(),
+			query:     "select * from users",
+			data:      &[]user{},
+			setupMock: func(mock sqlmock.Sqlmock) { mock.ExpectQuery("select * from users").WillReturnRows(userRows()) },
+			want: &[]user{
+				{ID: 1, Name: "Vikash", Image: "http://via.placeholder.com/150"},
+				{ID: 2, Name: "Umang", Image: "http://via.placeholder.com/200"},
+			},
+			logs: "TxQueryContext select * from users",
+		},
+		{
+			name:  "single struct",
+			ctx:   t.Context(),
+			query: "select * from users where id = ?",
+			args:  []any{1},
+			data:  &user{},
+			setupMock: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery("select * from users where id = ?").WithArgs(1).
+					WillReturnRows(sqlmock.NewRows([]string{"id", "name", "image_url"}).
+						AddRow(1, "Vikash", "http://via.placeholder.com/150"))
+			},
+			want: &user{ID: 1, Name: "Vikash", Image: "http://via.placeholder.com/150"},
+			logs: "TxQueryContext select * from users where id = ?",
+		},
+		{
+			name:      "data is not a pointer",
+			ctx:       t.Context(),
+			query:     "select * from users",
+			data:      user{},
+			setupMock: func(sqlmock.Sqlmock) {},
+			want:      user{},
+			errLogs:   "we did not get a pointer. data is not settable.",
+		},
+		{
+			name:      "context already done",
+			ctx:       canceled,
+			query:     "select id from users",
+			data:      &[]int{},
+			setupMock: func(sqlmock.Sqlmock) {},
+			want:      &[]int{},
+		},
+		{
+			name:      "query error",
+			ctx:       t.Context(),
+			query:     "select id from users",
+			data:      &[]int{},
+			setupMock: func(mock sqlmock.Sqlmock) { mock.ExpectQuery("select id from users").WillReturnError(errDB) },
+			want:      &[]int{},
+			errLogs:   "error running query: DB error",
+		},
 	}
 }
 

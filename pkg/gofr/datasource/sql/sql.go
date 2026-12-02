@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/XSAM/otelsql"
 	"github.com/go-sql-driver/mysql"
@@ -64,11 +65,20 @@ type DBConfig struct {
 	// connectTimeout is the connect timeout in whole seconds for the networked dialects; zero
 	// leaves the driver default (no timeout) in place. For MySQL it bounds only the TCP dial.
 	connectTimeout int
+
+	// hideArgs masks query arguments in the debug query log (DB_REDACT_ARGS=true).
+	// The zero value shows them, so a DBConfig built outside getDBConfig keeps the
+	// existing behavior.
+	hideArgs bool
 }
 
 // redactedPassword is the fixed mask substituted for a non-empty password whenever
-// a DBConfig is stringified, so the raw secret is never printed.
+// a DBConfig is stringified, so the raw secret is never printed. It also stands in
+// for each query argument when DB_REDACT_ARGS is true.
 const redactedPassword = "*****"
+
+// redactArgsKey names the config that, set to true, masks query arguments.
+const redactArgsKey = "DB_REDACT_ARGS"
 
 // String implements fmt.Stringer so that logging a DBConfig — directly or as part
 // of a larger struct, with %v or %+v — never leaks the raw password. The Password
@@ -147,6 +157,8 @@ func NewSQL(configs config.Config, logger datasource.Logger, metrics Metrics) *D
 		return nil
 	}
 
+	warnInvalidRedactArgs(configs, logger)
+
 	dbConfig.connectTimeout = getConnectTimeout(dbConfig.Dialect, configs, logger)
 
 	// if Hostname is not provided, we won't try to connect to DB
@@ -205,6 +217,9 @@ func NewSQL(configs config.Config, logger datasource.Logger, metrics Metrics) *D
 // conf supplies the dialect plus the labels and pool sizing used in logs,
 // metrics and health output. A nil conf or db returns nil.
 //
+// DB_REDACT_ARGS applies only to the SQL datasource GoFr creates from config; a
+// connection passed to NewSQLFromDB does not have its query arguments redacted.
+//
 // Because it accepts any opened *sql.DB, this is the provider-agnostic seam for
 // managed-database authentication: GCP Cloud SQL passes a connector-backed handle,
 // while AWS RDS/Aurora IAM and Azure Entra ID modules pass a sql.OpenDB(connector)
@@ -246,6 +261,7 @@ func NewSQLFromConnector(connector driver.Connector, conf config.Config,
 	}
 
 	dbConfig := getDBConfig(conf)
+	warnInvalidRedactArgs(conf, logger)
 
 	// The connector owns routing (host/port/TLS), so a port label is meaningless on
 	// this path; clear it so connection logs don't print a dangling ':' after the host.
@@ -406,8 +422,31 @@ func getDBConfig(configs config.Config) *DBConfig {
 		MaxOpenConn: maxOpenConn,
 		MaxIdleConn: maxIdleConn,
 		// Supported for postgres, supabase, cockroachdb, and mysql
-		SSLMode: configs.GetOrDefault("DB_SSL_MODE", sslModeDisable),
-		Charset: configs.Get("DB_CHARSET"),
+		SSLMode:  configs.GetOrDefault("DB_SSL_MODE", sslModeDisable),
+		Charset:  configs.Get("DB_CHARSET"),
+		hideArgs: hideArgs(configs.Get(redactArgsKey)),
+	}
+}
+
+// hideArgs reports whether a DB_REDACT_ARGS value asks for query arguments to be
+// masked. Only a value that parses as boolean true hides them; an empty or
+// unparsable value keeps them visible (see warnInvalidRedactArgs).
+func hideArgs(redactArgs string) bool {
+	redact, err := strconv.ParseBool(strings.TrimSpace(redactArgs))
+
+	return err == nil && redact
+}
+
+// warnInvalidRedactArgs warns when DB_REDACT_ARGS is set to a value that is not a
+// boolean, since getDBConfig then keeps showing query arguments.
+func warnInvalidRedactArgs(configs config.Config, logger datasource.Logger) {
+	redactArgs := configs.Get(redactArgsKey)
+	if redactArgs == "" {
+		return
+	}
+
+	if _, err := strconv.ParseBool(strings.TrimSpace(redactArgs)); err != nil {
+		logger.Warnf("invalid %s %q, expected true or false; query arguments stay visible in logs", redactArgsKey, redactArgs)
 	}
 }
 
@@ -462,7 +501,9 @@ func getDBConnectionString(dbConfig *DBConfig) (string, error) {
 		return connStr, nil
 	case dialectPostgres, supabaseDialect, cockroachDB:
 		connStr := fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=%s",
-			dbConfig.HostName, dbConfig.Port, dbConfig.User, dbConfig.Password, dbConfig.Database, dbConfig.SSLMode)
+			quotePGValue(dbConfig.HostName), quotePGValue(dbConfig.Port), quotePGValue(dbConfig.User),
+			quotePGValue(dbConfig.Password), quotePGValue(dbConfig.Database),
+			quotePGValue(dbConfig.SSLMode))
 
 		if dbConfig.connectTimeout > 0 {
 			connStr = fmt.Sprintf("%s connect_timeout=%d", connStr, dbConfig.connectTimeout)
@@ -476,6 +517,99 @@ func getDBConnectionString(dbConfig *DBConfig) (string, error) {
 	default:
 		return "", errUnsupportedDialect
 	}
+}
+
+// quotePGValue renders a value for a libpq key/value connection string. lib/pq ends an
+// unquoted value at the first unicode space and reads a backslash as an escape, so a value
+// holding either of those, or a single quote, is single quoted with backslashes and quotes
+// escaped. A value libpq already reads back as written is left alone, so .env files quoted
+// by hand keep connecting. An empty value is quoted too, matching the copy in
+// cloudsql/settings.go, which cannot be shared: that datasource is its own module.
+func quotePGValue(value string) string {
+	if isQuotedPGValue(value) || isEscapedPGValue(value) {
+		return value
+	}
+
+	if value != "" && !strings.ContainsAny(value, "'\\") && !strings.ContainsFunc(value, unicode.IsSpace) {
+		return value
+	}
+
+	var b strings.Builder
+
+	b.WriteByte('\'')
+
+	for _, r := range value {
+		if r == '\\' || r == '\'' {
+			b.WriteByte('\\')
+		}
+
+		b.WriteRune(r)
+	}
+
+	b.WriteByte('\'')
+
+	return b.String()
+}
+
+// isQuotedPGValue reports whether value is already one complete single quoted libpq token:
+// wrapped in single quotes, with every quote and backslash inside escaped. libpq reads such
+// a token back as the value it was, so quoting it again would add the quotes to the value.
+func isQuotedPGValue(value string) bool {
+	if len(value) < 2 || value[0] != '\'' || value[len(value)-1] != '\'' {
+		return false
+	}
+
+	escaped := false
+
+	for _, r := range value[1 : len(value)-1] {
+		if escaped {
+			escaped = false
+
+			continue
+		}
+
+		switch r {
+		case '\\':
+			escaped = true
+		case '\'':
+			return false
+		}
+	}
+
+	return !escaped
+}
+
+// isEscapedPGValue reports whether value already escapes a space, a quote or a backslash by
+// hand, the way `p@ss\ w0rd`, `it\'s` and `ab\\cd` were written before this fix. A bare `ab\cd`
+// has no pair, so it is still quoted, and a value starting with a quote is left to
+// isQuotedPGValue, which decides those.
+func isEscapedPGValue(value string) bool {
+	if strings.HasPrefix(value, "'") {
+		return false
+	}
+
+	escaped, skipping := false, false
+
+	for _, r := range value {
+		if skipping {
+			skipping = false
+
+			if r == '\\' || r == '\'' || unicode.IsSpace(r) {
+				escaped = true
+			}
+
+			continue
+		}
+
+		switch {
+		case r == '\\':
+			skipping = true
+		case unicode.IsSpace(r):
+			return false
+		}
+	}
+
+	return escaped && !skipping
 }
 
 func pushDBMetrics(database *DB, metrics Metrics) {
