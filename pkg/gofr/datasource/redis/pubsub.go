@@ -582,6 +582,14 @@ func (ps *PubSub) markPendingRead(topic string) {
 	ps.mu.Unlock()
 }
 
+// resetPendingRead clears the pending-read flag for topic so the next consume cycle
+// checks the PEL for unacknowledged messages.
+func (ps *PubSub) resetPendingRead(topic string) {
+	ps.mu.Lock()
+	ps.pendingRead[topic] = false
+	ps.mu.Unlock()
+}
+
 // hasMessages checks if streams contain any messages.
 func (*PubSub) hasMessages(streams []redis.XStream) bool {
 	for _, stream := range streams {
@@ -648,16 +656,19 @@ func (ps *PubSub) getOrCreateConsumerName(topic, group string) string {
 	return consumer
 }
 
-// getConsumerName returns the configured consumer name or generates one.
+// getConsumerName returns the configured consumer name or a deterministic default per host
+// so restarts without REDIS_STREAMS_CONSUMER_NAME recover their pending stream entries.
 func (ps *PubSub) getConsumerName() string {
 	if ps.config.PubSubStreamsConfig != nil && ps.config.PubSubStreamsConfig.ConsumerName != "" {
 		return ps.config.PubSubStreamsConfig.ConsumerName
 	}
 
-	hostname, _ := os.Hostname()
-	pid := os.Getpid()
+	hostname, err := os.Hostname()
+	if err != nil || hostname == "" {
+		hostname = "default"
+	}
 
-	return fmt.Sprintf("consumer-%s-%d-%d", hostname, pid, time.Now().UnixNano())
+	return fmt.Sprintf("consumer-%s", hostname)
 }
 
 // processMessages processes messages from the Redis channel.
@@ -695,7 +706,12 @@ func (ps *PubSub) handleMessage(ctx context.Context, topic string, msg *redis.Me
 func (ps *PubSub) handleStreamMessage(ctx context.Context, topic string, msg *redis.XMessage, group string) {
 	m := pubsub.NewMessage(ctx)
 	m.Topic = topic
-	m.Committer = newStreamMessage(ps.client, topic, group, msg.ID, ps.logger)
+
+	sm := newStreamMessage(ps.client, topic, group, msg.ID, ps.logger)
+	sm.onNack = func() {
+		ps.resetPendingRead(topic)
+	}
+	m.Committer = sm
 
 	// Extract payload
 	if val, ok := msg.Values[payloadKey]; ok {
@@ -745,11 +761,7 @@ func (ps *PubSub) dispatchMessage(ctx context.Context, topic string, m *pubsub.M
 				// Check if this is a stream message by type assertion
 				// Only reset for Streams mode, not PubSub mode
 				if _, isStreamMessage := m.Committer.(*streamMessage); isStreamMessage {
-					// Lock is necessary: map writes are not thread-safe
-					// Setting to false is idempotent, so safe to do without check
-					ps.mu.Lock()
-					ps.pendingRead[topic] = false
-					ps.mu.Unlock()
+					ps.resetPendingRead(topic)
 				}
 			}
 		}

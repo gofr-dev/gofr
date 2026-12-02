@@ -34,6 +34,7 @@ type streamMessage struct {
 	group  string
 	id     string
 	logger datasource.Logger
+	onNack func()
 }
 
 func newStreamMessage(client *redis.Client, stream, group, id string, logger datasource.Logger) *streamMessage {
@@ -75,4 +76,10 @@ func (m *streamMessage) Commit() {
 
 	// All retries failed
 	m.logger.Errorf("failed to acknowledge message %s in stream %s after %d attempts: %v", m.id, m.stream, maxRetries, err)
+}
+
+func (m *streamMessage) Nack() {
+	if m.onNack != nil {
+		m.onNack()
+	}
 }

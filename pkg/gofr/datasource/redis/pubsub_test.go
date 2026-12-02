@@ -3903,3 +3903,116 @@ func TestPubSub_ReadPendingMessages_NilReplyReportsNothingRead(t *testing.T) {
 	assert.Empty(t, rec.messages())
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestPubSub_GetConsumerName_StableAcrossInstances(t *testing.T) {
+	t.Parallel()
+
+	client1, s1 := setupTest(t, map[string]string{
+		"REDIS_PUBSUB_MODE":            "streams",
+		"REDIS_STREAMS_CONSUMER_GROUP": "test-grp",
+	})
+	defer s1.Close()
+	defer client1.Close()
+
+	client2, s2 := setupTest(t, map[string]string{
+		"REDIS_PUBSUB_MODE":            "streams",
+		"REDIS_STREAMS_CONSUMER_GROUP": "test-grp",
+	})
+	defer s2.Close()
+	defer client2.Close()
+
+	assert.Equal(t, client1.PubSub.getConsumerName(), client2.PubSub.getConsumerName())
+}
+
+func TestPubSub_Streams_NackTriggersRedelivery(t *testing.T) {
+	t.Parallel()
+
+	client, s := setupTest(t, map[string]string{
+		"REDIS_PUBSUB_MODE":            "streams",
+		"REDIS_STREAMS_CONSUMER_GROUP": "retry-grp",
+		"REDIS_STREAMS_BLOCK_TIMEOUT":  "20ms",
+	})
+	defer s.Close()
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	topic := "orders-retry"
+
+	require.NoError(t, client.PubSub.CreateTopic(ctx, topic))
+	require.NoError(t, client.PubSub.Publish(ctx, topic, []byte("retry-me")))
+
+	msg1, err := client.PubSub.Subscribe(ctx, topic)
+	require.NoError(t, err)
+	require.NotNil(t, msg1)
+	assert.Equal(t, "retry-me", string(msg1.Value))
+
+	nacker, ok := msg1.Committer.(pubsub.Nacker)
+	require.True(t, ok, "stream message committer should implement pubsub.Nacker")
+	nacker.Nack()
+
+	msg2, err := client.PubSub.Subscribe(ctx, topic)
+	require.NoError(t, err)
+	require.NotNil(t, msg2)
+	assert.Equal(t, "retry-me", string(msg2.Value))
+	msg2.Commit()
+
+	pending, err := client.PubSub.client.XPending(ctx, topic, "retry-grp").Result()
+	require.NoError(t, err)
+	assert.Zero(t, pending.Count)
+}
+
+func TestPubSub_Streams_DefaultConsumerRecoversPendingOnRestart(t *testing.T) {
+	t.Parallel()
+
+	s, err := miniredis.Run()
+	require.NoError(t, err)
+	t.Cleanup(s.Close)
+
+	conf := map[string]string{
+		"REDIS_HOST":                   s.Host(),
+		"REDIS_PORT":                   s.Port(),
+		"PUBSUB_BACKEND":               "REDIS",
+		"REDIS_PUBSUB_MODE":            "streams",
+		"REDIS_STREAMS_CONSUMER_GROUP": "restart-grp",
+		"REDIS_STREAMS_BLOCK_TIMEOUT":  "20ms",
+	}
+
+	ctrl := gomock.NewController(t)
+	mockMetrics := NewMockMetrics(ctrl)
+	mockMetrics.EXPECT().RecordHistogram(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+	mockMetrics.EXPECT().IncrementCounter(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	topic := "orders-restart"
+
+	ps1 := NewPubSub(config.NewMockConfig(conf), logging.NewMockLogger(logging.ERROR), mockMetrics)
+	require.NoError(t, ps1.CreateTopic(ctx, topic))
+	require.NoError(t, ps1.Publish(ctx, topic, []byte("survive-restart")))
+
+	msg1, err := ps1.Subscribe(ctx, topic)
+	require.NoError(t, err)
+	require.NotNil(t, msg1)
+	assert.Equal(t, "survive-restart", string(msg1.Value))
+	// Intentionally skip Commit() to simulate a crash/restart leaving the entry in PEL.
+	require.NoError(t, ps1.Close())
+
+	ps2 := NewPubSub(config.NewMockConfig(conf), logging.NewMockLogger(logging.ERROR), mockMetrics)
+	t.Cleanup(func() { _ = ps2.Close() })
+
+	msg2, err := ps2.Subscribe(ctx, topic)
+	require.NoError(t, err)
+	require.NotNil(t, msg2)
+	assert.Equal(t, "survive-restart", string(msg2.Value))
+	msg2.Commit()
+
+	rc := redis.NewClient(&redis.Options{Addr: s.Addr(), DB: defaultPubSubDB})
+	t.Cleanup(func() { _ = rc.Close() })
+
+	pending, err := rc.XPending(ctx, topic, "restart-grp").Result()
+	require.NoError(t, err)
+	assert.Zero(t, pending.Count)
+}
