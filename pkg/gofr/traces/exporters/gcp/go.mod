@@ -1,6 +1,6 @@
 module gofr.dev/pkg/gofr/traces/exporters/gcp
 
-go 1.26.0
+go 1.27.0
 
 require (
 	go.opentelemetry.io/contrib/detectors/gcp v1.47.0
