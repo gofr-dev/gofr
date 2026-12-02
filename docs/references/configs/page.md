@@ -239,6 +239,12 @@ This document lists all the configuration options supported by the GoFr framewor
 -  Upper bound on one round of health checks, as a duration (`2s`). Backends that have not answered by then are left out of the response and the aggregate status is DEGRADED. Datasources whose health check honors its context are canceled at that deadline. Once every outstanding check has returned, the next probe checks them again. Checks that cannot be canceled keep running after the round is abandoned: the SQL, Redis and PubSub health checks take no context, and a few datasources (such as Couchbase and NATS KV) don't yet honor the one they receive. While one of those is still running, a probe reports DEGRADED with no per-dependency detail rather than starting a second round against the same unresponsive backend. Unset or `0` means the round is bounded only by each backend client's own timeout.
 -  disabled
 
+---
+
+-  HIDE_INTERNAL_ERRORS
+-  When `true`, an error that does not implement `StatusCode() int`, or is a `datasource.ErrorDB`, reaches clients as `Internal Server Error` instead of its own text. This covers HTTP responses (including middleware), SSE/NDJSON error frames, GraphQL `errors[].message` and MCP tool errors; errors that declare a status code, including a custom 500, keep their text, and status codes do not change. gRPC classifies by gRPC status instead: anything that is not a `status` error (nor a context cancellation or deadline) is sent as `codes.Internal` with `Internal Server Error`. See [Hiding Internal Error Details](/docs/advanced-guide/gofr-errors#hiding-internal-error-details).
+-  false
+
 {% /table %}
 
 ## HTTP
@@ -342,6 +348,12 @@ This document lists all the configuration options supported by the GoFr framewor
 
 -  DB_PASSWORD
 -  Password for the database.
+
+---
+
+-  DB_AUTH
+-  How GoFr authenticates to the database. **password** uses DB_USER and DB_PASSWORD (an empty password is allowed, e.g. for trust authentication in local development). **iam** means a connector module supplies the connection through `app.AddSQLDB`; GoFr then does not open a connection from the DB_* config at startup, and `ctx.SQL` stays unset until `app.AddSQLDB` is called. Any other value logs an error and SQL is not initialized. **iam** is not supported for SQLite. `DB_IAM_AUTH=true`, which the cloudsql module reads, is also treated as **iam**; combining it with `DB_AUTH=password` logs an error and SQL is not initialized. The `gofr.dev/pkg/gofr/datasource/cloudsql` module selects IAM from `DB_IAM_AUTH=true`, not from `DB_AUTH`, so set `DB_IAM_AUTH=true` when you use it. If the connector supplies no connection and none was opened from the DB_* config, `app.AddSQLDB` logs an error.
+-  password
 
 ---
 
@@ -688,14 +700,14 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  PUBSUB_OFFSET
--  Offset to start consuming messages from. -1 for earliest, 0 for latest.
+-  Where a consumer group starts reading a partition that has no committed offset. Must be a number: `0` for the earliest message, `-1` for the latest (only messages published after the consumer starts). A value that is not a number is logged as an error and the default is used.
 -  -1
 
 ---
 
 - KAFKA_BATCH_SIZE
 - Number of messages to batch before sending to Kafka
-- 1
+- 100
 
 ---
 
@@ -706,8 +718,8 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 - KAFKA_BATCH_TIMEOUT
-- Time to wait before sending a batch to Kafka
-- 100ms
+- Time limit on how often incomplete message batches will be flushed to Kafka (in milliseconds).
+- 1000
 
 ---
 
