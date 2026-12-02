@@ -3904,7 +3904,7 @@ func TestPubSub_ReadPendingMessages_NilReplyReportsNothingRead(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestPubSub_GetConsumerName_StableAcrossInstances(t *testing.T) {
+func TestPubSub_GetConsumerName_UniquePerInstance(t *testing.T) {
 	t.Parallel()
 
 	client1, s1 := setupTest(t, map[string]string{
@@ -3921,7 +3921,10 @@ func TestPubSub_GetConsumerName_StableAcrossInstances(t *testing.T) {
 	defer s2.Close()
 	defer client2.Close()
 
-	assert.Equal(t, client1.PubSub.getConsumerName(), client2.PubSub.getConsumerName())
+	name1 := client1.PubSub.getOrCreateConsumerName("orders", "test-grp")
+	name2 := client2.PubSub.getOrCreateConsumerName("orders", "test-grp")
+	assert.NotEqual(t, name1, name2)
+	assert.Equal(t, name1, client1.PubSub.getOrCreateConsumerName("orders", "test-grp"))
 }
 
 func TestPubSub_Streams_NackTriggersRedelivery(t *testing.T) {
@@ -4000,6 +4003,9 @@ func TestPubSub_Streams_DefaultConsumerRecoversPendingOnRestart(t *testing.T) {
 	// Intentionally skip Commit() to simulate a crash/restart leaving the entry in PEL.
 	require.NoError(t, ps1.Close())
 
+	// Advance miniredis clock beyond defaultStreamClaimMinIdle so ps2 claims the stranded entry via XAUTOCLAIM.
+	s.SetTime(time.Now().Add(31 * time.Second))
+
 	ps2 := NewPubSub(config.NewMockConfig(conf), logging.NewMockLogger(logging.ERROR), mockMetrics)
 	t.Cleanup(func() { _ = ps2.Close() })
 
@@ -4013,6 +4019,178 @@ func TestPubSub_Streams_DefaultConsumerRecoversPendingOnRestart(t *testing.T) {
 	t.Cleanup(func() { _ = rc.Close() })
 
 	pending, err := rc.XPending(ctx, topic, "restart-grp").Result()
+	require.NoError(t, err)
+	assert.Zero(t, pending.Count)
+}
+
+func TestPubSub_Streams_NackRedeliversOnlyFailedBufferedEntry(t *testing.T) {
+	t.Parallel()
+
+	client, s := setupTest(t, map[string]string{
+		"REDIS_PUBSUB_MODE":            "streams",
+		"REDIS_STREAMS_CONSUMER_GROUP": "retry-buf-grp",
+		"REDIS_STREAMS_BLOCK_TIMEOUT":  "20ms",
+		"REDIS_PUBSUB_BUFFER_SIZE":     "50",
+	})
+	defer s.Close()
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	topic := "orders-nack-buffered"
+	const total = 20
+
+	require.NoError(t, client.PubSub.CreateTopic(ctx, topic))
+
+	// Ensure subscription starts and wait until all 20 entries are buffered in receiveChan.
+	msgChan := client.PubSub.ensureSubscription(ctx, topic)
+	require.Eventually(t, func() bool {
+		client.PubSub.mu.RLock()
+		_, hasConsumer := client.PubSub.streamConsumers[topic]
+		client.PubSub.mu.RUnlock()
+
+		return hasConsumer
+	}, 2*time.Second, 10*time.Millisecond)
+
+	for i := 1; i <= total; i++ {
+		require.NoError(t, client.PubSub.Publish(ctx, topic, []byte(fmt.Sprintf("msg-%02d", i))))
+	}
+
+	require.Eventually(t, func() bool {
+		return len(msgChan) == total
+	}, 2*time.Second, 10*time.Millisecond)
+
+	counts := make(map[string]int, total)
+	deliveries := 0
+	nackedThird := false
+
+	for deliveries < total+1 {
+		msg, err := client.PubSub.Subscribe(ctx, topic)
+		require.NoError(t, err)
+		require.NotNil(t, msg)
+
+		val := string(msg.Value)
+		counts[val]++
+		deliveries++
+
+		if !nackedThird && deliveries == 3 {
+			nackedThird = true
+			nacker, ok := msg.Committer.(pubsub.Nacker)
+			require.True(t, ok)
+			nacker.Nack()
+
+			continue
+		}
+
+		msg.Commit()
+	}
+
+	assert.Equal(t, total+1, deliveries)
+	assert.Equal(t, 2, counts["msg-03"], "failed entry should be delivered twice")
+	for i := 1; i <= total; i++ {
+		if i == 3 {
+			continue
+		}
+		assert.Equal(t, 1, counts[fmt.Sprintf("msg-%02d", i)], "buffered message should only be delivered once")
+	}
+
+	pending, err := client.PubSub.client.XPending(ctx, topic, "retry-buf-grp").Result()
+	require.NoError(t, err)
+	assert.Zero(t, pending.Count)
+}
+
+func TestPubSub_Streams_TwoInstancesShareWorkWithoutDuplicateDelivery(t *testing.T) {
+	t.Parallel()
+
+	s, err := miniredis.Run()
+	require.NoError(t, err)
+	t.Cleanup(s.Close)
+
+	conf := map[string]string{
+		"REDIS_HOST":                   s.Host(),
+		"REDIS_PORT":                   s.Port(),
+		"PUBSUB_BACKEND":               "REDIS",
+		"REDIS_PUBSUB_MODE":            "streams",
+		"REDIS_STREAMS_CONSUMER_GROUP": "two-inst-grp",
+		"REDIS_STREAMS_BLOCK_TIMEOUT":  "20ms",
+	}
+
+	ctrl := gomock.NewController(t)
+	mockMetrics := NewMockMetrics(ctrl)
+	mockMetrics.EXPECT().RecordHistogram(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+	mockMetrics.EXPECT().IncrementCounter(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	topic := "orders-two-instances"
+	const total = 20
+
+	ps1 := NewPubSub(config.NewMockConfig(conf), logging.NewMockLogger(logging.ERROR), mockMetrics)
+	t.Cleanup(func() { _ = ps1.Close() })
+
+	ps2 := NewPubSub(config.NewMockConfig(conf), logging.NewMockLogger(logging.ERROR), mockMetrics)
+	t.Cleanup(func() { _ = ps2.Close() })
+
+	require.NoError(t, ps1.CreateTopic(ctx, topic))
+
+	var (
+		mu       sync.Mutex
+		handled  = make(map[string]int, total)
+		doneChan = make(chan struct{}, total)
+	)
+
+	consumeSlowly := func(ps pubsub.Client) {
+		for {
+			msg, subErr := ps.Subscribe(ctx, topic)
+			if subErr != nil || msg == nil {
+				return
+			}
+
+			time.Sleep(25 * time.Millisecond)
+			msg.Commit()
+
+			mu.Lock()
+			handled[string(msg.Value)]++
+			mu.Unlock()
+			doneChan <- struct{}{}
+		}
+	}
+
+	go consumeSlowly(ps1)
+	go consumeSlowly(ps2)
+
+	time.Sleep(50 * time.Millisecond)
+
+	for i := range total {
+		require.NoError(t, ps1.Publish(ctx, topic, []byte(fmt.Sprintf("item-%02d", i))))
+	}
+
+	for range total {
+		select {
+		case <-doneChan:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for two instances to handle all messages")
+		}
+	}
+
+	// Give any stray duplicate delivery a moment to surface.
+	time.Sleep(80 * time.Millisecond)
+	cancel()
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	assert.Len(t, handled, total)
+	for i := range total {
+		assert.Equal(t, 1, handled[fmt.Sprintf("item-%02d", i)])
+	}
+
+	rc := redis.NewClient(&redis.Options{Addr: s.Addr(), DB: defaultPubSubDB})
+	t.Cleanup(func() { _ = rc.Close() })
+
+	pending, err := rc.XPending(context.Background(), topic, "two-inst-grp").Result()
 	require.NoError(t, err)
 	assert.Zero(t, pending.Count)
 }

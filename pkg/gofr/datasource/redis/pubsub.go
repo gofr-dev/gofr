@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -14,6 +14,8 @@ import (
 
 	"gofr.dev/pkg/gofr/datasource/pubsub"
 )
+
+var consumerSeq atomic.Uint64
 
 // Publish publishes a message to a Redis channel or stream.
 func (ps *PubSub) Publish(ctx context.Context, topic string, message []byte) error {
@@ -472,12 +474,21 @@ func (ps *PubSub) createConsumerGroup(ctx context.Context, topic, group string) 
 	return false
 }
 
-// consumeStreamMessages reads pending and new messages from the stream.
+// consumeStreamMessages reads nacked, pending, idle-claimed, and new messages from the stream.
 // Returns true if work was attempted (capacity was available), false if the channel was full.
 func (ps *PubSub) consumeStreamMessages(ctx context.Context, topic, group, consumer string, block time.Duration) bool {
 	available := ps.getAvailableCapacity(topic)
 	if available == 0 {
 		return false
+	}
+
+	// Redeliver explicitly nacked entries first by ID so other entries buffered in
+	// receiveChan are not re-read from the PEL and duplicated.
+	ps.readNackedMessages(ctx, topic, group, consumer, int64(available))
+
+	available = ps.getAvailableCapacity(topic)
+	if available == 0 {
+		return true
 	}
 
 	// Check if we should read from PEL
@@ -499,6 +510,12 @@ func (ps *PubSub) consumeStreamMessages(ctx context.Context, topic, group, consu
 	// Read from PEL if allowed and count > 0
 	if !alreadyReadPending && pelCount > 0 {
 		ps.readPendingMessages(ctx, topic, group, consumer, pelCount)
+	}
+
+	// Claim idle pending entries left behind by crashed or restarted consumers.
+	available = ps.getAvailableCapacity(topic)
+	if claimCount := calculatePELCount(available, ratio); claimCount > 0 {
+		ps.claimIdleMessages(ctx, topic, group, consumer, claimCount)
 	}
 
 	// Re-check capacity and fill remaining with new messages
@@ -582,6 +599,147 @@ func (ps *PubSub) markPendingRead(topic string) {
 	ps.mu.Unlock()
 }
 
+// enqueueNackedID records a failed entry ID for targeted redelivery.
+func (ps *PubSub) enqueueNackedID(topic, id string) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+
+	if ps.nackedIDs == nil {
+		ps.nackedIDs = make(map[string][]string)
+	}
+
+	for _, existing := range ps.nackedIDs[topic] {
+		if existing == id {
+			return
+		}
+	}
+
+	ps.nackedIDs[topic] = append(ps.nackedIDs[topic], id)
+}
+
+// prependNackedIDs restores unclaimed IDs back to the front of the redelivery queue.
+func (ps *PubSub) prependNackedIDs(topic string, ids []string) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+
+	if ps.nackedIDs == nil {
+		ps.nackedIDs = make(map[string][]string)
+	}
+
+	ps.nackedIDs[topic] = append(ids, ps.nackedIDs[topic]...)
+}
+
+// popNackedIDs pops up to limit failed entry IDs queued for topic.
+func (ps *PubSub) popNackedIDs(topic string, limit int64) []string {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+
+	queued := ps.nackedIDs[topic]
+	if len(queued) == 0 || limit <= 0 {
+		return nil
+	}
+
+	n := int(limit)
+	if n > len(queued) {
+		n = len(queued)
+	}
+
+	out := make([]string, n)
+	copy(out, queued[:n])
+
+	if n == len(queued) {
+		delete(ps.nackedIDs, topic)
+	} else {
+		ps.nackedIDs[topic] = queued[n:]
+	}
+
+	return out
+}
+
+// readNackedMessages claims and dispatches only explicitly nacked entry IDs.
+func (ps *PubSub) readNackedMessages(ctx context.Context, topic, group, consumer string, count int64) {
+	ids := ps.popNackedIDs(topic, count)
+	if len(ids) == 0 {
+		return
+	}
+
+	msgs, err := ps.client.XClaim(ctx, &redis.XClaimArgs{
+		Stream:   topic,
+		Group:    group,
+		Consumer: consumer,
+		MinIdle:  0,
+		Messages: ids,
+	}).Result()
+	if err != nil {
+		if ctx.Err() == nil {
+			ps.logger.Debugf("error claiming nacked messages for stream '%s': %v", topic, err)
+			ps.prependNackedIDs(topic, ids)
+		}
+
+		return
+	}
+
+	if len(msgs) == 0 {
+		return
+	}
+
+	ps.processStreamMessages(ctx, topic, []redis.XStream{{Stream: topic, Messages: msgs}}, group)
+}
+
+// claimIdleMessages recovers unacknowledged entries idle longer than ClaimMinIdle
+// across crashed or previous consumer instances using XAUTOCLAIM.
+func (ps *PubSub) claimIdleMessages(ctx context.Context, topic, group, consumer string, count int64) {
+	if count <= 0 {
+		return
+	}
+
+	minIdle := defaultStreamClaimMinIdle
+	if ps.config.PubSubStreamsConfig != nil && ps.config.PubSubStreamsConfig.ClaimMinIdle > 0 {
+		minIdle = ps.config.PubSubStreamsConfig.ClaimMinIdle
+	}
+
+	ps.mu.RLock()
+	start := ps.claimCursor[topic]
+	ps.mu.RUnlock()
+
+	if start == "" {
+		start = "0-0"
+	}
+
+	msgs, nextStart, err := ps.client.XAutoClaim(ctx, &redis.XAutoClaimArgs{
+		Stream:   topic,
+		Group:    group,
+		Consumer: consumer,
+		MinIdle:  minIdle,
+		Start:    start,
+		Count:    count,
+	}).Result()
+	if err != nil {
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, redis.Nil) {
+			ps.logger.Debugf("error auto-claiming idle messages for stream '%s': %v", topic, err)
+		}
+
+		return
+	}
+
+	if nextStart == "" {
+		nextStart = "0-0"
+	}
+
+	ps.mu.Lock()
+	if ps.claimCursor == nil {
+		ps.claimCursor = make(map[string]string)
+	}
+	ps.claimCursor[topic] = nextStart
+	ps.mu.Unlock()
+
+	if len(msgs) == 0 {
+		return
+	}
+
+	ps.processStreamMessages(ctx, topic, []redis.XStream{{Stream: topic, Messages: msgs}}, group)
+}
+
 // resetPendingRead clears the pending-read flag for topic so the next consume cycle
 // checks the PEL for unacknowledged messages.
 func (ps *PubSub) resetPendingRead(topic string) {
@@ -656,19 +814,14 @@ func (ps *PubSub) getOrCreateConsumerName(topic, group string) string {
 	return consumer
 }
 
-// getConsumerName returns the configured consumer name or a deterministic default per host
-// so restarts without REDIS_STREAMS_CONSUMER_NAME recover their pending stream entries.
+// getConsumerName returns the configured consumer name or a unique per-instance default.
+// Crashed instances' idle entries are recovered by XAUTOCLAIM.
 func (ps *PubSub) getConsumerName() string {
 	if ps.config.PubSubStreamsConfig != nil && ps.config.PubSubStreamsConfig.ConsumerName != "" {
 		return ps.config.PubSubStreamsConfig.ConsumerName
 	}
 
-	hostname, err := os.Hostname()
-	if err != nil || hostname == "" {
-		hostname = "default"
-	}
-
-	return fmt.Sprintf("consumer-%s", hostname)
+	return fmt.Sprintf("consumer-%d-%d", time.Now().UnixNano(), consumerSeq.Add(1))
 }
 
 // processMessages processes messages from the Redis channel.
@@ -709,7 +862,7 @@ func (ps *PubSub) handleStreamMessage(ctx context.Context, topic string, msg *re
 
 	sm := newStreamMessage(ps.client, topic, group, msg.ID, ps.logger)
 	sm.onNack = func() {
-		ps.resetPendingRead(topic)
+		ps.enqueueNackedID(topic, msg.ID)
 	}
 	m.Committer = sm
 
@@ -956,6 +1109,8 @@ func (ps *PubSub) cleanupSubscription(topic string) {
 	delete(ps.subStarted, topic)
 	delete(ps.chanClosed, topic)
 	delete(ps.pendingRead, topic)
+	delete(ps.nackedIDs, topic)
+	delete(ps.claimCursor, topic)
 	ps.mu.Unlock()
 }
 
@@ -1021,6 +1176,8 @@ func (ps *PubSub) cleanupStreamConsumers(topic string) {
 	delete(ps.subStarted, topic)
 	delete(ps.chanClosed, topic)
 	delete(ps.pendingRead, topic)
+	delete(ps.nackedIDs, topic)
+	delete(ps.claimCursor, topic)
 }
 
 // Query retrieves messages from a Redis channel or stream.
@@ -1255,6 +1412,8 @@ func (ps *PubSub) Close() error {
 	ps.subStarted = make(map[string]struct{})
 	ps.chanClosed = make(map[string]bool)
 	ps.closeOnce = make(map[string]*sync.Once)
+	ps.nackedIDs = make(map[string][]string)
+	ps.claimCursor = make(map[string]string)
 
 	if ps.cancel != nil {
 		ps.cancel() // Stop monitorConnection
@@ -1354,6 +1513,7 @@ func (ps *PubSub) resubscribeAll() {
 		ps.subWg[topic] = wg
 
 		ps.pendingRead[topic] = false
+		ps.claimCursor[topic] = "0-0"
 
 		go ps.runSubscriptionLoop(subCtx, topic, wg, cancel)
 	}

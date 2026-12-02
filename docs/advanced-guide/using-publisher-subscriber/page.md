@@ -439,9 +439,16 @@ The following configs apply specifically to Redis Pub/Sub behavior. For base Red
 ---
 
 - `REDIS_STREAMS_CONSUMER_NAME`
-- Consumer name (optional; defaults to `consumer-<hostname>`. Set explicitly when running multiple instances on the same host or with ephemeral hostnames)
+- Consumer name (optional; unique per instance if empty)
 - -
 - `consumer-1`
+
+---
+
+- `REDIS_STREAMS_CLAIM_MIN_IDLE`
+- Minimum idle duration before claiming another consumer's unacknowledged pending stream entries via `XAUTOCLAIM`
+- `30s`
+- `10s` or `1m`
 
 ---
 

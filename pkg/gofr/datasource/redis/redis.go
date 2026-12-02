@@ -22,10 +22,11 @@ const (
 	redisPingTimeout = 5 * time.Second
 
 	// PubSub constants.
-	defaultRetryTimeout    = 10 * time.Second
-	subscribeRetryInterval = 100 * time.Millisecond // Shorter interval for connection checks in Subscribe
-	unsubscribeOpTimeout   = 2 * time.Second
-	goroutineWaitTimeout   = 5 * time.Second
+	defaultRetryTimeout       = 10 * time.Second
+	subscribeRetryInterval    = 100 * time.Millisecond // Shorter interval for connection checks in Subscribe
+	unsubscribeOpTimeout      = 2 * time.Second
+	goroutineWaitTimeout      = 5 * time.Second
+	defaultStreamClaimMinIdle = 30 * time.Second
 )
 
 var (
@@ -82,6 +83,10 @@ type StreamsConfig struct {
 	// Default: 0.7 (70% PEL, 30% new messages)
 	// 0.0 = only new messages, 1.0 = only PEL messages
 	PELRatio float64
+
+	// ClaimMinIdle is the minimum idle duration before another consumer claims
+	// unacknowledged pending entries via XAUTOCLAIM (default: 30s).
+	ClaimMinIdle time.Duration
 }
 
 type Redis struct {
@@ -114,7 +119,9 @@ type PubSub struct {
 	chanClosed      map[string]bool
 	closeOnce       map[string]*sync.Once // Ensure channels are closed only once
 	streamConsumers map[string]*streamConsumer
-	pendingRead     map[string]bool // Track if pending messages have been read for streams
+	pendingRead     map[string]bool     // Track if pending messages have been read for streams
+	nackedIDs       map[string][]string // Explicitly nacked stream entry IDs awaiting targeted redelivery
+	claimCursor     map[string]string   // Cursor for XAUTOCLAIM idle pending entries per topic
 	mu              sync.RWMutex
 	ctx             context.Context
 	cancel          context.CancelFunc
@@ -309,6 +316,8 @@ func newPubSub(client *redis.Client, redisCfg *Config, logger datasource.Logger,
 		closeOnce:       make(map[string]*sync.Once),
 		streamConsumers: make(map[string]*streamConsumer),
 		pendingRead:     make(map[string]bool),
+		nackedIDs:       make(map[string][]string),
+		claimCursor:     make(map[string]string),
 	}
 
 	ps.ctx, ps.cancel = context.WithCancel(context.Background())
