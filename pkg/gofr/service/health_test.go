@@ -78,11 +78,19 @@ func TestHTTPService_HealthCheckDifferentStatusCode(t *testing.T) {
 func TestHTTPService_HealthCheckTimeout(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	metrics := NewMockMetrics(ctrl)
+
 	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/.well-known/alive", r.URL.Path)
 
-		time.Sleep(1 * time.Second)
+		// Never answer: block until the client gives up at its 1s health timeout and
+		// drops the connection. A fixed time.Sleep(1 * time.Second) raced that same
+		// deadline, and a 200 sometimes won (flaky in CI).
+		select {
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+		}
 	}))
+	defer server.Close()
 
 	metrics.EXPECT().RecordHistogram(gomock.Any(), "app_http_service_response", gomock.Any(), "path", server.URL,
 		"method", http.MethodGet, "status", fmt.Sprintf("%v", http.StatusServiceUnavailable)).AnyTimes()
