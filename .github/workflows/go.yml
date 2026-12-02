@@ -58,7 +58,7 @@ jobs:
     # Define a matrix strategy to test against multiple Go versions
     strategy:
       matrix:
-        go-version: ['1.27','1.26','1.25', '1.24']
+        go-version: ['1.27','1.26','1.25']
       # Continue with other jobs if one version fails
       fail-fast: false
 
@@ -66,35 +66,36 @@ jobs:
     services:
       # Kafka service
       #
-      # NOTE: the `bitnamilegacy` namespace is a frozen archive — Bitnami state
-      # it receives no further updates and "may be removed in the future". This
-      # image therefore still needs to move (to apache/kafka, or a mirror under
-      # gofr-dev), which is tracked separately in #3868: that migration rewrites
-      # the whole KAFKA_CFG_* block below, since those names are a Bitnami
-      # convention, and it cannot be validated without a live CI run. Kept here
-      # deliberately so this PR stays reviewable.
+      # The official apache/kafka image, pinned by digest like Zipkin and MinIO
+      # below: the former bitnamilegacy namespace is a frozen archive that "may
+      # be removed in the future" (#3868). Kept on 3.9.x until kafka-go is
+      # checked against Kafka 4.x. The image's README says it ignores ALL its
+      # built-in defaults once any KAFKA_* variable is set, so the single-node
+      # settings for the internal topics (replication factor 1, min ISR 1) are
+      # explicit.
       kafka:
-        image: bitnamilegacy/kafka:3.4.1
+        image: apache/kafka:3.9.2@sha256:05b4616e0702ef2729327705d54ad6b50ea70b271c4b730fabd2320789fb7b02
         ports:
           - "9092:9092"
         env:
-          KAFKA_ENABLE_KRAFT: yes
-          KAFKA_CFG_PROCESS_ROLES: broker,controller
-          KAFKA_CFG_CONTROLLER_LISTENER_NAMES: CONTROLLER
-          KAFKA_CFG_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
-          KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
-          KAFKA_CFG_ADVERTISED_LISTENERS: PLAINTEXT://127.0.0.1:9092
-          KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE: true
-          KAFKA_BROKER_ID: 1
-          KAFKA_CFG_CONTROLLER_QUORUM_VOTERS: 1@127.0.0.1:9093
-          ALLOW_PLAINTEXT_LISTENER: yes
-          KAFKA_CFG_NODE_ID: 1
-        # kafka-topics.sh is on PATH in this image (/opt/bitnami/kafka/bin) and
+          KAFKA_NODE_ID: 1
+          KAFKA_PROCESS_ROLES: broker,controller
+          KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+          KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+          KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+          KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://127.0.0.1:9092
+          KAFKA_CONTROLLER_QUORUM_VOTERS: 1@127.0.0.1:9093
+          KAFKA_AUTO_CREATE_TOPICS_ENABLE: true
+          KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+          KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+          KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+          KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+        # kafka-topics.sh is NOT on PATH in this image, hence the full path. It
         # returns non-zero until the broker accepts connections. The 10s
         # timeout is deliberate — the check starts a JVM, so the 5s used for
         # redis/mysql would risk timing out on a broker that is actually fine.
         options: >-
-          --health-cmd "kafka-topics.sh --bootstrap-server 127.0.0.1:9092 --list"
+          --health-cmd "/opt/kafka/bin/kafka-topics.sh --bootstrap-server 127.0.0.1:9092 --list"
           --health-interval=10s
           --health-timeout=10s
           --health-retries=10
@@ -139,11 +140,26 @@ jobs:
           fetch-depth: 0  # Full git history for accurate testing
 
       # Set up the Go environment with the specified version
+      # cache: false — restore-only cache below; PKG Unit Testing owns the save.
       - name: Set up Go ${{ matrix.go-version }}
         uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go-version }}
+          cache: false
         id: Go
+
+      # Restore only: this job finishes first, so a saving cache step here would
+      # win the shared key with a build that lacks most of what PKG Unit Testing
+      # compiles (see there). Before the toolchain step, as there.
+      - name: Restore Go build and modules cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-test-${{ runner.os }}-go${{ steps.Go.outputs.go-version }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            go-test-${{ runner.os }}-go${{ steps.Go.outputs.go-version }}-
 
       # go.work pins a newer Go than the older matrix versions install, and a
       # plain GOTOOLCHAIN=auto resolves that to a read-only toolchain module.
@@ -242,9 +258,9 @@ jobs:
           S3_REQUIRE_MINIO: "true"
         run: go test -v ./...
 
-      # Upload coverage report for the 1.24 Go version only
+      # Upload coverage report for the 1.25 Go version only
       - name: Upload Test Coverage
-        if: ${{ matrix.go-version == '1.24'}}
+        if: ${{ matrix.go-version == '1.25'}}
         uses: actions/upload-artifact@v7
         with:
           name: Example-Test-Report
@@ -257,7 +273,7 @@ jobs:
     timeout-minutes: 30
     strategy:
       matrix:
-        go-version: ['1.27','1.26','1.25', '1.24']
+        go-version: ['1.27','1.26','1.25']
       fail-fast: false
 
     steps:
@@ -266,11 +282,37 @@ jobs:
         with:
           fetch-depth: 0
 
+      # cache: false — the Go cache is handled by the step below, which this job
+      # owns. With setup-go's cache, the Example, PKG and Submodule jobs shared
+      # one key per Go version and whichever finished first saved it: always
+      # Example, whose build lacks the -race + coverage build of pkg/gofr.
+      # This job then compiled most of it cold on every run (#4670 was the same
+      # race, lost to Linting Party).
       - name: Set up Go ${{ matrix.go-version }}
         uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go-version }}
+          cache: false
         id: Go
+
+      # The only job that SAVES the Go build and module cache; Example and
+      # Submodule restore it read-only (actions/cache/restore). restore-keys
+      # falls back to the newest cache for this Go version when go.sum changes,
+      # so a dependency bump starts warm instead of from nothing — the Go build
+      # cache is content-addressed, so stale entries are never wrongly reused.
+      #
+      # It must run BEFORE the toolchain step: on the older matrix versions that
+      # step `go install`s golang.org/dl into the module cache, read-only, and
+      # restoring over those files fails tar with "Cannot open: File exists".
+      - name: Cache Go build and modules
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-test-${{ runner.os }}-go${{ steps.Go.outputs.go-version }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            go-test-${{ runner.os }}-go${{ steps.Go.outputs.go-version }}-
 
       # go.work pins a newer Go than the older matrix versions install, and a
       # plain GOTOOLCHAIN=auto resolves that to a read-only toolchain module.
@@ -286,7 +328,11 @@ jobs:
         id: test
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
         with:
-          timeout_minutes: 5
+          # Sized for a cold Go build cache, not a warm one: any change to
+          # go.sum gives setup-go a new cache key, and the -race + coverage
+          # build of pkg/gofr then compiles from scratch (~5m11s on v1.25 for
+          # the Go 1.27 bump, #4673). retry_on: error does not retry a timeout.
+          timeout_minutes: 10
           max_attempts: 2
           retry_on: error
           command: |
@@ -368,9 +414,9 @@ jobs:
             # Show coverage summary
             go tool cover -func profile.cov
 
-      # Upload coverage report for the 1.24 Go version only
+      # Upload coverage report for the 1.25 Go version only
       - name: Upload Test Coverage
-        if: ${{ matrix.go-version == '1.24'}}
+        if: ${{ matrix.go-version == '1.25'}}
         uses: actions/upload-artifact@v7
         with:
           name: PKG-Coverage-Report
@@ -395,7 +441,7 @@ jobs:
       - name: Set up Go environment
         uses: actions/setup-go@v7
         with:
-          go-version: '1.26'
+          go-version: '1.27'
           cache: false
 
       # Download coverage reports from previous jobs
@@ -464,7 +510,7 @@ jobs:
     timeout-minutes: 30
     strategy:
       matrix:
-        go-version: ['1.27','1.26','1.25', '1.24']
+        go-version: ['1.27','1.26','1.25']
       fail-fast: false
 
     steps:
@@ -473,11 +519,28 @@ jobs:
         with:
           fetch-depth: 0
 
+      # cache: false — restore-only cache below; PKG Unit Testing owns the save.
       - name: Set up Go ${{ matrix.go-version }}
         uses: actions/setup-go@v7
         with:
           go-version: ${{ matrix.go-version }}
+          cache: false
         id: Go
+
+      # Restore only: the module cache and the dependencies PKG also compiles
+      # come warm, but each submodule's coverage-instrumented build is not in
+      # it. A cache saved by this job would cover that too but adds ~0.9 GB per
+      # Go version to Actions caches that already total ~14 GB, evicting others.
+      # Before the toolchain step, as in PKG Unit Testing.
+      - name: Restore Go build and modules cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-test-${{ runner.os }}-go${{ steps.Go.outputs.go-version }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            go-test-${{ runner.os }}-go${{ steps.Go.outputs.go-version }}-
 
       # go.work pins a newer Go than the older matrix versions install, and a
       # plain GOTOOLCHAIN=auto resolves that to a read-only toolchain module.
@@ -498,7 +561,9 @@ jobs:
         id: test_submodules
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
         with:
-          timeout_minutes: 5
+          # Sized for a cold Go build cache (see the PKG step above): with 5
+          # the first attempt timed out cold and only the retry passed.
+          timeout_minutes: 10
           max_attempts: 2
           command: |
             # The retry action runs this block with a plain shell (no errexit),
@@ -578,10 +643,10 @@ jobs:
       # Gated on a single matrix leg, like the Example and PKG uploads. Without
       # this all three legs uploaded under the same artifact name — v7 permits
       # duplicate names where v4 would have rejected them, so it produced three
-      # identical artifacts and no error. Uses the same '1.24' gate as the other
+      # identical artifacts and no error. Uses the same '1.25' gate as the other
       # two jobs so #3859 can move all three together rather than twice.
       - name: Upload Coverage Reports
-        if: ${{ matrix.go-version == '1.24'}}
+        if: ${{ matrix.go-version == '1.25'}}
         uses: actions/upload-artifact@v7
         with:
           name: submodule-coverage-reports
@@ -613,7 +678,7 @@ jobs:
       - name: Set up Go environment
         uses: actions/setup-go@v7
         with:
-          go-version: '1.26'
+          go-version: '1.27'
           cache: false
 
       - name: Install qlty CLI
@@ -667,95 +732,155 @@ jobs:
 
   # Job for code quality checks
 
+  # Half of the code the build tags add is compiled only when the tags are set,
+  # so without these jobs nothing ever builds it. A later edit to container.go
+  # that referenced kafka. or google. directly would compile and pass every other
+  # job while silently breaking the tagged build.
+  #
+  # One job per tag set, in parallel (#4693). Each `go build -tags ... ./...` is
+  # a different build configuration of the whole module, so run back to back in
+  # one job they shared little work and took ~6 minutes, the longest job in every
+  # run. Each entry builds the module, vets VET, tests TEST, and runs the tests
+  # matching RUN in ./pkg/gofr/ (the tag-only stub tests).
   slim_build_tags:
-    name: Slim Build Tags🪶
+    name: Slim Build Tags🪶 (${{ matrix.tags }})
     runs-on: ubuntu-latest
-    # Only builds and runs the packages the tags touch, so it stays well inside
-    # the time the rest of the matrix takes.
+    timeout-minutes: 15
+    strategy:
+      # Every tag set is reported, not just the first one to fail.
+      fail-fast: false
+      matrix:
+        include:
+          - tags: gofr_nosqldrivers
+            vet: ./pkg/gofr/ ./pkg/gofr/container/ ./pkg/gofr/datasource/sql/
+            test: ./pkg/gofr/container/ ./pkg/gofr/datasource/sql/
+          - tags: gofr_nopubsub
+            vet: ./pkg/gofr/ ./pkg/gofr/container/ ./pkg/gofr/datasource/sql/
+            test: ./pkg/gofr/container/ ./pkg/gofr/datasource/sql/
+          # The GraphQL stubs have their own tests, which only exist under the tag.
+          - tags: gofr_nographql
+            vet: ./pkg/gofr/ ./pkg/gofr/container/ ./pkg/gofr/datasource/sql/
+            test: ./pkg/gofr/container/ ./pkg/gofr/datasource/sql/
+            run: TestGraphQLDisabled
+          # #4167's three tags together.
+          - tags: gofr_nosqldrivers gofr_nopubsub gofr_nographql
+            vet: ./pkg/gofr/ ./pkg/gofr/container/ ./pkg/gofr/datasource/sql/
+            test: ./pkg/gofr/container/ ./pkg/gofr/datasource/sql/
+          # Unlike the other tags gofr_nogrpc removes exported methods --
+          # RegisterService and the AddGRPC* setters name grpc types and cannot
+          # exist without the import -- so the gRPC server examples are built only
+          # without it: their gofr-dependent files carry //go:build !gofr_nogrpc.
+          # Several are generated by gofr-cli, which drops the tag on
+          # regeneration; building ./... here is what catches that.
+          - tags: gofr_nogrpc
+            vet: ./pkg/gofr/
+            run: TestGRPCDisabled
+          # gofr_nodgraph drops the Dgraph migrator, the one place in GoFr that
+          # imports dgo. The stub has to keep implementing migrator, so a change to
+          # that interface must update both halves; without this entry only the
+          # real one would ever be compiled.
+          - tags: gofr_nodgraph
+            vet: ./pkg/gofr/migration/
+            test: ./pkg/gofr/migration/
+          # gofr_nootlp drops the OTLP exporters, which pin google.golang.org/grpc
+          # -- otlpmetrichttp included -- so gofr_nogrpc pays off only once this is
+          # set too. It is not sufficient on its own: measured against
+          # gofr.dev/pkg/gofr, which links 86 grpc packages by default, gofr_nogrpc
+          # alone leaves 82, adding gofr_nootlp and gofr_nodgraph leaves 81, and
+          # only adding gofr_nopubsub reaches 0, because the Google Pub/Sub client
+          # pins grpc through cloud.google.com/go. A shared dependency goes when
+          # its last importer does. Both halves of the trace and metric transports
+          # have tests that exist only under the tag.
+          - tags: gofr_nootlp
+            vet: ./pkg/gofr/ ./pkg/gofr/metrics/exporters/ ./pkg/gofr/traces/exporters/
+            test: ./pkg/gofr/metrics/exporters/ ./pkg/gofr/traces/exporters/
+          # Every tag above is built on its own, and #4167's three together. A
+          # symbol that resolves under one tag but breaks under two would still
+          # ship green, so all six are also built, vetted and tested at once.
+          - tags: gofr_nosqldrivers gofr_nopubsub gofr_nographql gofr_nogrpc gofr_nodgraph gofr_nootlp
+            vet: ./pkg/gofr/ ./pkg/gofr/container/ ./pkg/gofr/datasource/sql/ ./pkg/gofr/migration/ ./pkg/gofr/metrics/exporters/ ./pkg/gofr/traces/exporters/
+            test: ./pkg/gofr/container/ ./pkg/gofr/datasource/sql/ ./pkg/gofr/migration/ ./pkg/gofr/metrics/exporters/ ./pkg/gofr/traces/exporters/
+            run: TestGRPCDisabled|TestGraphQLDisabled
+    steps:
+      - name: Check out code into the Go module directory
+        uses: actions/checkout@v7
+
+      # cache: false and a restore-only cache, as in Example Unit Testing: nine
+      # jobs saving setup-go's one shared key would race for it (#4676). The
+      # third-party dependencies compile the same under every tag, so they come
+      # from PKG Unit Testing's cache; the tagged GoFr packages build here.
+      - name: Set up Go environment
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27'
+          cache: false
+        id: Go
+
+      - name: Restore Go build and modules cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-test-${{ runner.os }}-go${{ steps.Go.outputs.go-version }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            go-test-${{ runner.os }}-go${{ steps.Go.outputs.go-version }}-
+
+      - name: Build, vet and test with the tags set
+        env:
+          TAGS: ${{ matrix.tags }}
+          VET: ${{ matrix.vet }}
+          TEST: ${{ matrix.test }}
+          RUN: ${{ matrix.run }}
+        run: |
+          set -euo pipefail
+
+          go build -tags "$TAGS" ./...
+
+          # VET and TEST are space-separated package lists, split on purpose.
+          # shellcheck disable=SC2086
+          go vet -tags "$TAGS" $VET
+
+          if [ -n "$TEST" ]; then
+            # shellcheck disable=SC2086
+            go test -tags "$TAGS" -count=1 $TEST
+          fi
+
+          if [ -n "$RUN" ]; then
+            go test -tags "$TAGS" -count=1 -run "$RUN" ./pkg/gofr/
+          fi
+
+  # The checks on the tags that are not a build of one tag set: lint under all
+  # of them, the packages each one removes, and the untagged build of the tagged
+  # packages.
+  slim_build_tags_checks:
+    name: Slim Build Tags🪶 (lint, removed packages)
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Check out code into the Go module directory
         uses: actions/checkout@v7
         with:
-          # The package-list check below diffs against the merge base, so it
-          # needs the history to find one.
+          # The lint step reports only issues this branch introduces, which it
+          # finds by diffing against the merge base, so it needs the history.
           fetch-depth: 0
 
       - name: Set up Go environment
         uses: actions/setup-go@v7
         with:
-          go-version: '1.26'
+          go-version: '1.27'
+          cache: false
+        id: Go
 
-      # Half of the code the build tags add is compiled only when the tags are
-      # set, so without this job nothing ever builds it. A later edit to
-      # container.go that referenced kafka. or google. directly would compile and
-      # pass every other job while silently breaking the tagged build.
-      - name: Build and test with optional subsystems omitted
-        run: |
-          set -euo pipefail
-          for tags in "gofr_nosqldrivers" "gofr_nopubsub" "gofr_nographql" "gofr_nosqldrivers gofr_nopubsub gofr_nographql"; do
-            echo "::group::-tags '$tags'"
-            go build -tags "$tags" ./...
-            go vet   -tags "$tags" ./pkg/gofr/ ./pkg/gofr/container/ ./pkg/gofr/datasource/sql/
-            go test  -tags "$tags" -count=1 ./pkg/gofr/container/ ./pkg/gofr/datasource/sql/
-            echo "::endgroup::"
-          done
-
-          # The GraphQL stubs have their own tests, which only exist under the tag.
-          go test -tags gofr_nographql -count=1 -run TestGraphQLDisabled ./pkg/gofr/
-
-      # Unlike the other tags gofr_nogrpc removes exported methods -- RegisterService
-      # and the AddGRPC* setters name grpc types and cannot exist without the
-      # import -- so the gRPC server examples are built only without it: their
-      # gofr-dependent files carry //go:build !gofr_nogrpc. Several are generated
-      # by gofr-cli, which drops the tag on regeneration; building ./... here is
-      # what catches that.
-      - name: Build and test with the gRPC server omitted
-        run: |
-          set -euo pipefail
-          go build -tags gofr_nogrpc ./...
-          go vet   -tags gofr_nogrpc ./pkg/gofr/
-          go test  -tags gofr_nogrpc -count=1 -run TestGRPCDisabled ./pkg/gofr/
-
-      # gofr_nodgraph drops the Dgraph migrator, the one place in GoFr that imports
-      # dgo. The stub has to keep implementing migrator, so a change to that
-      # interface must update both halves; without this step only the real one
-      # would ever be compiled.
-      - name: Build and test with the Dgraph migrator omitted
-        run: |
-          set -euo pipefail
-          go build -tags gofr_nodgraph ./...
-          go vet   -tags gofr_nodgraph ./pkg/gofr/migration/
-          go test  -tags gofr_nodgraph -count=1 ./pkg/gofr/migration/
-
-      # gofr_nootlp drops the OTLP exporters, which pin google.golang.org/grpc --
-      # otlpmetrichttp included -- so gofr_nogrpc pays off only once this is set
-      # too. It is not sufficient on its own: measured against gofr.dev/pkg/gofr,
-      # which links 86 grpc packages by default, gofr_nogrpc alone leaves 82,
-      # adding gofr_nootlp and gofr_nodgraph leaves 81, and only adding
-      # gofr_nopubsub reaches 0, because the Google Pub/Sub client pins grpc
-      # through cloud.google.com/go. A shared dependency goes when its last
-      # importer does. Both halves of the trace and metric transports have tests
-      # that exist only under the tag.
-      - name: Build and test with the OTLP exporters omitted
-        run: |
-          set -euo pipefail
-          go build -tags gofr_nootlp ./...
-          go vet   -tags gofr_nootlp ./pkg/gofr/ ./pkg/gofr/metrics/exporters/ ./pkg/gofr/traces/exporters/
-          go test  -tags gofr_nootlp -count=1 ./pkg/gofr/metrics/exporters/ ./pkg/gofr/traces/exporters/
-
-      # Every tag above is built on its own, and #4167's three together. A symbol
-      # that resolves under one tag but breaks under two would still ship green, so
-      # all six are also built, vetted and tested at once.
-      - name: Build with every optional subsystem omitted at once
-        run: |
-          set -euo pipefail
-          ALL="gofr_nosqldrivers gofr_nopubsub gofr_nographql gofr_nogrpc gofr_nodgraph gofr_nootlp"
-          PKGS="./pkg/gofr/container/ ./pkg/gofr/datasource/sql/ ./pkg/gofr/migration/ ./pkg/gofr/metrics/exporters/ ./pkg/gofr/traces/exporters/"
-          go build -tags "$ALL" ./...
-          go vet   -tags "$ALL" ./pkg/gofr/ $PKGS
-          go test  -tags "$ALL" -count=1 $PKGS
-          go test  -tags "$ALL" -count=1 -run 'TestGRPCDisabled|TestGraphQLDisabled' ./pkg/gofr/
+      - name: Restore Go build and modules cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-test-${{ runner.os }}-go${{ steps.Go.outputs.go-version }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            go-test-${{ runner.os }}-go${{ steps.Go.outputs.go-version }}-
 
       # Lint under the tags too. The tagged files are half of what these tags add
       # and the default lint job never sees them -- moving noopResponder and
@@ -764,12 +889,12 @@ jobs:
       - name: Lint with optional subsystems omitted
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.12.2
+          version: v2.15.0
           # Same scoping as the code_quality job: this reports issues THIS branch
           # introduces, not the ones the repo already carries. Without it the step
           # reports every pre-existing goconst and exhaustive finding in the tree.
           only-new-issues: true
-          # ./pkg/... for the same reason as the gofr_nogrpc build step: the gRPC
+          # ./pkg/... for the same reason as the gofr_nogrpc build entry: the gRPC
           # examples call RegisterService, which that tag removes, so they fail
           # typecheck under it. only-new-issues does not filter typecheck errors.
           args: --build-tags "gofr_nosqldrivers,gofr_nopubsub,gofr_nographql,gofr_nogrpc,gofr_nodgraph,gofr_nootlp" --timeout 9m0s ./pkg/...
@@ -778,7 +903,7 @@ jobs:
       # does not prove the tag REMOVED anything, which is the only reason the tag
       # exists. Dropping the `//go:build !gofr_nosqldrivers` constraint from
       # drivers.go, or adding an import elsewhere that pulls lib/pq back in by
-      # another path, leaves every other step in this job green while the tag
+      # another path, leaves every tagged build and test green while the tag
       # silently does nothing.
       #
       # This is also the assertion the sql package cannot make from a test. Its
@@ -881,7 +1006,7 @@ jobs:
       - name: Set up Go environment
         uses: actions/setup-go@v7
         with:
-          go-version: '1.26'
+          go-version: '1.27'
           cache: false
 
       - name: Get dependencies
@@ -915,7 +1040,7 @@ jobs:
       - name: Lint Root Module
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.12.2
+          version: v2.15.0
           only-new-issues: true
           args: --timeout=5m
 
@@ -1003,7 +1128,7 @@ jobs:
       - name: Set up Go environment
         uses: actions/setup-go@v7
         with:
-          go-version: '1.26'
+          go-version: '1.27'
           cache: false
 
       - name: Download dependencies for ${{ matrix.module }}
@@ -1015,7 +1140,7 @@ jobs:
       - name: Lint ${{ matrix.module }}
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.12.2
+          version: v2.15.0
           working-directory: ${{ matrix.module }}
           only-new-issues: true
           args: --timeout=9m
@@ -1029,10 +1154,15 @@ jobs:
       - name: Check out code
         uses: actions/checkout@v7
 
+      # cache: false because this job builds nothing and finishes in seconds:
+      # with caching on it saved a near-empty cache under the Go 1.26 key
+      # first, and PKG Unit Testing (v1.26) then restored that and never saved
+      # its own, compiling cold on every run (#4670).
       - name: Set up Go environment
         uses: actions/setup-go@v7
         with:
-          go-version: 1.26
+          go-version: 1.27
+          cache: false
 
       # Check file naming conventions using ls-lint
       - name: Check for file names errors

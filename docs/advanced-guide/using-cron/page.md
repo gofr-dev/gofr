@@ -34,6 +34,13 @@ Each field can take a specific value or combination of values to define the sche
 `*` (asterisk) to represent **any** value and `,` (comma) to separate multiple values. It also supports `0-n` to define a
 range of values for which the cron should run and `*/n` to define number of times the cron should run. Here n is an integer.
 
+The `n` in `*/n` is a step and must be greater than 0, and the start of a range must not be greater than its end, so
+`*/0` and `10-5` are rejected: `AddCronJob` logs the error and does not add the job. A step can also follow a range, as in
+`10-30/5`, and can be mixed with other values in a comma separated list, for example `*/30,45` in the minute field runs at
+minutes 0, 30 and 45. A comma separated list must not have an empty value, so `*/30,`, `5,,6` and `,5` are
+rejected in the same way. A step must not be followed by other characters either, so `*/5abc` and `1-10/2abc` are
+rejected too.
+
 ## Adding cron jobs in GoFr applications
 Adding cron jobs to GoFr applications is made easy with a simple injection of user's function to the cron table maintained
 by the GoFr. With the 5-field format the minimum time difference between a cron job's two consecutive runs is a minute,
@@ -94,5 +101,34 @@ GoFr automatically collects metrics for all registered cron jobs. These metrics 
 - `app_cron_job_duration`: Duration of execution in **seconds**.
 
 Each metric is labeled with the `job` (user-defined name) to allow fine-grained filtering and monitoring.
+
+### Shutdown and cancellation
+
+Each run of a cron job gets its own `*gofr.Context`. That context is canceled as soon as the application
+begins shutting down (or when the scheduler is stopped), so `ctx.Done()` fires and `ctx.Err()` returns
+`context.Canceled`. No new runs start after that point.
+
+The application then waits for the jobs that are still running, but only until `SHUTDOWN_GRACE_PERIOD`
+(default `30s`) expires. A job still running after that is left behind, and shutdown carries on without it.
+
+To stop promptly, a long-running job should check `ctx.Done()` between units of work and pass `ctx` to
+datasource and HTTP calls, so those return early too:
+
+```go
+app.AddCronJob("*/5 * * * *", "sync-orders", func(ctx *gofr.Context) {
+	for _, id := range pendingOrderIDs(ctx) {
+		select {
+		case <-ctx.Done():
+			ctx.Logger.Infof("sync-orders stopped early: %v", ctx.Err())
+			return
+		default:
+		}
+
+		syncOrder(ctx, id)
+	}
+})
+```
+
+Logs written through `ctx.Logger` during a run carry the trace ID of that run's span.
 
 > #### Check out the example on how to add cron jobs in GoFr: [Visit GitHub](https://github.com/gofr-dev/gofr/blob/main/examples/using-cron-jobs/main.go)
