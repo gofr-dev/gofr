@@ -2591,7 +2591,7 @@ func newPlainShareClient(t *testing.T, serverURL string) *share.Client {
 func statusHandler(status int, errorCode string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		if errorCode != "" {
-			w.Header().Set("x-ms-error-code", errorCode)
+			w.Header().Set("X-Ms-Error-Code", errorCode)
 		}
 
 		w.WriteHeader(status)
