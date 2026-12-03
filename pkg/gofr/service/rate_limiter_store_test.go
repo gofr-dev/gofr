@@ -97,9 +97,9 @@ func TestLocalRateLimiterStore_CleanupTickEvictsStaleBucket(t *testing.T) {
 	require.NoError(t, err)
 
 	// Age the bucket past the TTL so the periodic tick evicts it.
-	entry, ok := store.buckets.Load(key)
-	require.True(t, ok)
-	entry.(*bucketEntry).lastAccess = time.Now().Unix() - int64(bucketTTL.Seconds()) - 1
+	entry, _ := store.buckets.Load(key)
+	staleEntry := entry.(*bucketEntry)
+	staleEntry.lastAccess = time.Now().Unix() - int64(bucketTTL.Seconds()) - 1
 
 	store.StartCleanup(t.Context())
 	defer store.StopCleanup()
