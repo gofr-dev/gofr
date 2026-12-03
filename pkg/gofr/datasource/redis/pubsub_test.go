@@ -3951,8 +3951,8 @@ func TestPubSub_Streams_NackTriggersRedelivery(t *testing.T) {
 	require.NotNil(t, msg1)
 	assert.Equal(t, "retry-me", string(msg1.Value))
 
-	nacker, ok := msg1.Committer.(pubsub.Nacker)
-	require.True(t, ok, "stream message committer should implement pubsub.Nacker")
+	nacker, ok := msg1.Committer.(interface{ Nack() })
+	require.True(t, ok, "stream message committer should support Nack")
 	nacker.Nack()
 
 	msg2, err := client.PubSub.Subscribe(ctx, topic)
@@ -4080,7 +4080,7 @@ func TestPubSub_Streams_NackRedeliversOnlyFailedBufferedEntry(t *testing.T) {
 
 		if !nackedThird && deliveries == 3 {
 			nackedThird = true
-			nacker, ok := msg.Committer.(pubsub.Nacker)
+			nacker, ok := msg.Committer.(interface{ Nack() })
 			require.True(t, ok)
 			nacker.Nack()
 
@@ -4378,11 +4378,6 @@ func TestPubSub_StreamRecoveryEdgeCases(t *testing.T) {
 	_, droppedStillInFlight := ps.inFlightIDs[topic]["6-0"]
 	ps.mu.RUnlock()
 	assert.False(t, droppedStillInFlight)
-
-	// Verify claim min-idle duration parsing from config.
-	assert.Equal(t, 45*time.Second, parseClaimMinIdle(config.NewMockConfig(map[string]string{
-		"REDIS_STREAMS_CLAIM_MIN_IDLE": "45s",
-	})))
 
 	require.NoError(t, mock.ExpectationsWereMet())
 }

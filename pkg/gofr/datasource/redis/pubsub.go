@@ -747,7 +747,7 @@ func (ps *PubSub) readNackedMessages(ctx context.Context, topic, group, consumer
 	ps.processStreamMessages(ctx, topic, []redis.XStream{{Stream: topic, Messages: msgs}}, group)
 }
 
-// claimIdleMessages recovers unacknowledged entries idle longer than ClaimMinIdle
+// claimIdleMessages recovers unacknowledged entries idle longer than defaultStreamClaimMinIdle
 // across crashed or previous consumer instances using XAUTOCLAIM.
 func (ps *PubSub) claimIdleMessages(ctx context.Context, topic, group, consumer string, count int64) {
 	if count <= 0 {
@@ -758,7 +758,7 @@ func (ps *PubSub) claimIdleMessages(ctx context.Context, topic, group, consumer 
 		Stream:   topic,
 		Group:    group,
 		Consumer: consumer,
-		MinIdle:  ps.streamClaimMinIdle(),
+		MinIdle:  defaultStreamClaimMinIdle,
 		Start:    ps.claimStartCursor(topic),
 		Count:    count,
 	}).Result()
@@ -778,14 +778,6 @@ func (ps *PubSub) claimIdleMessages(ctx context.Context, topic, group, consumer 
 	}
 
 	ps.processStreamMessages(ctx, topic, []redis.XStream{{Stream: topic, Messages: msgs}}, group)
-}
-
-func (ps *PubSub) streamClaimMinIdle() time.Duration {
-	if ps.config.PubSubStreamsConfig != nil && ps.config.PubSubStreamsConfig.ClaimMinIdle > 0 {
-		return ps.config.PubSubStreamsConfig.ClaimMinIdle
-	}
-
-	return defaultStreamClaimMinIdle
 }
 
 func (ps *PubSub) claimStartCursor(topic string) string {

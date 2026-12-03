@@ -102,8 +102,12 @@ func (s *SubscriptionManager) handleSubscription(ctx context.Context, topic stri
 	return nil
 }
 
+type messageNacker interface {
+	Nack()
+}
+
 func nackMessage(msg *pubsub.Message) {
-	if nacker, ok := msg.Committer.(pubsub.Nacker); ok {
+	if nacker, ok := msg.Committer.(messageNacker); ok {
 		nacker.Nack()
 	}
 }

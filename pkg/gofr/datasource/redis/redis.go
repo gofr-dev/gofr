@@ -85,10 +85,6 @@ type StreamsConfig struct {
 	// Default: 0.7 (70% PEL, 30% new messages)
 	// 0.0 = only new messages, 1.0 = only PEL messages
 	PELRatio float64
-
-	// ClaimMinIdle is the minimum idle duration before another consumer claims
-	// unacknowledged pending entries via XAUTOCLAIM (default: 30s).
-	ClaimMinIdle time.Duration
 }
 
 type Redis struct {

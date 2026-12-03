@@ -32,12 +32,6 @@ type Committer interface {
 	Commit()
 }
 
-// Nacker is an optional interface that a Committer may implement to signal that
-// message processing failed so the backend can schedule redelivery.
-type Nacker interface {
-	Nack()
-}
-
 type Logger interface {
 	Debugf(format string, args ...any)
 	Debug(args ...any)
