@@ -30,7 +30,6 @@ import (
 	"gofr.dev/pkg/gofr/datasource/file"
 	"gofr.dev/pkg/gofr/datasource/pubsub"
 	"gofr.dev/pkg/gofr/datasource/redis"
-	"gofr.dev/pkg/gofr/datasource/sql"
 	"gofr.dev/pkg/gofr/logging"
 	"gofr.dev/pkg/gofr/logging/remotelogger"
 	"gofr.dev/pkg/gofr/metrics"
@@ -154,10 +153,7 @@ func (c *Container) Create(conf config.Config) {
 		c.Redis = rc
 	}
 
-	// Assign only a non-nil *sql.DB: storing a nil pointer in the DB interface makes c.SQL == nil false.
-	if db := sql.NewSQL(conf, c.Logger, c.metricsManager); db != nil {
-		c.SQL = db
-	}
+	c.createSQL(conf)
 
 	c.createPubSub(conf)
 
@@ -375,6 +371,16 @@ func (c *Container) registerFrameworkMetrics() {
 		// Redis records latency in microseconds (see datasource/redis hook), so it uses the microsecond buckets.
 		redisBuckets := getDefaultDatasourceMicrosecondBuckets()
 		c.Metrics().NewHistogram("app_redis_stats", "Response time of Redis commands in microseconds.", redisBuckets...)
+
+		// Connection-pool statistics, sampled every 10 seconds and exported as gauges. Hits, misses,
+		// timeouts and stale connections are cumulative totals since the client started.
+		c.Metrics().NewGauge("app_redis_pool_hits", "Cumulative number of times a free connection was found in the Redis pool.")
+		c.Metrics().NewGauge("app_redis_pool_misses",
+			"Cumulative number of times no free connection was found in the Redis pool, so a new one was dialed.")
+		c.Metrics().NewGauge("app_redis_pool_timeouts", "Cumulative number of times waiting for a Redis pool connection timed out.")
+		c.Metrics().NewGauge("app_redis_pool_stale_conns", "Cumulative number of stale connections removed from the Redis pool.")
+		c.Metrics().NewGauge("app_redis_open_connections", "Number of connections in the Redis pool.")
+		c.Metrics().NewGauge("app_redis_idle_connections", "Number of idle connections in the Redis pool.")
 	}
 
 	{ // SQL metrics

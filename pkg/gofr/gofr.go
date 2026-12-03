@@ -94,6 +94,11 @@ type App struct {
 	// config, so all of them are checked. See prepareHTTPServer.
 	rbacConfigs []*rbac.Config
 
+	// rbacDeny is whether any of rbacConfigs sets defaultPolicy deny, which prepareHTTPServer reads
+	// from the rbac package when it links the configs. It makes the route check report the routes
+	// no rule covers as blocked, not open.
+	rbacDeny bool
+
 	// rbacRoutes is the route table as the RBAC route check reads it. httpServerSetup fills it from
 	// the walk it already makes, and only when rbacConfigs is set.
 	rbacRoutes []rbaccheck.Route
@@ -143,8 +148,9 @@ func (a *App) runOnStartHooks(ctx context.Context) error {
 	// Use the existing newContext function with noopRequest
 	gofrCtx := newContext(nil, noopRequest{}, a.container)
 
-	// Set the context for cancellation support
-	gofrCtx.Context = ctx
+	// Set the context for cancellation support, keeping the box newContext made so a hook calling
+	// Trace from its own goroutines does not race.
+	gofrCtx.setContext(ctx)
 
 	for i, hook := range a.onStartHooks {
 		// Add panic recovery to prevent entire application crash
