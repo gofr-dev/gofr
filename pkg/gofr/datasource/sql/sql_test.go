@@ -1540,14 +1540,6 @@ func TestNewSQL_TLSRegistrationFailure(t *testing.T) {
 			},
 			expLogs: []string{"failed to register MySQL TLS config"},
 		},
-		{
-			desc: "empty host name is logged before tls failure",
-			configs: map[string]string{
-				"DB_DIALECT":  dialectMysql,
-				"DB_SSL_MODE": sslModeVerifyFull,
-			},
-			expLogs: []string{"connection to mysql failed: host name is empty.", "failed to register MySQL TLS config"},
-		},
 	}
 
 	for _, tc := range tests {
@@ -1565,6 +1557,41 @@ func TestNewSQL_TLSRegistrationFailure(t *testing.T) {
 			for _, l := range tc.expLogs {
 				assert.Contains(t, logs, l)
 			}
+		})
+	}
+}
+
+// TestNewSQL_EmptyHostReturnsNil pins #4576: a networked dialect with no DB_HOST must not
+// build a DSN or open a pool. Without the early return, mysql dials ':3306' on the local
+// machine and postgres resolves a host named 'port=5432', and NewSQL returns a non-nil *DB
+// whose retry loop keeps trying.
+func TestNewSQL_EmptyHostReturnsNil(t *testing.T) {
+	for _, dialect := range []string{dialectMysql, dialectPostgres, cockroachDB, supabaseDialect} {
+		t.Run(dialect, func(t *testing.T) {
+			configs := map[string]string{"DB_DIALECT": dialect, "DB_USER": "gofr", "DB_NAME": "gofr"}
+			if dialect == dialectMysql {
+				// With TLS verification on, the empty host must stop NewSQL before TLS setup runs.
+				t.Setenv("DB_TLS_CA_CERT", t.TempDir()+"/missing-ca.pem")
+
+				configs["DB_SSL_MODE"] = sslModeVerifyFull
+			}
+
+			var db *DB
+
+			var errLogs string
+
+			infoLogs := testutil.StdoutOutputForFunc(func() {
+				errLogs = testutil.StderrOutputForFunc(func() {
+					db = NewSQL(config.NewMockConfig(configs), logging.NewMockLogger(logging.DEBUG),
+						NewMockMetrics(gomock.NewController(t)))
+				})
+			})
+
+			assert.Nil(t, db)
+			assert.Contains(t, errLogs, "connection to "+dialect+" failed: host name is empty.")
+			assert.NotContains(t, errLogs, "failed to register MySQL TLS config")
+			assert.NotContains(t, infoLogs, "generating database connection string")
+			assert.NotContains(t, infoLogs, "connecting to")
 		})
 	}
 }

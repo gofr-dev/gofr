@@ -331,7 +331,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  DB_HOST
--  Hostname of the database server.
+-  Hostname of the database server. Required for every dialect except sqlite: if it is empty, GoFr logs an error and SQL is not initialized.
 
 ---
 
