@@ -94,6 +94,10 @@ func (c *Container) Health(ctx context.Context) any {
 	return cloneHealth(healthMap)
 }
 
+// canceledCheckGrace is how long the wait for a round goes on after HEALTH_CHECK_TIMEOUT, so that a check canceled
+// by the timeout can still record its result.
+const canceledCheckGrace = 100 * time.Millisecond
+
 // runHealthChecks fans out to every configured backend and waits for them. It reports whether every
 // check finished; a false means the timeout elapsed first and the map holds only what had been
 // recorded by then.
@@ -182,6 +186,18 @@ func waitForChecks(ctx context.Context, wg *sync.WaitGroup) (complete bool, fini
 	case <-done:
 		return true, nil
 	case <-ctx.Done():
+	}
+
+	// The checks that honor ctx were canceled by the same deadline and return their DOWN result a moment
+	// later. Give them that moment, so they are reported with the context error instead of missing from
+	// the body.
+	grace := time.NewTimer(canceledCheckGrace)
+	defer grace.Stop()
+
+	select {
+	case <-done:
+		return true, nil
+	case <-grace.C:
 		return false, done
 	}
 }

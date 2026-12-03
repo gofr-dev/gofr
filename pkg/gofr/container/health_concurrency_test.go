@@ -310,6 +310,78 @@ func TestContainer_Health_TimesOutSlowBackend(t *testing.T) {
 	assert.False(t, cached, "a partial result must never be cached")
 }
 
+// A check that honors its context is canceled by HEALTH_CHECK_TIMEOUT and is reported DOWN with the context
+// error instead of missing from the body. A check that ignores its context is still left out, and a round that
+// left one out is still not cached.
+func TestContainer_Health_ReportsCheckCanceledByTimeout(t *testing.T) {
+	tests := []struct {
+		desc        string
+		withHungSvc bool
+		expCached   bool
+	}{
+		{desc: "canceled check is reported", expCached: true},
+		{desc: "canceled check is reported next to a hung one", withHungSvc: true, expCached: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			mongo := NewMockMongo(gomock.NewController(t))
+			mongo.EXPECT().HealthCheck(gomock.Any()).DoAndReturn(func(ctx context.Context) (any, error) {
+				<-ctx.Done()
+
+				return &datasource.Health{Status: datasource.StatusDown, Details: map[string]any{"error": ctx.Err().Error()}},
+					ctx.Err()
+			})
+
+			logger := logging.NewMockLogger(logging.ERROR)
+
+			c := &Container{
+				Logger:     logger,
+				appName:    "test-app",
+				appVersion: "test",
+				health:     newHealthProbe(time.Minute, 50*time.Millisecond),
+				Mongo:      mongo,
+				Services:   hungServices(t, logger, tc.withHungSvc),
+			}
+
+			result, ok := c.Health(t.Context()).(map[string]any)
+			require.True(t, ok)
+
+			assert.Equal(t, datasource.StatusDegraded, result["status"])
+			require.Contains(t, result, "mongo", "a check canceled by the timeout must be reported")
+			assert.Equal(t, &datasource.Health{Status: datasource.StatusDown,
+				Details: map[string]any{"error": context.DeadlineExceeded.Error()}}, result["mongo"])
+			assert.NotContains(t, result, "hung-service", "a check that ignores the timeout is still left out")
+
+			_, cached := c.health.get()
+			assert.Equal(t, tc.expCached, cached)
+		})
+	}
+}
+
+// hungServices returns a service whose health endpoint never answers until the test ends, or no service.
+func hungServices(t *testing.T, logger logging.Logger, withHung bool) map[string]service.HTTP {
+	t.Helper()
+
+	if !withHung {
+		return nil
+	}
+
+	released := make(chan struct{})
+
+	hung := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		<-released
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	t.Cleanup(func() {
+		close(released)
+		hung.Close()
+	})
+
+	return map[string]service.HTTP{"hung-service": service.NewHTTPService(hung.URL, logger, nil)}
+}
+
 // With no timeout configured the round is bounded only by each backend client's own timeout, which
 // is how GoFr has always behaved.
 func TestContainer_Health_NoTimeoutByDefault(t *testing.T) {
