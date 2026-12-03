@@ -76,6 +76,33 @@ func TestConnectionManager_Connect(t *testing.T) {
 	assert.Equal(t, mockJS, cm.jStream)
 }
 
+// TestConnectionManager_Connect_ReconnectsForever checks the options Connect passes to nats.go by applying
+// them to a nats.Options, so it does not depend on how many options there are.
+func TestConnectionManager_Connect_ReconnectsForever(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	connector := NewMockNATSConnector(ctrl)
+	creator := NewMockJetStreamCreator(ctrl)
+	conn := NewMockConnInterface(ctrl)
+
+	var got nats.Options
+
+	connector.EXPECT().Connect(NATSServer, gomock.Any()).DoAndReturn(
+		func(_ string, opts ...nats.Option) (ConnInterface, error) {
+			for _, opt := range opts {
+				require.NoError(t, opt(&got))
+			}
+
+			return conn, nil
+		})
+	creator.EXPECT().New(conn).Return(NewMockJetStream(ctrl), nil)
+
+	cm := NewConnectionManager(&Config{Server: NATSServer}, logging.NewMockLogger(logging.DEBUG), connector, creator)
+
+	require.NoError(t, cm.Connect())
+	assert.Equal(t, "GoFr NATS JetStreamClient", got.Name)
+	assert.Equal(t, -1, got.MaxReconnect, "the client must not give up reconnecting")
+}
+
 func TestConnectionManager_Close(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
@@ -297,7 +324,8 @@ func TestConnectionManager_Connect_Scenarios(t *testing.T) {
 			name: "credentials file adds a connect option",
 			cfg:  &Config{Server: NATSServer, CredsFile: "/path/to/creds"},
 			setupMocks: func(connector *MockNATSConnector, creator *MockJetStreamCreator, conn *MockConnInterface, js *MockJetStream) {
-				connector.EXPECT().Connect(NATSServer, gomock.Any(), gomock.Any()).Return(conn, nil)
+				// name, reconnect limit and credentials
+				connector.EXPECT().Connect(NATSServer, gomock.Any(), gomock.Any(), gomock.Any()).Return(conn, nil)
 				creator.EXPECT().New(conn).Return(js, nil)
 			},
 			expErr:  nil,
