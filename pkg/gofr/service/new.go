@@ -36,6 +36,14 @@ const (
 // TestMethodQueryMatchesInboundConstant pins this string to the inbound one.
 const methodQuery = "QUERY"
 
+// maxRedirects mirrors the limit Go applies when following redirects.
+const maxRedirects = 10
+
+// errTooManyRedirects is the static sentinel returned when a redirect chain
+// exceeds maxRedirects. The count is attached with %w so callers can still use
+// errors.Is against it.
+var errTooManyRedirects = errors.New("stopped after too many redirects")
+
 // redactedUserInfo replaces the credentials of a service address wherever the address is logged,
 // used as a metric label or used as a span name.
 const redactedUserInfo = "REDACTED"
@@ -109,7 +117,7 @@ type httpClient interface {
 func NewHTTPService(serviceAddress string, logger Logger, metrics Metrics, options ...Options) HTTP {
 	h := &httpService{
 		// using default HTTP client to do HTTP communication
-		Client:  &http.Client{},
+		Client:  &http.Client{CheckRedirect: redirectPolicy},
 		url:     serviceAddress,
 		Tracer:  otel.Tracer("gofr-http-client"),
 		Logger:  logger,
@@ -138,6 +146,68 @@ func NewHTTPService(serviceAddress string, logger Logger, metrics Metrics, optio
 	}
 
 	return svc
+}
+
+// redirectPolicy keeps the api key while the chain stays on the origin host. It
+// follows the rule net/http applies to the Authorization header, with one
+// difference: a downgrade from https to http drops the key even on the same host.
+// The drop is sticky, as it is for Authorization: once a hop has left the origin
+// the key is not sent again, even if a later redirect points back at the origin.
+func redirectPolicy(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxRedirects {
+		return fmt.Errorf("%w (%d)", errTooManyRedirects, maxRedirects)
+	}
+
+	if len(via) > 0 && leftOrigin(req, via) {
+		req.Header.Del(xAPIKeyHeader)
+	}
+
+	return nil
+}
+
+// leftOrigin reports whether the key must be withheld from req. net/http copies
+// the original headers onto every hop, so comparing only the current hop would
+// let the key reappear when a later redirect points back at the origin; any hop
+// that left the origin makes the drop sticky.
+func leftOrigin(req *http.Request, via []*http.Request) bool {
+	for _, hop := range via {
+		if !keepAPIKey(hop.URL, via[0].URL) {
+			return true
+		}
+	}
+
+	return !keepAPIKey(req.URL, via[0].URL)
+}
+
+// keepAPIKey reports whether the api key may be sent on a redirect from initial
+// to dest. net/http still sends Authorization on an https to http hop to the same
+// host; the key is deliberately stricter and is dropped there.
+func keepAPIKey(dest, initial *url.URL) bool {
+	if initial.Scheme == "https" && dest.Scheme != "https" {
+		return false
+	}
+
+	return isDomainOrSubdomain(strings.ToLower(dest.Hostname()), strings.ToLower(initial.Hostname()))
+}
+
+// isDomainOrSubdomain reports whether sub is parent or a subdomain of it.
+// It mirrors the helper net/http uses for credentials on redirects.
+func isDomainOrSubdomain(sub, parent string) bool {
+	if sub == parent {
+		return true
+	}
+
+	// An IPv6 literal is never a subdomain. Checking for ":" and "%" also keeps a
+	// zone identifier such as "::1%.example.com" from matching "example.com".
+	if strings.ContainsAny(sub, ":%") {
+		return false
+	}
+
+	if !strings.HasSuffix(sub, parent) {
+		return false
+	}
+
+	return len(sub) > len(parent) && sub[len(sub)-len(parent)-1] == '.'
 }
 
 func (h *httpService) Get(ctx context.Context, path string, queryParams map[string]any) (*http.Response, error) {
