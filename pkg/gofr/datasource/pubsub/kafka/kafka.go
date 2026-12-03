@@ -62,8 +62,11 @@ type kafkaClient struct {
 
 	writer Writer
 	reader map[string]Reader
+	// retry holds, per topic, a message whose handler failed. The next Subscribe on that topic returns it
+	// again instead of fetching, so the reader stays in the consumer group.
+	retry map[string]*kafka.Message
 
-	// mu guards the reader map. A value, not a pointer, so the zero
+	// mu guards the reader and retry maps. A value, not a pointer, so the zero
 	// kafkaClient is usable: Health and Close take it, and a nil pointer
 	// here panicked on any client built without New.
 	mu sync.RWMutex
@@ -233,12 +236,14 @@ func (k *kafkaClient) Subscribe(ctx context.Context, topic string) (*pubsub.Mess
 	}
 
 	reader = k.reader[topic]
+	held := k.retry[topic]
+	delete(k.retry, topic)
 	// Release the lock on the reader map after update
 	k.mu.Unlock()
 
 	start := time.Now()
 
-	msg, err := reader.FetchMessage(ctx)
+	msg, err := k.nextMessage(ctx, reader, held)
 	if err != nil {
 		k.logger.Errorf("failed to read message from kafka topic %s: %v", topic, err)
 
@@ -252,7 +257,9 @@ func (k *kafkaClient) Subscribe(ctx context.Context, topic string) (*pubsub.Mess
 	m := pubsub.NewMessage(ctx)
 	m.Value = msg.Value
 	m.Topic = topic
-	m.Committer = newKafkaMessage(&msg, reader, k.logger)
+	committer := newKafkaMessage(&msg, reader, k.logger)
+	committer.retry = func(failed *kafka.Message) { k.holdForRetry(topic, failed) }
+	m.Committer = committer
 
 	end := time.Since(start)
 
@@ -277,6 +284,27 @@ func (k *kafkaClient) Subscribe(ctx context.Context, topic string) (*pubsub.Mess
 	k.metrics.IncrementCounter(ctx, "app_pubsub_subscribe_success_count", "topic", topic, "consumer_group", k.config.ConsumerGroupID)
 
 	return m, err
+}
+
+// nextMessage returns the message held back for a retry, if there is one, and otherwise fetches the next one.
+func (*kafkaClient) nextMessage(ctx context.Context, reader Reader, held *kafka.Message) (kafka.Message, error) {
+	if held != nil {
+		return *held, nil
+	}
+
+	return reader.FetchMessage(ctx)
+}
+
+// holdForRetry keeps msg so that the next Subscribe on topic returns it again.
+func (k *kafkaClient) holdForRetry(topic string, msg *kafka.Message) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	if k.retry == nil {
+		k.retry = make(map[string]*kafka.Message)
+	}
+
+	k.retry[topic] = msg
 }
 
 func (k *kafkaClient) Close() (err error) {
