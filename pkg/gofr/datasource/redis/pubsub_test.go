@@ -4194,3 +4194,76 @@ func TestPubSub_Streams_TwoInstancesShareWorkWithoutDuplicateDelivery(t *testing
 	require.NoError(t, err)
 	assert.Zero(t, pending.Count)
 }
+
+func TestPubSub_Streams_ClaimIdleSkipsBufferedInFlightEntries(t *testing.T) {
+	t.Parallel()
+
+	client, s := setupTest(t, map[string]string{
+		"REDIS_PUBSUB_MODE":            "streams",
+		"REDIS_STREAMS_CONSUMER_GROUP": "idle-inflight-grp",
+		"REDIS_STREAMS_BLOCK_TIMEOUT":  "10ms",
+		"REDIS_PUBSUB_BUFFER_SIZE":     "50",
+	})
+	defer s.Close()
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	topic := "orders-idle-buffered"
+	const total = 20
+
+	require.NoError(t, client.PubSub.CreateTopic(ctx, topic))
+
+	msgChan := client.PubSub.ensureSubscription(ctx, topic)
+	require.Eventually(t, func() bool {
+		client.PubSub.mu.RLock()
+		_, hasConsumer := client.PubSub.streamConsumers[topic]
+		client.PubSub.mu.RUnlock()
+		return hasConsumer
+	}, 2*time.Second, 5*time.Millisecond)
+
+	for i := range total {
+		require.NoError(t, client.PubSub.Publish(ctx, topic, []byte(fmt.Sprintf("item-%02d", i))))
+	}
+
+	require.Eventually(t, func() bool {
+		return len(msgChan) == total
+	}, 2*time.Second, 5*time.Millisecond)
+
+	// Consume and acknowledge the first 15 entries while leaving 15..19 buffered in receiveChan.
+	handled := make(map[string]int, total)
+	for range 15 {
+		msg, err := client.PubSub.Subscribe(ctx, topic)
+		require.NoError(t, err)
+		require.NotNil(t, msg)
+		handled[string(msg.Value)]++
+		msg.Commit()
+	}
+
+	// Advance miniredis's clock beyond defaultStreamClaimMinIdle (30s) so XAUTOCLAIM sees
+	// the remaining buffered entries as idle and let consumeStreamMessages poll several times.
+	s.SetTime(time.Now().Add(35 * time.Second))
+	time.Sleep(100 * time.Millisecond)
+
+	// Consume the remaining buffered entries and wait briefly to ensure none were re-dispatched.
+	drainCtx, drainCancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer drainCancel()
+	for {
+		msg, err := client.PubSub.Subscribe(drainCtx, topic)
+		if err != nil || msg == nil {
+			break
+		}
+		handled[string(msg.Value)]++
+		msg.Commit()
+	}
+
+	assert.Len(t, handled, total)
+	for i := range total {
+		assert.Equal(t, 1, handled[fmt.Sprintf("item-%02d", i)])
+	}
+
+	pending, err := client.PubSub.client.XPending(ctx, topic, "idle-inflight-grp").Result()
+	require.NoError(t, err)
+	assert.Zero(t, pending.Count)
+}

@@ -34,6 +34,7 @@ type streamMessage struct {
 	group  string
 	id     string
 	logger datasource.Logger
+	onAck  func()
 	onNack func()
 }
 
@@ -48,6 +49,10 @@ func newStreamMessage(client *redis.Client, stream, group, id string, logger dat
 }
 
 func (m *streamMessage) Commit() {
+	if m.onAck != nil {
+		defer m.onAck()
+	}
+
 	const maxRetries = 3
 
 	const baseDelay = 100 * time.Millisecond

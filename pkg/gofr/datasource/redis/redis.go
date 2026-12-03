@@ -119,9 +119,10 @@ type PubSub struct {
 	chanClosed      map[string]bool
 	closeOnce       map[string]*sync.Once // Ensure channels are closed only once
 	streamConsumers map[string]*streamConsumer
-	pendingRead     map[string]bool     // Track if pending messages have been read for streams
-	nackedIDs       map[string][]string // Explicitly nacked stream entry IDs awaiting targeted redelivery
-	claimCursor     map[string]string   // Cursor for XAUTOCLAIM idle pending entries per topic
+	pendingRead     map[string]bool                // Track if pending messages have been read for streams
+	nackedIDs       map[string][]string            // Explicitly nacked stream entry IDs awaiting targeted redelivery
+	inFlightIDs     map[string]map[string]struct{} // Stream entry IDs dispatched to receiveChan and awaiting Commit/Nack
+	claimCursor     map[string]string              // Cursor for XAUTOCLAIM idle pending entries per topic
 	mu              sync.RWMutex
 	ctx             context.Context
 	cancel          context.CancelFunc
@@ -317,6 +318,7 @@ func newPubSub(client *redis.Client, redisCfg *Config, logger datasource.Logger,
 		streamConsumers: make(map[string]*streamConsumer),
 		pendingRead:     make(map[string]bool),
 		nackedIDs:       make(map[string][]string),
+		inFlightIDs:     make(map[string]map[string]struct{}),
 		claimCursor:     make(map[string]string),
 	}
 

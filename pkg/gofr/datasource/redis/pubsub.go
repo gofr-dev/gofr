@@ -586,10 +586,75 @@ func (ps *PubSub) readPendingMessages(ctx context.Context, topic, group, consume
 		return false // Empty result
 	}
 
-	// Process pending messages
-	ps.processStreamMessages(ctx, topic, streams, group)
+	// Process pending messages not already awaiting acknowledgement in this instance.
+	var filtered []redis.XStream
+	for _, stream := range streams {
+		if msgs := ps.filterUntrackedMessages(topic, stream.Messages); len(msgs) > 0 {
+			filtered = append(filtered, redis.XStream{Stream: stream.Stream, Messages: msgs})
+		}
+	}
+
+	if len(filtered) == 0 {
+		return false
+	}
+
+	ps.processStreamMessages(ctx, topic, filtered, group)
 
 	return true
+}
+
+func (ps *PubSub) markStreamEntryInFlight(topic, id string) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+
+	if ps.inFlightIDs == nil {
+		ps.inFlightIDs = make(map[string]map[string]struct{})
+	}
+	if ps.inFlightIDs[topic] == nil {
+		ps.inFlightIDs[topic] = make(map[string]struct{})
+	}
+
+	ps.inFlightIDs[topic][id] = struct{}{}
+}
+
+func (ps *PubSub) clearStreamEntryInFlight(topic, id string) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+
+	if entries := ps.inFlightIDs[topic]; entries != nil {
+		delete(entries, id)
+		if len(entries) == 0 {
+			delete(ps.inFlightIDs, topic)
+		}
+	}
+}
+
+func (ps *PubSub) isStreamEntryInFlight(topic, id string) bool {
+	ps.mu.RLock()
+	defer ps.mu.RUnlock()
+
+	_, ok := ps.inFlightIDs[topic][id]
+
+	return ok
+}
+
+func (ps *PubSub) filterUntrackedMessages(topic string, msgs []redis.XMessage) []redis.XMessage {
+	ps.mu.RLock()
+	entries := ps.inFlightIDs[topic]
+	if len(entries) == 0 {
+		ps.mu.RUnlock()
+		return msgs
+	}
+
+	filtered := make([]redis.XMessage, 0, len(msgs))
+	for _, msg := range msgs {
+		if _, inFlight := entries[msg.ID]; !inFlight {
+			filtered = append(filtered, msg)
+		}
+	}
+	ps.mu.RUnlock()
+
+	return filtered
 }
 
 // markPendingRead marks pending messages as read.
@@ -679,6 +744,7 @@ func (ps *PubSub) readNackedMessages(ctx context.Context, topic, group, consumer
 		return
 	}
 
+	msgs = ps.filterUntrackedMessages(topic, msgs)
 	if len(msgs) == 0 {
 		return
 	}
@@ -733,6 +799,7 @@ func (ps *PubSub) claimIdleMessages(ctx context.Context, topic, group, consumer 
 	ps.claimCursor[topic] = nextStart
 	ps.mu.Unlock()
 
+	msgs = ps.filterUntrackedMessages(topic, msgs)
 	if len(msgs) == 0 {
 		return
 	}
@@ -861,7 +928,11 @@ func (ps *PubSub) handleStreamMessage(ctx context.Context, topic string, msg *re
 	m.Topic = topic
 
 	sm := newStreamMessage(ps.client, topic, group, msg.ID, ps.logger)
+	sm.onAck = func() {
+		ps.clearStreamEntryInFlight(topic, msg.ID)
+	}
 	sm.onNack = func() {
+		ps.clearStreamEntryInFlight(topic, msg.ID)
 		ps.enqueueNackedID(topic, msg.ID)
 	}
 	m.Committer = sm
@@ -878,30 +949,35 @@ func (ps *PubSub) handleStreamMessage(ctx context.Context, topic string, msg *re
 		ps.logger.Debugf("received stream message without 'payload' key on topic '%s'", topic)
 	}
 
-	ps.dispatchMessage(ctx, topic, m)
+	ps.markStreamEntryInFlight(topic, msg.ID)
+	if !ps.dispatchMessage(ctx, topic, m) {
+		ps.clearStreamEntryInFlight(topic, msg.ID)
+	}
 }
 
-// dispatchMessage sends the message to the receive channel.
-func (ps *PubSub) dispatchMessage(ctx context.Context, topic string, m *pubsub.Message) {
+// dispatchMessage sends the message to the receive channel and reports whether it was queued.
+func (ps *PubSub) dispatchMessage(ctx context.Context, topic string, m *pubsub.Message) (sent bool) {
 	ps.mu.RLock()
 	msgChan, exists := ps.receiveChan[topic]
 	closed := ps.chanClosed[topic]
 	ps.mu.RUnlock()
 
 	if !exists || closed {
-		return
+		return false
 	}
 
 	// Use recover to handle closed channel gracefully
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
+				sent = false
 				ps.logger.Debugf("channel closed for topic '%s' during dispatch", topic)
 			}
 		}()
 
 		select {
 		case msgChan <- m:
+			sent = true
 		case <-ctx.Done():
 			return
 		default:
@@ -919,6 +995,8 @@ func (ps *PubSub) dispatchMessage(ctx context.Context, topic string, m *pubsub.M
 			}
 		}
 	}()
+
+	return sent
 }
 
 // CreateTopic is a no-op for Redis PubSub (channels are created on first publish/subscribe).
@@ -1110,6 +1188,7 @@ func (ps *PubSub) cleanupSubscription(topic string) {
 	delete(ps.chanClosed, topic)
 	delete(ps.pendingRead, topic)
 	delete(ps.nackedIDs, topic)
+	delete(ps.inFlightIDs, topic)
 	delete(ps.claimCursor, topic)
 	ps.mu.Unlock()
 }
@@ -1177,6 +1256,7 @@ func (ps *PubSub) cleanupStreamConsumers(topic string) {
 	delete(ps.chanClosed, topic)
 	delete(ps.pendingRead, topic)
 	delete(ps.nackedIDs, topic)
+	delete(ps.inFlightIDs, topic)
 	delete(ps.claimCursor, topic)
 }
 
@@ -1413,6 +1493,7 @@ func (ps *PubSub) Close() error {
 	ps.chanClosed = make(map[string]bool)
 	ps.closeOnce = make(map[string]*sync.Once)
 	ps.nackedIDs = make(map[string][]string)
+	ps.inFlightIDs = make(map[string]map[string]struct{})
 	ps.claimCursor = make(map[string]string)
 
 	if ps.cancel != nil {
