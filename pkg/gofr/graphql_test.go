@@ -590,3 +590,51 @@ func TestApp_setupGraphQL_MissingSchema(t *testing.T) {
 
 	a.setupGraphQL()
 }
+
+func Test_parseOperation(t *testing.T) {
+	m := &graphQLManager{
+		queries:   map[string]Handler{"user": nil},
+		mutations: map[string]Handler{"createUser": nil},
+	}
+
+	tests := []struct {
+		desc          string
+		query         string
+		operationName string
+		expName       string
+		expType       string
+	}{
+		{desc: "syntax error", query: "{ user(id: 1 { id } ", operationName: "EVIL_LABEL",
+			expName: "unknown", expType: "query"},
+		{desc: "empty document", query: "", operationName: "", expName: "unknown", expType: "query"},
+		{desc: "name of an operation the document does not have", query: "query GetUser { user { id } }",
+			operationName: "TotallyBogus", expName: "unknown", expType: "query"},
+		{desc: "name of an operation in the document", query: "query GetUser { user { id } }",
+			operationName: "GetUser", expName: "GetUser", expType: "query"},
+		{desc: "named mutation in a document with several operations",
+			query:         "query GetUser { user { id } } mutation AddUser { createUser { id } }",
+			operationName: "AddUser", expName: "AddUser", expType: "mutation"},
+		{desc: "several operations and no name", query: "query A { user { id } } query B { user { id } }",
+			operationName: "", expName: "unknown", expType: "query"},
+		{desc: "unnamed query on a registered field", query: "{ user { id } }", expName: "user", expType: "query"},
+		{desc: "named query sent without operationName", query: "query GetUser { user { id } }",
+			expName: "user", expType: "query"},
+		{desc: "unnamed query on a field that is not registered", query: "{ randomField123 { id } }",
+			expName: "unknown", expType: "query"},
+		{desc: "unnamed mutation on a registered field", query: "mutation { createUser { id } }",
+			expName: "createUser", expType: "mutation"},
+		{desc: "mutation on a query field", query: "mutation { user { id } }", expName: "unknown", expType: "mutation"},
+		{desc: "introspection", query: "{ __schema { types { name } } }", expName: "__schema", expType: "query"},
+		{desc: "fragment as the first selection", query: "{ ...F } fragment F on Query { user { id } }",
+			expName: "unknown", expType: "query"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			name, opType := m.parseOperation(tc.query, tc.operationName)
+
+			assert.Equal(t, tc.expName, name)
+			assert.Equal(t, tc.expType, opType)
+		})
+	}
+}
