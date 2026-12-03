@@ -44,12 +44,12 @@ func (sm *SubscriptionManager) Subscribe(
 		return nil, err
 	}
 
-	// The fetch is bounded by ctx as well as MaxWait, so a canceled context
-	// interrupts it at once instead of waiting out the window.
-	fetchCtx, cancel := context.WithTimeout(ctx, cfg.MaxWait)
-	defer cancel()
-
-	msgs, err := cons.Fetch(1, jetstream.FetchContext(fetchCtx))
+	// FetchMaxWait keeps the server-side expiry at MaxWait and nats.go reads
+	// the reply for one extra second, covering the round trip of a message
+	// delivered at the end of an idle window. FetchContext trims the expiry by
+	// up to a second, so such a message waits unread until AckWait redelivers
+	// it; ctx is honored in messageFromBatch instead.
+	msgs, err := cons.Fetch(1, jetstream.FetchMaxWait(cfg.MaxWait))
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -58,7 +58,7 @@ func (sm *SubscriptionManager) Subscribe(
 		return nil, err
 	}
 
-	return sm.messageFromBatch(ctx, fetchCtx, msgs, topic, metrics)
+	return sm.messageFromBatch(ctx, msgs, topic, metrics)
 }
 
 func (*SubscriptionManager) validateSubscribePrerequisites(js jetstream.JetStream, cfg *Config) error {
@@ -111,23 +111,25 @@ func (*SubscriptionManager) createOrUpdateConsumer(
 // messageFromBatch returns the fetched message, or nil when nothing arrived
 // before the fetch wait expired.
 func (sm *SubscriptionManager) messageFromBatch(
-	ctx context.Context, fetchCtx context.Context, msgs jetstream.MessageBatch, topic string, metrics Metrics) (*pubsub.Message, error) {
-	for msg := range msgs.Messages() {
+	ctx context.Context, msgs jetstream.MessageBatch, topic string, metrics Metrics) (*pubsub.Message, error) {
+	msgsCh := msgs.Messages()
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case msg, ok := <-msgsCh:
+		if !ok {
+			if err := msgs.Error(); err != nil {
+				return nil, err
+			}
+
+			return nil, nil
+		}
+
 		metrics.IncrementCounter(ctx, "app_pubsub_subscribe_success_count", "topic", topic)
 
 		return sm.createPubSubMessage(ctx, msg, topic), nil
 	}
-
-	if err := msgs.Error(); err != nil {
-		if fetchCtx.Err() != nil && ctx.Err() == nil {
-			// MaxWait elapsed with no message: an idle topic, not an error.
-			return nil, nil
-		}
-
-		return nil, err
-	}
-
-	return nil, nil
 }
 
 func (*SubscriptionManager) createPubSubMessage(ctx context.Context, msg jetstream.Msg, topic string) *pubsub.Message {

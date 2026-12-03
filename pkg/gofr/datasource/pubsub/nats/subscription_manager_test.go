@@ -222,33 +222,78 @@ func TestSubscriptionManager_Subscribe_BatchError(t *testing.T) {
 	assert.Equal(t, errSubscriptionError, err)
 }
 
+// TestSubscriptionManager_Subscribe_CanceledContext pins that a canceled
+// context ends the wait at once instead of holding shutdown up for the rest
+// of MaxWait, and that a wait that plays out on an idle topic returns no
+// message and no error.
 func TestSubscriptionManager_Subscribe_CanceledContext(t *testing.T) {
-	ctrl := gomock.NewController(t)
+	opts := &server.Options{
+		Host:      "127.0.0.1",
+		Port:      -1, // Random available port
+		JetStream: true,
+		StoreDir:  t.TempDir(),
+	}
 
-	mockJS := NewMockJetStream(ctrl)
-	mockConsumer := NewMockConsumer(ctrl)
-	mockMetrics := NewMockMetrics(ctrl)
+	ns, err := server.NewServer(opts)
+	require.NoError(t, err)
+
+	go ns.Start()
+	defer ns.Shutdown()
+
+	require.True(t, ns.ReadyForConnections(10*time.Second), "NATS server not ready for connections")
+
+	addr := ns.Addr().(*net.TCPAddr)
+
+	nc, err := nats.Connect(fmt.Sprintf("nats://%s:%d", addr.IP.String(), addr.Port))
+	require.NoError(t, err)
+
+	defer nc.Close()
+
+	js, err := jetstream.New(nc)
+	require.NoError(t, err)
+
+	ctx := t.Context()
+
+	_, err = js.CreateStream(ctx, jetstream.StreamConfig{
+		Name:     "cancel-stream",
+		Subjects: []string{"cancel.>"},
+	})
+	require.NoError(t, err)
+
+	ctrl := gomock.NewController(t)
+	metrics := NewMockMetrics(ctrl)
+	metrics.EXPECT().IncrementCounter(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 	sm := newSubscriptionManager()
 	cfg := &Config{
-		Consumer: "test-consumer",
-		Stream:   StreamConfig{Stream: "test-stream"},
-		MaxWait:  time.Second,
+		Consumer: "cancel-consumer",
+		Stream:   StreamConfig{Stream: "cancel-stream"},
+		MaxWait:  200 * time.Millisecond,
+	}
+	topic := "cancel.idle"
+
+	// Nothing is published on the topic, so the wait plays out with no
+	// message and no error.
+	msg, err := sm.Subscribe(ctx, topic, js, cfg, metrics)
+	require.NoError(t, err, "an idle topic is not an error")
+	assert.Nil(t, msg)
+
+	cfg.MaxWait = 10 * time.Second
+
+	subCtx, cancel := context.WithCancel(ctx)
+
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		cancel()
 	}
 
-	topic := "test.topic"
+	start := time.Now()
 
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-
-	mockJS.EXPECT().CreateOrUpdateConsumer(gomock.Any(), cfg.Stream.Stream, gomock.Any()).Return(mockConsumer, nil)
-	mockMetrics.EXPECT().IncrementCounter(gomock.Any(), "app_pubsub_subscribe_total_count", "topic", topic)
-	mockConsumer.EXPECT().Fetch(gomock.Any(), gomock.Any()).Return(nil, context.Canceled)
-
-	msg, err := sm.Subscribe(ctx, topic, mockJS, cfg, mockMetrics)
+	msg, err = sm.Subscribe(subCtx, topic, js, cfg, metrics)
 
 	assert.Nil(t, msg)
 	require.ErrorIs(t, err, context.Canceled)
+	assert.Less(t, time.Since(start).Milliseconds(), int64(2000), "a canceled context must not wait out MaxWait")
 }
 
 func TestSubscriptionManager_validateSubscribePrerequisites(t *testing.T) {
