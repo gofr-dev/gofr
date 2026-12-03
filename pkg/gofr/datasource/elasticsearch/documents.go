@@ -12,7 +12,7 @@ import (
 )
 
 // IndexDocument indexes (creates or replaces) a single document.
-func (c *Client) IndexDocument(ctx context.Context, index, id string, document any) error {
+func (c *Client) IndexDocument(ctx context.Context, index, id string, document any) (err error) {
 	if strings.TrimSpace(index) == "" {
 		return errEmptyIndex
 	}
@@ -24,6 +24,10 @@ func (c *Client) IndexDocument(ctx context.Context, index, id string, document a
 	start := time.Now()
 
 	tracedCtx, span := c.addTrace(ctx, "index-document", []string{index}, id)
+
+	defer func() {
+		c.sendOperationStats(start, fmt.Sprintf("INDEX DOCUMENT %s/%s", index, id), []string{index}, id, document, span, err)
+	}()
 
 	body, err := json.Marshal(document)
 	if err != nil {
@@ -47,14 +51,11 @@ func (c *Client) IndexDocument(ctx context.Context, index, id string, document a
 		return fmt.Errorf("%w: %s", errResponse, res.String())
 	}
 
-	c.sendOperationStats(start, fmt.Sprintf("INDEX DOCUMENT %s/%s", index, id), []string{id},
-		"", document, span)
-
 	return nil
 }
 
 // GetDocument retrieves a document by its ID.
-func (c *Client) GetDocument(ctx context.Context, index, id string) (map[string]any, error) {
+func (c *Client) GetDocument(ctx context.Context, index, id string) (result map[string]any, err error) {
 	if strings.TrimSpace(index) == "" {
 		return nil, errEmptyIndex
 	}
@@ -66,6 +67,10 @@ func (c *Client) GetDocument(ctx context.Context, index, id string) (map[string]
 	start := time.Now()
 
 	tracedCtx, span := c.addTrace(ctx, "get-document", []string{index}, id)
+
+	defer func() {
+		c.sendOperationStats(start, fmt.Sprintf("GET DOCUMENT %s/%s", index, id), []string{index}, id, nil, span, err)
+	}()
 
 	req := esapi.GetRequest{
 		Index:      index,
@@ -82,19 +87,15 @@ func (c *Client) GetDocument(ctx context.Context, index, id string) (map[string]
 		return nil, fmt.Errorf("%w: %s", errResponse, res.String())
 	}
 
-	var result map[string]any
 	if err := json.NewDecoder(res.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("%w: %w", errParsingResponse, err)
 	}
-
-	c.sendOperationStats(start, fmt.Sprintf("GET DOCUMENT %s/%s", index, id),
-		[]string{index}, id, nil, span)
 
 	return result, nil
 }
 
 // UpdateDocument applies a partial update to an existing document.
-func (c *Client) UpdateDocument(ctx context.Context, index, id string, update map[string]any) error {
+func (c *Client) UpdateDocument(ctx context.Context, index, id string, update map[string]any) (err error) {
 	if strings.TrimSpace(index) == "" {
 		return errEmptyIndex
 	}
@@ -110,6 +111,11 @@ func (c *Client) UpdateDocument(ctx context.Context, index, id string, update ma
 	start := time.Now()
 
 	tracedCtx, span := c.addTrace(ctx, "update-document", []string{index}, id)
+
+	defer func() {
+		c.sendOperationStats(start, fmt.Sprintf("UPDATE DOCUMENT %s/%s", index, id),
+			[]string{index}, id, map[string]any{"doc": update}, span, err)
+	}()
 
 	body, err := json.Marshal(map[string]any{"doc": update})
 	if err != nil {
@@ -134,14 +140,11 @@ func (c *Client) UpdateDocument(ctx context.Context, index, id string, update ma
 		return fmt.Errorf("%w: %s", errResponse, res.String())
 	}
 
-	c.sendOperationStats(start, fmt.Sprintf("UPDATE DOCUMENT %s/%s", index, id),
-		[]string{index}, id, map[string]any{"doc": update}, span)
-
 	return nil
 }
 
 // DeleteDocument removes a document by ID.
-func (c *Client) DeleteDocument(ctx context.Context, index, id string) error {
+func (c *Client) DeleteDocument(ctx context.Context, index, id string) (err error) {
 	if strings.TrimSpace(index) == "" {
 		return errEmptyIndex
 	}
@@ -153,6 +156,10 @@ func (c *Client) DeleteDocument(ctx context.Context, index, id string) error {
 	start := time.Now()
 
 	tracedCtx, span := c.addTrace(ctx, "delete-document", []string{index}, id)
+
+	defer func() {
+		c.sendOperationStats(start, fmt.Sprintf("DELETE DOCUMENT %s/%s", index, id), []string{index}, id, nil, span, err)
+	}()
 
 	req := esapi.DeleteRequest{
 		Index:      index,
@@ -169,9 +176,6 @@ func (c *Client) DeleteDocument(ctx context.Context, index, id string) error {
 	if res.IsError() {
 		return fmt.Errorf("%w: %s", errResponse, res.String())
 	}
-
-	c.sendOperationStats(start, fmt.Sprintf("DELETE DOCUMENT %s/%s", index, id),
-		[]string{index}, id, nil, span)
 
 	return nil
 }
