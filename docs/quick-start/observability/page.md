@@ -200,6 +200,12 @@ GoFr publishes metrics to port: _2121_ on _/metrics_ endpoint in Prometheus form
 
 ---
 
+- app_file_stats
+- histogram
+- Response time of file-store operations in microseconds, labeled by `type` (the operation), `provider` and `status` (`SUCCESS`, `ERROR`, or `NOT_FOUND` when the object does not exist)
+
+---
+
 - app_redis_pool_hits
 - gauge
 - Cumulative number of times a free connection was found in the Redis pool. Label: `hostname`.
