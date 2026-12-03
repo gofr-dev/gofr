@@ -55,7 +55,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  METRICS_PORT
--  Port on which the application exposes the Prometheus pull endpoint. Set to 0 to disable it (e.g. push-only serverless).
+-  Port of the internal metrics server: the Prometheus pull endpoint (`/metrics`), pprof (`/debug/pprof`) and the detailed health map (`/health`). Set to 0 to disable it (e.g. push-only serverless).
 -  2121
 
 ---
@@ -230,7 +230,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  HEALTH_CACHE_TTL
--  How long a health result may be served without re-checking the backends, as a duration (`5s`, `10s`, `1m`). Unset, `0` or `disabled` turns caching off, which is the default: within a TTL a recovered backend still reports DOWN and a failed one still reports UP, so it is a trade to opt into rather than inherit.
+-  How long a health result may be served without re-checking the backends, as a duration (`5s`, `10s`, `1m`). Unset, `0` or `disabled` turns caching off, which is the default: within a TTL a recovered backend still reports DOWN and a failed one still reports UP, so it is a trade to opt into rather than inherit. One exception: while this is unset, `/health` on the metrics server (`METRICS_PORT`) caches for `5s`; set `0` or `disabled` to turn that off too.
 -  disabled
 
 ---
