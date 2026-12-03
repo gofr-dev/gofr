@@ -125,6 +125,18 @@ func (a *App) AddLLM(m ai.Model, opts ...LLMOption) {
 	a.container.SetLLM(m, o.name)
 }
 
+// UseLLMUsageObserver registers an observer that GoFr calls once after every LLM call (Generate,
+// Chat, Stream and Embed), with the call's provider, model, status, token usage, duration, a call ID
+// and the labels set on its context with ai.WithLabels. Use it to attribute token spend per tenant
+// or job, or to keep a per-call usage record.
+//
+// It covers every model the app has, including the one wired from LLM_PROVIDER inside New, and can
+// be called before or after AddLLM. Call it during setup, before Run; a nil observer removes it. See
+// ai.UsageObserver for the calling contract.
+func (a *App) UseLLMUsageObserver(o ai.UsageObserver) {
+	a.container.SetLLMUsageObserver(o)
+}
+
 // AddFTP sets the FTP datasource in the app's container.
 //
 // Deprecated: Use the AddFileStore method instead.

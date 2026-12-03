@@ -243,7 +243,69 @@ since embeddings bill input alone.
 
 A structured line per call with provider, model, operation, token counts (including cached and
 reasoning when reported) and status. Prompt and completion text are never logged, and the API key
-never appears in a log, error, span or health detail.
+never appears in a log, error, span or health detail. Each line also carries a `callId`, the same ID
+a [usage observer](#usage-observer) receives, so a usage record can be matched to its log line.
+
+### Usage observer
+
+Metrics, traces and logs show token usage in aggregate. To act on the usage of each call (bill a
+tenant, enforce a budget, keep a durable usage record), register a usage observer. GoFr calls it
+once after every LLM call, on every model the app has, including the one wired from `LLM_PROVIDER`:
+
+```go
+app := gofr.New()
+
+app.UseLLMUsageObserver(ai.UsageObserverFunc(func(ctx context.Context, e *ai.UsageEvent) {
+	// e.Labels["tenant"] was set by the middleware below.
+	usageBuffer.Add(e.Labels["tenant"], e.Provider, e.Model, e.Usage.PromptTokens, e.Usage.CompletionTokens)
+}))
+```
+
+The observer can be registered before or after `AddLLM`; it is read on each call. An app with several
+models tells them apart by `e.Provider` and `e.Model`.
+
+Each `ai.UsageEvent` carries:
+
+| Field      | Meaning                                                                      |
+| ---------- | ---------------------------------------------------------------------------- |
+| `CallID`   | A unique ID for this call, also logged as `callId`.                          |
+| `Provider` | The provider label, as on the metrics.                                       |
+| `Model`    | The model label, as on the metrics.                                          |
+| `Op`       | `generate`, `chat`, `stream` or `embed`.                                     |
+| `Status`   | `success` or `error`.                                                        |
+| `Usage`    | The full `ai.Usage`: prompt, completion, total, cached and reasoning tokens. |
+| `Err`      | The call's error, or nil.                                                    |
+| `Duration` | Time from the start of the call to its end.                                  |
+| `Labels`   | The labels attached to the call's context with `ai.WithLabels`.              |
+
+The observer is called for failed calls too, so billed-but-failed spend is not lost: `Usage` holds
+whatever the provider reported, and is zero when it reported nothing. A stream is observed once, when
+it is read to the end or closed. A call to a capability the model lacks (`ai.ErrStreamNotSupported`,
+`ai.ErrEmbedNotSupported`) is observed with status `error` and zero usage.
+
+To attribute usage, attach labels to the context before the call, for example in a middleware that
+knows the tenant:
+
+```go
+func tenantLabels(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := ai.WithLabels(r.Context(), "tenant", r.Header.Get("X-Tenant-ID"))
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+app.UseMiddleware(tenantLabels)
+```
+
+`ai.WithLabels(ctx, key, value)` returns a new context and never changes the parent; a later value
+for the same key wins. Labels reach only the usage event, never metric labels, span attributes or log
+lines, so a high-cardinality value such as a tenant or job ID is safe.
+
+The observer runs synchronously, on the goroutine that made the call, before the call returns (for a
+stream, before `Next` or `Close` returns). Keep it fast: write to an in-memory buffer or channel and
+do slow work, such as a database insert, elsewhere. A panic in the observer is recovered and logged;
+it never changes the call's result. The event carries counts and labels only, never the prompt or
+the completion text.
 
 ### Health
 

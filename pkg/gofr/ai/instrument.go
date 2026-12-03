@@ -61,6 +61,8 @@ func RegisterMetrics(r MetricRegistrar) {
 // ctx.LLM() wrapper uses them internally.
 func Instrument(ctx context.Context, info *CallInfo,
 	fn func(ctx context.Context) (*Response, error)) (*Response, error) {
+	info.begin()
+
 	ctx, span := tracerOf(info).Start(ctx, "llm."+info.Op)
 	defer span.End()
 
@@ -89,6 +91,8 @@ type Recorder struct {
 
 // StartCall opens the span for a deferred-usage call and returns a Recorder to close it.
 func StartCall(ctx context.Context, info *CallInfo) *Recorder {
+	info.begin()
+
 	ctx, span := tracerOf(info).Start(ctx, "llm."+info.Op)
 	setBaseAttributes(span, info)
 
@@ -138,6 +142,15 @@ func record(ctx context.Context, info *CallInfo, span trace.Span, resp *Response
 	}
 
 	writeLog(span, info, resp, err, status)
+
+	var usage Usage
+	if resp != nil {
+		usage = resp.Usage
+	}
+
+	// Last, so the app's observer sees a call whose metrics, span and log are already recorded, and
+	// a slow or panicking observer cannot affect them.
+	notifyObserver(ctx, info, usage, err, status)
 }
 
 func recordTokens(ctx context.Context, m Metrics, info *CallInfo, u Usage, status string) {
@@ -160,7 +173,7 @@ func writeLog(span trace.Span, info *CallInfo, resp *Response, err error, status
 		return
 	}
 
-	entry := Log{Provider: info.Provider, Model: info.Model, Operation: info.Op, Status: status}
+	entry := Log{CallID: info.CallID, Provider: info.Provider, Model: info.Model, Operation: info.Op, Status: status}
 	if resp != nil {
 		entry.PromptTokens = resp.Usage.PromptTokens
 		entry.CompletionTokens = resp.Usage.CompletionTokens
@@ -206,6 +219,8 @@ func tracerOf(info *CallInfo) trace.Tracer {
 // Log is the structured record emitted for each LLM call. It never carries prompt or completion
 // text, only metadata safe to log.
 type Log struct {
+	// CallID matches the CallID of the call's UsageEvent.
+	CallID           string `json:"callId,omitempty"`
 	Provider         string `json:"provider"`
 	Model            string `json:"model"`
 	Operation        string `json:"operation"`

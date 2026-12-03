@@ -2,7 +2,9 @@ package ai
 
 import (
 	"context"
+	"time"
 
+	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -31,6 +33,8 @@ type Deps struct {
 	Tracer  trace.Tracer
 	Logger  Logger
 	Tools   Tools
+	// Observer receives the usage of every call; see UsageObserver.
+	Observer UsageObserver
 }
 
 // CallInfo identifies a single model call for instrumentation.
@@ -39,4 +43,18 @@ type CallInfo struct {
 	Provider string
 	Model    string
 	Op       string
+	// CallID identifies the call on its log line and usage event. Instrument and StartCall generate
+	// one when it is empty; a provider module may set its own (for example, the provider's request ID).
+	CallID string
+
+	start time.Time
+}
+
+// begin stamps the call's ID (unless one is set) and start time.
+func (info *CallInfo) begin() {
+	if info.CallID == "" {
+		info.CallID = uuid.NewString()
+	}
+
+	info.start = time.Now()
 }
