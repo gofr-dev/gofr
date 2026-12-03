@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	otel "github.com/redis/go-redis/extra/redisotel/v9"
@@ -27,6 +28,7 @@ const (
 	unsubscribeOpTimeout      = 2 * time.Second
 	goroutineWaitTimeout      = 5 * time.Second
 	defaultStreamClaimMinIdle = 30 * time.Second
+	defaultStreamClaimStartID = "0-0"
 )
 
 var (
@@ -123,6 +125,7 @@ type PubSub struct {
 	nackedIDs       map[string][]string            // Explicitly nacked stream entry IDs awaiting targeted redelivery
 	inFlightIDs     map[string]map[string]struct{} // Stream entry IDs dispatched to receiveChan and awaiting Commit/Nack
 	claimCursor     map[string]string              // Cursor for XAUTOCLAIM idle pending entries per topic
+	consumerSeq     atomic.Uint64
 	mu              sync.RWMutex
 	ctx             context.Context
 	cancel          context.CancelFunc

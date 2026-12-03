@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -14,8 +14,6 @@ import (
 
 	"gofr.dev/pkg/gofr/datasource/pubsub"
 )
-
-var consumerSeq atomic.Uint64
 
 // Publish publishes a message to a Redis channel or stream.
 func (ps *PubSub) Publish(ctx context.Context, topic string, message []byte) error {
@@ -588,6 +586,7 @@ func (ps *PubSub) readPendingMessages(ctx context.Context, topic, group, consume
 
 	// Process pending messages not already awaiting acknowledgement in this instance.
 	var filtered []redis.XStream
+
 	for _, stream := range streams {
 		if msgs := ps.filterUntrackedMessages(topic, stream.Messages); len(msgs) > 0 {
 			filtered = append(filtered, redis.XStream{Stream: stream.Stream, Messages: msgs})
@@ -610,6 +609,7 @@ func (ps *PubSub) markStreamEntryInFlight(topic, id string) {
 	if ps.inFlightIDs == nil {
 		ps.inFlightIDs = make(map[string]map[string]struct{})
 	}
+
 	if ps.inFlightIDs[topic] == nil {
 		ps.inFlightIDs[topic] = make(map[string]struct{})
 	}
@@ -623,26 +623,20 @@ func (ps *PubSub) clearStreamEntryInFlight(topic, id string) {
 
 	if entries := ps.inFlightIDs[topic]; entries != nil {
 		delete(entries, id)
+
 		if len(entries) == 0 {
 			delete(ps.inFlightIDs, topic)
 		}
 	}
 }
 
-func (ps *PubSub) isStreamEntryInFlight(topic, id string) bool {
-	ps.mu.RLock()
-	defer ps.mu.RUnlock()
-
-	_, ok := ps.inFlightIDs[topic][id]
-
-	return ok
-}
-
 func (ps *PubSub) filterUntrackedMessages(topic string, msgs []redis.XMessage) []redis.XMessage {
 	ps.mu.RLock()
+
 	entries := ps.inFlightIDs[topic]
 	if len(entries) == 0 {
 		ps.mu.RUnlock()
+
 		return msgs
 	}
 
@@ -652,6 +646,7 @@ func (ps *PubSub) filterUntrackedMessages(topic string, msgs []redis.XMessage) [
 			filtered = append(filtered, msg)
 		}
 	}
+
 	ps.mu.RUnlock()
 
 	return filtered
@@ -759,25 +754,12 @@ func (ps *PubSub) claimIdleMessages(ctx context.Context, topic, group, consumer 
 		return
 	}
 
-	minIdle := defaultStreamClaimMinIdle
-	if ps.config.PubSubStreamsConfig != nil && ps.config.PubSubStreamsConfig.ClaimMinIdle > 0 {
-		minIdle = ps.config.PubSubStreamsConfig.ClaimMinIdle
-	}
-
-	ps.mu.RLock()
-	start := ps.claimCursor[topic]
-	ps.mu.RUnlock()
-
-	if start == "" {
-		start = "0-0"
-	}
-
 	msgs, nextStart, err := ps.client.XAutoClaim(ctx, &redis.XAutoClaimArgs{
 		Stream:   topic,
 		Group:    group,
 		Consumer: consumer,
-		MinIdle:  minIdle,
-		Start:    start,
+		MinIdle:  ps.streamClaimMinIdle(),
+		Start:    ps.claimStartCursor(topic),
 		Count:    count,
 	}).Result()
 	if err != nil {
@@ -788,16 +770,7 @@ func (ps *PubSub) claimIdleMessages(ctx context.Context, topic, group, consumer 
 		return
 	}
 
-	if nextStart == "" {
-		nextStart = "0-0"
-	}
-
-	ps.mu.Lock()
-	if ps.claimCursor == nil {
-		ps.claimCursor = make(map[string]string)
-	}
-	ps.claimCursor[topic] = nextStart
-	ps.mu.Unlock()
+	ps.setClaimCursor(topic, nextStart)
 
 	msgs = ps.filterUntrackedMessages(topic, msgs)
 	if len(msgs) == 0 {
@@ -805,6 +778,41 @@ func (ps *PubSub) claimIdleMessages(ctx context.Context, topic, group, consumer 
 	}
 
 	ps.processStreamMessages(ctx, topic, []redis.XStream{{Stream: topic, Messages: msgs}}, group)
+}
+
+func (ps *PubSub) streamClaimMinIdle() time.Duration {
+	if ps.config.PubSubStreamsConfig != nil && ps.config.PubSubStreamsConfig.ClaimMinIdle > 0 {
+		return ps.config.PubSubStreamsConfig.ClaimMinIdle
+	}
+
+	return defaultStreamClaimMinIdle
+}
+
+func (ps *PubSub) claimStartCursor(topic string) string {
+	ps.mu.RLock()
+	start := ps.claimCursor[topic]
+	ps.mu.RUnlock()
+
+	if start == "" {
+		return defaultStreamClaimStartID
+	}
+
+	return start
+}
+
+func (ps *PubSub) setClaimCursor(topic, nextStart string) {
+	if nextStart == "" {
+		nextStart = defaultStreamClaimStartID
+	}
+
+	ps.mu.Lock()
+
+	if ps.claimCursor == nil {
+		ps.claimCursor = make(map[string]string)
+	}
+
+	ps.claimCursor[topic] = nextStart
+	ps.mu.Unlock()
 }
 
 // resetPendingRead clears the pending-read flag for topic so the next consume cycle
@@ -888,7 +896,7 @@ func (ps *PubSub) getConsumerName() string {
 		return ps.config.PubSubStreamsConfig.ConsumerName
 	}
 
-	return fmt.Sprintf("consumer-%d-%d", time.Now().UnixNano(), consumerSeq.Add(1))
+	return fmt.Sprintf("consumer-%d-%d-%p-%d", os.Getpid(), time.Now().UnixNano(), ps, ps.consumerSeq.Add(1))
 }
 
 // processMessages processes messages from the Redis channel.
@@ -950,6 +958,7 @@ func (ps *PubSub) handleStreamMessage(ctx context.Context, topic string, msg *re
 	}
 
 	ps.markStreamEntryInFlight(topic, msg.ID)
+
 	if !ps.dispatchMessage(ctx, topic, m) {
 		ps.clearStreamEntryInFlight(topic, msg.ID)
 	}
@@ -971,6 +980,7 @@ func (ps *PubSub) dispatchMessage(ctx context.Context, topic string, m *pubsub.M
 		defer func() {
 			if r := recover(); r != nil {
 				sent = false
+
 				ps.logger.Debugf("channel closed for topic '%s' during dispatch", topic)
 			}
 		}()

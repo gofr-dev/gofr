@@ -4007,6 +4007,7 @@ func TestPubSub_Streams_DefaultConsumerRecoversPendingOnRestart(t *testing.T) {
 	s.SetTime(time.Now().Add(31 * time.Second))
 
 	ps2 := NewPubSub(config.NewMockConfig(conf), logging.NewMockLogger(logging.ERROR), mockMetrics)
+
 	t.Cleanup(func() { _ = ps2.Close() })
 
 	msg2, err := ps2.Subscribe(ctx, topic)
@@ -4016,6 +4017,7 @@ func TestPubSub_Streams_DefaultConsumerRecoversPendingOnRestart(t *testing.T) {
 	msg2.Commit()
 
 	rc := redis.NewClient(&redis.Options{Addr: s.Addr(), DB: defaultPubSubDB})
+
 	t.Cleanup(func() { _ = rc.Close() })
 
 	pending, err := rc.XPending(ctx, topic, "restart-grp").Result()
@@ -4039,12 +4041,14 @@ func TestPubSub_Streams_NackRedeliversOnlyFailedBufferedEntry(t *testing.T) {
 	defer cancel()
 
 	topic := "orders-nack-buffered"
+
 	const total = 20
 
 	require.NoError(t, client.PubSub.CreateTopic(ctx, topic))
 
 	// Ensure subscription starts and wait until all 20 entries are buffered in receiveChan.
 	msgChan := client.PubSub.ensureSubscription(ctx, topic)
+
 	require.Eventually(t, func() bool {
 		client.PubSub.mu.RLock()
 		_, hasConsumer := client.PubSub.streamConsumers[topic]
@@ -4088,14 +4092,71 @@ func TestPubSub_Streams_NackRedeliversOnlyFailedBufferedEntry(t *testing.T) {
 
 	assert.Equal(t, total+1, deliveries)
 	assert.Equal(t, 2, counts["msg-03"], "failed entry should be delivered twice")
+
 	for i := 1; i <= total; i++ {
 		if i == 3 {
 			continue
 		}
+
 		assert.Equal(t, 1, counts[fmt.Sprintf("msg-%02d", i)], "buffered message should only be delivered once")
 	}
 
 	pending, err := client.PubSub.client.XPending(ctx, topic, "retry-buf-grp").Result()
+	require.NoError(t, err)
+	assert.Zero(t, pending.Count)
+}
+
+func startSlowStreamConsumer(
+	ctx context.Context,
+	ps pubsub.Client,
+	topic string,
+	mu *sync.Mutex,
+	handled map[string]int,
+	doneChan chan<- struct{},
+) {
+	go func() {
+		for {
+			msg, subErr := ps.Subscribe(ctx, topic)
+			if subErr != nil || msg == nil {
+				return
+			}
+
+			time.Sleep(25 * time.Millisecond)
+			msg.Commit()
+
+			mu.Lock()
+			handled[string(msg.Value)]++
+			mu.Unlock()
+
+			doneChan <- struct{}{}
+		}
+	}()
+}
+
+func assertNoPendingOrDuplicates(
+	t *testing.T,
+	s *miniredis.Miniredis,
+	topic, group string,
+	total int,
+	mu *sync.Mutex,
+	handled map[string]int,
+) {
+	t.Helper()
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	assert.Len(t, handled, total)
+
+	for i := range total {
+		assert.Equal(t, 1, handled[fmt.Sprintf("item-%02d", i)])
+	}
+
+	rc := redis.NewClient(&redis.Options{Addr: s.Addr(), DB: defaultPubSubDB})
+
+	t.Cleanup(func() { _ = rc.Close() })
+
+	pending, err := rc.XPending(context.Background(), topic, group).Result()
 	require.NoError(t, err)
 	assert.Zero(t, pending.Count)
 }
@@ -4125,12 +4186,15 @@ func TestPubSub_Streams_TwoInstancesShareWorkWithoutDuplicateDelivery(t *testing
 	defer cancel()
 
 	topic := "orders-two-instances"
+
 	const total = 20
 
 	ps1 := NewPubSub(config.NewMockConfig(conf), logging.NewMockLogger(logging.ERROR), mockMetrics)
+
 	t.Cleanup(func() { _ = ps1.Close() })
 
 	ps2 := NewPubSub(config.NewMockConfig(conf), logging.NewMockLogger(logging.ERROR), mockMetrics)
+
 	t.Cleanup(func() { _ = ps2.Close() })
 
 	require.NoError(t, ps1.CreateTopic(ctx, topic))
@@ -4141,25 +4205,8 @@ func TestPubSub_Streams_TwoInstancesShareWorkWithoutDuplicateDelivery(t *testing
 		doneChan = make(chan struct{}, total)
 	)
 
-	consumeSlowly := func(ps pubsub.Client) {
-		for {
-			msg, subErr := ps.Subscribe(ctx, topic)
-			if subErr != nil || msg == nil {
-				return
-			}
-
-			time.Sleep(25 * time.Millisecond)
-			msg.Commit()
-
-			mu.Lock()
-			handled[string(msg.Value)]++
-			mu.Unlock()
-			doneChan <- struct{}{}
-		}
-	}
-
-	go consumeSlowly(ps1)
-	go consumeSlowly(ps2)
+	startSlowStreamConsumer(ctx, ps1, topic, &mu, handled, doneChan)
+	startSlowStreamConsumer(ctx, ps2, topic, &mu, handled, doneChan)
 
 	time.Sleep(50 * time.Millisecond)
 
@@ -4179,20 +4226,7 @@ func TestPubSub_Streams_TwoInstancesShareWorkWithoutDuplicateDelivery(t *testing
 	time.Sleep(80 * time.Millisecond)
 	cancel()
 
-	mu.Lock()
-	defer mu.Unlock()
-
-	assert.Len(t, handled, total)
-	for i := range total {
-		assert.Equal(t, 1, handled[fmt.Sprintf("item-%02d", i)])
-	}
-
-	rc := redis.NewClient(&redis.Options{Addr: s.Addr(), DB: defaultPubSubDB})
-	t.Cleanup(func() { _ = rc.Close() })
-
-	pending, err := rc.XPending(context.Background(), topic, "two-inst-grp").Result()
-	require.NoError(t, err)
-	assert.Zero(t, pending.Count)
+	assertNoPendingOrDuplicates(t, s, topic, "two-inst-grp", total, &mu, handled)
 }
 
 func TestPubSub_Streams_ClaimIdleSkipsBufferedInFlightEntries(t *testing.T) {
@@ -4211,15 +4245,18 @@ func TestPubSub_Streams_ClaimIdleSkipsBufferedInFlightEntries(t *testing.T) {
 	defer cancel()
 
 	topic := "orders-idle-buffered"
+
 	const total = 20
 
 	require.NoError(t, client.PubSub.CreateTopic(ctx, topic))
 
 	msgChan := client.PubSub.ensureSubscription(ctx, topic)
+
 	require.Eventually(t, func() bool {
 		client.PubSub.mu.RLock()
 		_, hasConsumer := client.PubSub.streamConsumers[topic]
 		client.PubSub.mu.RUnlock()
+
 		return hasConsumer
 	}, 2*time.Second, 5*time.Millisecond)
 
@@ -4233,6 +4270,7 @@ func TestPubSub_Streams_ClaimIdleSkipsBufferedInFlightEntries(t *testing.T) {
 
 	// Consume and acknowledge the first 15 entries while leaving 15..19 buffered in receiveChan.
 	handled := make(map[string]int, total)
+
 	for range 15 {
 		msg, err := client.PubSub.Subscribe(ctx, topic)
 		require.NoError(t, err)
@@ -4249,16 +4287,19 @@ func TestPubSub_Streams_ClaimIdleSkipsBufferedInFlightEntries(t *testing.T) {
 	// Consume the remaining buffered entries and wait briefly to ensure none were re-dispatched.
 	drainCtx, drainCancel := context.WithTimeout(ctx, 150*time.Millisecond)
 	defer drainCancel()
+
 	for {
 		msg, err := client.PubSub.Subscribe(drainCtx, topic)
 		if err != nil || msg == nil {
 			break
 		}
+
 		handled[string(msg.Value)]++
 		msg.Commit()
 	}
 
 	assert.Len(t, handled, total)
+
 	for i := range total {
 		assert.Equal(t, 1, handled[fmt.Sprintf("item-%02d", i)])
 	}
@@ -4266,4 +4307,82 @@ func TestPubSub_Streams_ClaimIdleSkipsBufferedInFlightEntries(t *testing.T) {
 	pending, err := client.PubSub.client.XPending(ctx, topic, "idle-inflight-grp").Result()
 	require.NoError(t, err)
 	assert.Zero(t, pending.Count)
+}
+
+func TestPubSub_StreamRecoveryEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	const topic = "orders"
+
+	db, mock := redismock.NewClientMock()
+	rec := &messageLogRecorder{}
+	ps := &PubSub{
+		client:      db,
+		config:      &Config{},
+		logger:      rec,
+		receiveChan: map[string]chan *pubsub.Message{topic: make(chan *pubsub.Message, 1)},
+		chanClosed:  map[string]bool{topic: false},
+		pendingRead: make(map[string]bool),
+	}
+
+	// Deduplicate repeated nacked IDs and verify popNackedIDs edge cases.
+	ps.enqueueNackedID(topic, "1-0")
+	ps.enqueueNackedID(topic, "1-0")
+	ps.enqueueNackedID(topic, "2-0")
+	assert.Nil(t, ps.popNackedIDs(topic, 0))
+	assert.Equal(t, []string{"1-0"}, ps.popNackedIDs(topic, 1))
+	assert.Equal(t, []string{"2-0"}, ps.popNackedIDs(topic, 5))
+
+	// XClaim failure prepends popped nacked IDs back to the queue.
+	ps.enqueueNackedID(topic, "3-0")
+	mock.ExpectXClaim(&redis.XClaimArgs{
+		Stream:   topic,
+		Group:    "grp",
+		Consumer: "c1",
+		MinIdle:  0,
+		Messages: []string{"3-0"},
+	}).SetErr(errMockGroup)
+
+	ps.readNackedMessages(t.Context(), topic, "grp", "c1", 5)
+	assert.Equal(t, []string{"3-0"}, ps.popNackedIDs(topic, 5))
+
+	// Non-positive claim count returns early; XAutoClaim error is logged cleanly.
+	ps.claimIdleMessages(t.Context(), topic, "grp", "c1", 0)
+	mock.ExpectXAutoClaim(&redis.XAutoClaimArgs{
+		Stream:   topic,
+		Group:    "grp",
+		Consumer: "c1",
+		MinIdle:  defaultStreamClaimMinIdle,
+		Start:    defaultStreamClaimStartID,
+		Count:    5,
+	}).SetErr(errMockGroup)
+
+	ps.claimIdleMessages(t.Context(), topic, "grp", "c1", 5)
+
+	// Mark 4-0 in-flight and verify filterUntrackedMessages skips it while preserving 5-0.
+	ps.markStreamEntryInFlight(topic, "4-0")
+
+	filtered := ps.filterUntrackedMessages(topic, []redis.XMessage{{ID: "4-0"}, {ID: "5-0"}})
+	require.Len(t, filtered, 1)
+	assert.Equal(t, "5-0", filtered[0].ID)
+
+	// Full receive channel drops entry and clears inFlightIDs.
+	ps.receiveChan[topic] <- pubsub.NewMessage(t.Context())
+
+	ps.handleStreamMessage(t.Context(), topic, &redis.XMessage{
+		ID:     "6-0",
+		Values: map[string]any{payloadKey: "overflow"},
+	}, "grp")
+
+	ps.mu.RLock()
+	_, droppedStillInFlight := ps.inFlightIDs[topic]["6-0"]
+	ps.mu.RUnlock()
+	assert.False(t, droppedStillInFlight)
+
+	// Verify claim min-idle duration parsing from config.
+	assert.Equal(t, 45*time.Second, parseClaimMinIdle(config.NewMockConfig(map[string]string{
+		"REDIS_STREAMS_CLAIM_MIN_IDLE": "45s",
+	})))
+
+	require.NoError(t, mock.ExpectationsWereMet())
 }

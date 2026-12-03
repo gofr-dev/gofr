@@ -397,13 +397,7 @@ func configStreams(c config.Config, redisConfig *Config) {
 		ConsumerGroup: c.Get("REDIS_STREAMS_CONSUMER_GROUP"),
 		ConsumerName:  c.Get("REDIS_STREAMS_CONSUMER_NAME"),
 		PELRatio:      0.7, // Default: 70% PEL, 30% new messages
-		ClaimMinIdle:  defaultStreamClaimMinIdle,
-	}
-
-	if claimIdleStr := c.Get("REDIS_STREAMS_CLAIM_MIN_IDLE"); claimIdleStr != "" {
-		if claimIdle, err := time.ParseDuration(claimIdleStr); err == nil && claimIdle > 0 {
-			streamsConfig.ClaimMinIdle = claimIdle
-		}
+		ClaimMinIdle:  parseClaimMinIdle(c),
 	}
 
 	streamsConfig.Block = 1 * time.Second // default - reduced from 5s for better responsiveness
@@ -431,6 +425,16 @@ func configStreams(c config.Config, redisConfig *Config) {
 	}
 
 	redisConfig.PubSubStreamsConfig = streamsConfig
+}
+
+func parseClaimMinIdle(c config.Config) time.Duration {
+	if claimIdleStr := c.Get("REDIS_STREAMS_CLAIM_MIN_IDLE"); claimIdleStr != "" {
+		if claimIdle, err := time.ParseDuration(claimIdleStr); err == nil && claimIdle > 0 {
+			return claimIdle
+		}
+	}
+
+	return defaultStreamClaimMinIdle
 }
 
 func initializeCerts(logger datasource.Logger, caCert []byte, tlsConfig *tls.Config) {
