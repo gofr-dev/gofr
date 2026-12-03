@@ -102,6 +102,8 @@ func main() {
 }
 ```
 
+Empty keys are dropped with a warning, so an unset config value or a trailing comma in a key list (`"key1,"`) never lets a request with an empty `X-Api-Key` through. If no key is left, every request is rejected.
+
 **2. Custom Validation Function**
 - GoFr allows a custom validator function for validating APIKeys using **_EnableAPIKeyAuthWithValidator(validator)_**
 

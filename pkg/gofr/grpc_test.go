@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -817,6 +818,48 @@ func TestEnableBasicAuth_EmptyCredentialsGRPCFailClosed(t *testing.T) {
 		return nil
 	})
 	assert.Equal(t, codes.Unauthenticated, status.Code(err))
+}
+
+func TestEnableAPIKeyAuth_EmptyKeyGRPCFailClosed(t *testing.T) {
+	tests := []struct {
+		desc    string
+		keys    []string
+		apiKey  string
+		wantErr bool
+	}{
+		{desc: "unset config key rejects an empty x-api-key", keys: []string{""}, wantErr: true},
+		{desc: "trailing comma rejects an empty x-api-key", keys: strings.Split("real-key,", ","), wantErr: true},
+		{desc: "trailing comma keeps the real key working", keys: strings.Split("real-key,", ","), apiKey: "real-key"},
+	}
+
+	for i, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Setenv("METRICS_PORT", "0")
+			t.Setenv("HTTP_PORT", strconv.Itoa(testutil.GetFreePort(t)))
+
+			var app *App
+
+			logs := testutil.StdoutOutputForFunc(func() {
+				app = New()
+				app.EnableAPIKeyAuth(tc.keys...)
+			})
+
+			assert.Contains(t, logs, errEmptyAPIKey.Error(), "TEST[%d], Failed.\n%s", i, tc.desc)
+			require.Len(t, app.grpcServer.interceptors, defaultInterceptorCount+1)
+
+			ctx := metadata.NewIncomingContext(t.Context(), metadata.MD{"x-api-key": []string{tc.apiKey}})
+			unary := app.grpcServer.interceptors[defaultInterceptorCount]
+
+			_, err := unary(ctx, nil, &grpc.UnaryServerInfo{}, func(context.Context, any) (any, error) { return nil, nil })
+
+			if tc.wantErr {
+				assert.Equal(t, codes.Unauthenticated, status.Code(err), "TEST[%d], Failed.\n%s", i, tc.desc)
+				return
+			}
+
+			require.NoError(t, err, "TEST[%d], Failed.\n%s", i, tc.desc)
+		})
+	}
 }
 
 // grpcHealthClient serves the app's gRPC server on an in-memory listener and returns a health
