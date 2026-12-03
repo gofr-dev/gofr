@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ import (
 	"gofr.dev/pkg/gofr/config"
 	"gofr.dev/pkg/gofr/container"
 	gofr_grpc "gofr.dev/pkg/gofr/grpc"
+	"gofr.dev/pkg/gofr/internal/errhide"
 	"gofr.dev/pkg/gofr/logging"
 )
 
@@ -147,12 +149,20 @@ func newGRPCServer(c *container.Container, port int, cfg config.Config) (*grpcSe
 	// Internal status that recovery turns the panic into, and its span ended.
 	recoverPanic := grpc_recovery.WithRecoveryHandlerContext(grpcPanicHandler(c.Logger))
 
-	middleware := make([]grpc.UnaryServerInterceptor, 0, defaultInterceptorCount)
+	middleware := make([]grpc.UnaryServerInterceptor, 0, defaultInterceptorCount+1)
+	streamMiddleware := make([]grpc.StreamServerInterceptor, 0, defaultInterceptorCount+1)
+
+	// HIDE_INTERNAL_ERRORS: outermost, so observability inside it logs the original error and the
+	// client gets the generic one. Off leaves the chain as it was.
+	if errhide.Enabled() {
+		middleware = append(middleware, hideErrorsUnaryInterceptor())
+		streamMiddleware = append(streamMiddleware, hideErrorsStreamInterceptor(c.Logger))
+	}
+
 	middleware = append(middleware,
 		gofr_grpc.ObservabilityInterceptor(c.Logger, c.Metrics()),
 		grpc_recovery.UnaryServerInterceptor(recoverPanic))
 
-	streamMiddleware := make([]grpc.StreamServerInterceptor, 0, defaultInterceptorCount)
 	streamMiddleware = append(streamMiddleware,
 		gofr_grpc.StreamObservabilityInterceptor(c.Logger, c.Metrics()),
 		grpc_recovery.StreamServerInterceptor(recoverPanic))
@@ -175,6 +185,26 @@ func grpcPanicHandler(logger logging.Logger) grpc_recovery.RecoveryHandlerFuncCo
 		return status.Error(codes.Internal, http.StatusText(http.StatusInternalServerError))
 	}
 }
+
+// boxUnaryInterceptor hands the handler its context inside a ctxBox. gofr-cli's generated
+// wrappers build their gofr.Context by hand from that context, so it holds a box from the start
+// and Trace never has to write the field while other goroutines read it (issue #3823).
+func boxUnaryInterceptor(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+	return handler(newCtxBox(ctx), req)
+}
+
+// boxStreamInterceptor is boxUnaryInterceptor for streams: the handler's stream.Context() is a ctxBox.
+func boxStreamInterceptor(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+	return handler(srv, &boxedServerStream{ServerStream: ss, ctx: newCtxBox(ss.Context())})
+}
+
+type boxedServerStream struct {
+	grpc.ServerStream
+
+	ctx context.Context
+}
+
+func (s *boxedServerStream) Context() context.Context { return s.ctx }
 
 // registerGRPCMetrics registers essential gRPC metrics.
 func registerGRPCMetrics(c *container.Container) {
@@ -201,10 +231,11 @@ func (g *grpcServer) ensureServer() (*grpc.Server, error) {
 		return g.server, nil
 	}
 
-	// The last link runs the interceptors added after this point; copies keep g.interceptors as given.
-	unary := append(append(make([]grpc.UnaryServerInterceptor, 0, len(g.interceptors)+1), g.interceptors...), g.runLateUnary)
-	stream := append(append(make([]grpc.StreamServerInterceptor, 0, len(g.streamInterceptors)+1),
-		g.streamInterceptors...), g.runLateStream)
+	// runLate* runs the interceptors added after this point; copies keep g.interceptors as given.
+	// The box interceptors go after both, so no interceptor, early or late, can wrap the box away
+	// before the handler sees it.
+	unary := append(slices.Clone(g.interceptors), g.runLateUnary, boxUnaryInterceptor)
+	stream := append(slices.Clone(g.streamInterceptors), g.runLateStream, boxStreamInterceptor)
 
 	interceptorOption := grpc.ChainUnaryInterceptor(unary...)
 	streamOpt := grpc.ChainStreamInterceptor(stream...)
