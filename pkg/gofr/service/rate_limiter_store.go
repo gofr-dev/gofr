@@ -88,15 +88,17 @@ func (tb *tokenBucket) allow() (allowed bool, waitTime time.Duration) {
 
 // LocalRateLimiterStore implements RateLimiterStore using in-memory buckets.
 type LocalRateLimiterStore struct {
-	buckets  *sync.Map
-	stopCh   chan struct{}
-	stopOnce sync.Once
+	buckets         *sync.Map
+	stopCh          chan struct{}
+	stopOnce        sync.Once
+	cleanupInterval time.Duration
 }
 
 func NewLocalRateLimiterStore() *LocalRateLimiterStore {
 	return &LocalRateLimiterStore{
-		buckets: &sync.Map{},
-		stopCh:  make(chan struct{}),
+		buckets:         &sync.Map{},
+		stopCh:          make(chan struct{}),
+		cleanupInterval: cleanupInterval,
 	}
 }
 
@@ -118,7 +120,7 @@ func (l *LocalRateLimiterStore) Allow(_ context.Context, key string, config Rate
 
 func (l *LocalRateLimiterStore) StartCleanup(ctx context.Context) {
 	go func() {
-		ticker := time.NewTicker(cleanupInterval)
+		ticker := time.NewTicker(l.cleanupInterval)
 		defer ticker.Stop()
 
 		for {
