@@ -310,6 +310,74 @@ func TestLocalRateLimiterStore_StartAndStopCleanup(t *testing.T) {
 	store.StopCleanup()
 }
 
+func TestLocalRateLimiterStore_CleanupTickEvictsStaleBucket(t *testing.T) {
+	store := NewLocalRateLimiterStore()
+	store.cleanupInterval = 5 * time.Millisecond
+
+	cfg := RateLimiterConfig{Requests: 1, Burst: 1, Window: time.Second}
+	key := "stale-key"
+
+	_, _, err := store.Allow(t.Context(), key, cfg)
+	require.NoError(t, err)
+
+	// Simulate a store that was created, and last used, longer ago than bucketTTL, so the periodic tick evicts it.
+	store.epoch = store.epoch.Add(-bucketTTL - time.Minute)
+
+	entry, _ := store.buckets.Load(key)
+	atomic.StoreInt64(&entry.(*bucketEntry).lastAccess, 0)
+
+	store.StartCleanup(t.Context())
+	defer store.StopCleanup()
+
+	require.Eventually(t, func() bool {
+		_, stillThere := store.buckets.Load(key)
+		return !stillThere
+	}, time.Second, 5*time.Millisecond, "periodic cleanup tick should evict the stale bucket")
+}
+
+func TestLocalRateLimiterStore_StopCleanupIsIdempotent(t *testing.T) {
+	store := NewLocalRateLimiterStore()
+	store.StartCleanup(t.Context())
+
+	require.NotPanics(t, func() {
+		store.StopCleanup()
+		store.StopCleanup()
+	})
+
+	select {
+	case <-store.stopCh:
+	default:
+		t.Fatal("cleanup channel was not closed after StopCleanup")
+	}
+}
+
+func TestLocalRateLimiterStore_StopBeforeStartCleanup(t *testing.T) {
+	store := NewLocalRateLimiterStore()
+	store.StopCleanup()
+
+	select {
+	case <-store.stopCh:
+	default:
+		t.Fatal("cleanup channel must be closed when StopCleanup precedes StartCleanup")
+	}
+
+	require.NotPanics(t, func() { store.StartCleanup(t.Context()) })
+
+	select {
+	case <-store.stopCh:
+	default:
+		t.Fatal("cleanup channel must remain closed after StartCleanup")
+	}
+}
+
+func TestLocalRateLimiterStore_StopCleanupNilChannel(t *testing.T) {
+	store := &LocalRateLimiterStore{}
+
+	require.NotPanics(t, func() {
+		store.StopCleanup()
+	})
+}
+
 func TestRedisRateLimiterStore_toInt64_ValidCases(t *testing.T) {
 	tests := []struct {
 		input    any

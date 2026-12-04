@@ -114,8 +114,10 @@ func (tb *tokenBucket) evictAt(now int64) bool {
 
 // LocalRateLimiterStore implements RateLimiterStore using in-memory buckets.
 type LocalRateLimiterStore struct {
-	buckets *sync.Map
-	stopCh  chan struct{}
+	buckets         *sync.Map
+	stopCh          chan struct{}
+	stopOnce        sync.Once
+	cleanupInterval time.Duration
 	// epoch carries a monotonic clock reading. Bucket times are nanoseconds since epoch, so a wall-clock step
 	// (an NTP correction, a VM resume) neither blocks nor frees a bucket.
 	epoch time.Time
@@ -123,8 +125,10 @@ type LocalRateLimiterStore struct {
 
 func NewLocalRateLimiterStore() *LocalRateLimiterStore {
 	return &LocalRateLimiterStore{
-		buckets: &sync.Map{},
-		epoch:   time.Now(),
+		buckets:         &sync.Map{},
+		stopCh:          make(chan struct{}),
+		cleanupInterval: cleanupInterval,
+		epoch:           time.Now(),
 	}
 }
 
@@ -167,10 +171,8 @@ func (l *LocalRateLimiterStore) allowAt(key string, config *RateLimiterConfig, n
 }
 
 func (l *LocalRateLimiterStore) StartCleanup(ctx context.Context) {
-	l.stopCh = make(chan struct{})
-
 	go func() {
-		ticker := time.NewTicker(cleanupInterval)
+		ticker := time.NewTicker(l.cleanupInterval)
 		defer ticker.Stop()
 
 		for {
@@ -187,9 +189,11 @@ func (l *LocalRateLimiterStore) StartCleanup(ctx context.Context) {
 }
 
 func (l *LocalRateLimiterStore) StopCleanup() {
-	if l.stopCh != nil {
-		close(l.stopCh)
-	}
+	l.stopOnce.Do(func() {
+		if l.stopCh != nil {
+			close(l.stopCh)
+		}
+	})
 }
 
 func (l *LocalRateLimiterStore) cleanupExpiredBuckets() {
