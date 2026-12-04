@@ -88,6 +88,8 @@ type Container struct {
 	llms      map[string]ai.LLM   // instrumented models by name ("" = default); a mock sets the default directly
 	llmModels map[string]ai.Model // raw providers by name, for uninstrumented health probes
 	tools     ai.Tools            // set by app.EnableMCP so ctx.LLM().Tools() exposes the service's own handlers
+	// usageObserver is set by app.UseLLMUsageObserver and read on each call, so it covers every model.
+	usageObserver ai.UsageObserver
 
 	// health carries the health endpoint's TTL cache, its singleflight and its timeout. It is a
 	// pointer because Container is copied by value by injectContainer; see healthProbe.
@@ -233,11 +235,29 @@ func (c *Container) SetLLM(m ai.Model, name ...string) {
 	n := llmName(name)
 	c.llmModels[n] = m
 	c.llms[n] = ai.NewLLM(m, ai.Deps{
-		Metrics: c.metricsManager,
-		Tracer:  otel.GetTracerProvider().Tracer("gofr-llm"),
-		Logger:  c.Logger,
-		Tools:   lazyTools{c},
+		Metrics:  c.metricsManager,
+		Tracer:   otel.GetTracerProvider().Tracer("gofr-llm"),
+		Logger:   c.Logger,
+		Tools:    lazyTools{c},
+		Observer: lazyUsageObserver{c},
 	})
+}
+
+// SetLLMUsageObserver installs the observer that receives the usage of every LLM call, on every
+// model, whether the model was added before or after it. A nil observer removes it. It is meant to be
+// called during setup, before the app serves requests.
+func (c *Container) SetLLMUsageObserver(o ai.UsageObserver) {
+	c.usageObserver = o
+}
+
+// lazyUsageObserver resolves the container's usage observer at call time, so an observer registered
+// after a model was added (including the one wired from LLM_PROVIDER in gofr.New) still sees its calls.
+type lazyUsageObserver struct{ c *Container }
+
+func (l lazyUsageObserver) ObserveUsage(ctx context.Context, e *ai.UsageEvent) {
+	if l.c.usageObserver != nil {
+		l.c.usageObserver.ObserveUsage(ctx, e)
+	}
 }
 
 // LLMModel returns the raw model added via app.AddLLM (the default, or the one named by WithName),
