@@ -510,11 +510,8 @@ func (ps *PubSub) consumeStreamMessages(ctx context.Context, topic, group, consu
 		ps.readPendingMessages(ctx, topic, group, consumer, pelCount)
 	}
 
-	// Claim idle pending entries left behind by crashed or restarted consumers.
-	available = ps.getAvailableCapacity(topic)
-	if claimCount := calculatePELCount(available, ratio); claimCount > 0 {
-		ps.claimIdleMessages(ctx, topic, group, consumer, claimCount)
-	}
+	// Claim idle pending entries periodically instead of before every XREADGROUP.
+	ps.claimIdleIfDue(ctx, topic, group, consumer, ratio)
 
 	// Re-check capacity and fill remaining with new messages
 	// This ensures remaining capacity is always used, regardless of ratio
@@ -747,6 +744,28 @@ func (ps *PubSub) readNackedMessages(ctx context.Context, topic, group, consumer
 	ps.processStreamMessages(ctx, topic, []redis.XStream{{Stream: topic, Messages: msgs}}, group)
 }
 
+// claimIdleIfDue runs claimIdleMessages at most once per defaultStreamClaimMinIdle
+// unless a paginated XAUTOCLAIM scan cursor is mid-traversal.
+func (ps *PubSub) claimIdleIfDue(ctx context.Context, topic, group, consumer string, ratio float64) {
+	if !ps.shouldClaimIdle(topic) {
+		return
+	}
+
+	available := ps.getAvailableCapacity(topic)
+	if claimCount := calculatePELCount(available, ratio); claimCount > 0 {
+		ps.claimIdleMessages(ctx, topic, group, consumer, claimCount)
+	}
+}
+
+func (ps *PubSub) shouldClaimIdle(topic string) bool {
+	ps.mu.RLock()
+	next := ps.nextClaimAt[topic]
+	cursor := ps.claimCursor[topic]
+	ps.mu.RUnlock()
+
+	return (cursor != "" && cursor != defaultStreamClaimStartID) || next.IsZero() || !time.Now().Before(next)
+}
+
 // claimIdleMessages recovers unacknowledged entries idle longer than defaultStreamClaimMinIdle
 // across crashed or previous consumer instances using XAUTOCLAIM.
 func (ps *PubSub) claimIdleMessages(ctx context.Context, topic, group, consumer string, count int64) {
@@ -763,6 +782,8 @@ func (ps *PubSub) claimIdleMessages(ctx context.Context, topic, group, consumer 
 		Count:    count,
 	}).Result()
 	if err != nil {
+		ps.setNextClaimAt(topic, time.Now().Add(defaultStreamClaimMinIdle))
+
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, redis.Nil) {
 			ps.logger.Debugf("error auto-claiming idle messages for stream '%s': %v", topic, err)
 		}
@@ -770,7 +791,7 @@ func (ps *PubSub) claimIdleMessages(ctx context.Context, topic, group, consumer 
 		return
 	}
 
-	ps.setClaimCursor(topic, nextStart)
+	ps.setClaimState(topic, nextStart, time.Now().Add(defaultStreamClaimMinIdle))
 
 	msgs = ps.filterUntrackedMessages(topic, msgs)
 	if len(msgs) == 0 {
@@ -792,7 +813,7 @@ func (ps *PubSub) claimStartCursor(topic string) string {
 	return start
 }
 
-func (ps *PubSub) setClaimCursor(topic, nextStart string) {
+func (ps *PubSub) setClaimState(topic, nextStart string, nextAt time.Time) {
 	if nextStart == "" {
 		nextStart = defaultStreamClaimStartID
 	}
@@ -803,7 +824,23 @@ func (ps *PubSub) setClaimCursor(topic, nextStart string) {
 		ps.claimCursor = make(map[string]string)
 	}
 
+	if ps.nextClaimAt == nil {
+		ps.nextClaimAt = make(map[string]time.Time)
+	}
+
 	ps.claimCursor[topic] = nextStart
+	ps.nextClaimAt[topic] = nextAt
+	ps.mu.Unlock()
+}
+
+func (ps *PubSub) setNextClaimAt(topic string, nextAt time.Time) {
+	ps.mu.Lock()
+
+	if ps.nextClaimAt == nil {
+		ps.nextClaimAt = make(map[string]time.Time)
+	}
+
+	ps.nextClaimAt[topic] = nextAt
 	ps.mu.Unlock()
 }
 

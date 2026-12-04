@@ -121,6 +121,7 @@ type PubSub struct {
 	nackedIDs       map[string][]string            // Explicitly nacked stream entry IDs awaiting targeted redelivery
 	inFlightIDs     map[string]map[string]struct{} // Stream entry IDs dispatched to receiveChan and awaiting Commit/Nack
 	claimCursor     map[string]string              // Cursor for XAUTOCLAIM idle pending entries per topic
+	nextClaimAt     map[string]time.Time           // Earliest time to run the next XAUTOCLAIM poll per topic
 	consumerSeq     atomic.Uint64
 	mu              sync.RWMutex
 	ctx             context.Context

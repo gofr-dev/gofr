@@ -4279,9 +4279,10 @@ func TestPubSub_Streams_ClaimIdleSkipsBufferedInFlightEntries(t *testing.T) {
 		msg.Commit()
 	}
 
-	// Advance miniredis's clock beyond defaultStreamClaimMinIdle (30s) so XAUTOCLAIM sees
-	// the remaining buffered entries as idle and let consumeStreamMessages poll several times.
+	// Advance miniredis's clock beyond defaultStreamClaimMinIdle (30s) and expire the local
+	// claim schedule so consumeStreamMessages polls XAUTOCLAIM several times.
 	s.SetTime(time.Now().Add(35 * time.Second))
+	client.PubSub.setNextClaimAt(topic, time.Now().Add(-time.Second))
 	time.Sleep(100 * time.Millisecond)
 
 	// Consume the remaining buffered entries and wait briefly to ensure none were re-dispatched.
@@ -4378,6 +4379,87 @@ func TestPubSub_StreamRecoveryEdgeCases(t *testing.T) {
 	_, droppedStillInFlight := ps.inFlightIDs[topic]["6-0"]
 	ps.mu.RUnlock()
 	assert.False(t, droppedStillInFlight)
+
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestPubSub_Streams_ClaimIdleThrottledByInterval(t *testing.T) {
+	t.Parallel()
+
+	const (
+		topic    = "orders-claim-interval"
+		group    = "grp"
+		consumer = "c1"
+		block    = 10 * time.Millisecond
+	)
+
+	db, mock := redismock.NewClientMock()
+	ps := &PubSub{
+		client:      db,
+		config:      &Config{},
+		logger:      logging.NewMockLogger(logging.ERROR),
+		receiveChan: map[string]chan *pubsub.Message{topic: make(chan *pubsub.Message, 10)},
+		chanClosed:  map[string]bool{topic: false},
+		pendingRead: map[string]bool{topic: true},
+	}
+
+	// First cycle runs XAUTOCLAIM once and sets nextClaimAt one interval ahead.
+	mock.ExpectXAutoClaim(&redis.XAutoClaimArgs{
+		Stream:   topic,
+		Group:    group,
+		Consumer: consumer,
+		MinIdle:  defaultStreamClaimMinIdle,
+		Start:    defaultStreamClaimStartID,
+		Count:    7,
+	}).SetVal([]redis.XMessage{}, defaultStreamClaimStartID)
+
+	for range 5 {
+		mock.ExpectXReadGroup(&redis.XReadGroupArgs{
+			Group:    group,
+			Consumer: consumer,
+			Streams:  []string{topic, ">"},
+			Count:    10,
+			Block:    block,
+		}).SetErr(redis.Nil)
+		assert.True(t, ps.consumeStreamMessages(t.Context(), topic, group, consumer, block))
+	}
+
+	// Once nextClaimAt expires, XAUTOCLAIM runs again; a non-start cursor continues without waiting.
+	ps.setNextClaimAt(topic, time.Now().Add(-time.Second))
+
+	mock.ExpectXAutoClaim(&redis.XAutoClaimArgs{
+		Stream:   topic,
+		Group:    group,
+		Consumer: consumer,
+		MinIdle:  defaultStreamClaimMinIdle,
+		Start:    defaultStreamClaimStartID,
+		Count:    7,
+	}).SetVal([]redis.XMessage{}, "1-0")
+	mock.ExpectXReadGroup(&redis.XReadGroupArgs{
+		Group:    group,
+		Consumer: consumer,
+		Streams:  []string{topic, ">"},
+		Count:    10,
+		Block:    block,
+	}).SetErr(redis.Nil)
+	assert.True(t, ps.consumeStreamMessages(t.Context(), topic, group, consumer, block))
+
+	mock.ExpectXAutoClaim(&redis.XAutoClaimArgs{
+		Stream:   topic,
+		Group:    group,
+		Consumer: consumer,
+		MinIdle:  defaultStreamClaimMinIdle,
+		Start:    "1-0",
+		Count:    7,
+	}).SetVal([]redis.XMessage{}, defaultStreamClaimStartID)
+	mock.ExpectXReadGroup(&redis.XReadGroupArgs{
+		Group:    group,
+		Consumer: consumer,
+		Streams:  []string{topic, ">"},
+		Count:    10,
+		Block:    block,
+	}).SetErr(redis.Nil)
+	assert.True(t, ps.consumeStreamMessages(t.Context(), topic, group, consumer, block))
 
 	require.NoError(t, mock.ExpectationsWereMet())
 }
