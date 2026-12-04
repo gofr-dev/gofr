@@ -131,4 +131,5 @@ func (a *App) initMetricsServer() {
 	}
 
 	a.metricServer = newMetricServer(port)
+	a.metricServer.healthCacheTTL = metricsHealthCacheTTL(a.Config)
 }
