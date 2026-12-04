@@ -90,6 +90,7 @@ func Test_scanEntity(t *testing.T) {
 				constraints: map[string]gofrSql.FieldConstraints{"id": {AutoIncrement: true, NotNull: false},
 					"name": {AutoIncrement: false, NotNull: true},
 				},
+				postgresReturning: ` RETURNING "id"`,
 			},
 			err: nil,
 		},
@@ -904,5 +905,72 @@ func Test_registerCRUDHandlers_CustomHandlers(t *testing.T) {
 
 			assert.Contains(t, rec.Body.String(), tc.expBody)
 		})
+	}
+}
+
+func Test_entity_insertQuery(t *testing.T) {
+	type multiAutoEntity struct {
+		ID   int `sql:"auto_increment"`
+		Seq  int `sql:"auto_increment"`
+		Name string
+	}
+
+	tests := []struct {
+		desc      string
+		object    any
+		dialect   string
+		expReturn string
+		expQuery  string
+	}{
+		{
+			desc: "postgres appends the clause built at scan time", object: &autoIncrementEntity{Name: "goFr"}, dialect: "postgres",
+			expReturn: ` RETURNING "id"`, expQuery: `INSERT INTO "auto_increment_entity" ("name") VALUES ($1) RETURNING "id"`,
+		},
+		{
+			desc: "several auto increment columns are sorted once", object: &multiAutoEntity{Name: "goFr"}, dialect: "postgres",
+			expReturn: ` RETURNING "id", "seq"`, expQuery: `INSERT INTO "multi_auto_entity" ("name") VALUES ($1) RETURNING "id", "seq"`,
+		},
+		{
+			desc: "other dialects ignore the clause", object: &autoIncrementEntity{Name: "goFr"}, dialect: "mysql",
+			expReturn: ` RETURNING "id"`, expQuery: "INSERT INTO `auto_increment_entity` (`name`) VALUES (?)",
+		},
+		{
+			desc: "no auto increment column means no clause", object: &userEntity{ID: 1, Name: "goFr"}, dialect: "postgres",
+			expReturn: "", expQuery: `INSERT INTO "user" ("id", "name", "is_employed") VALUES ($1, $2, $3)`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			e, err := scanEntity(tc.object)
+			require.NoError(t, err)
+
+			assert.Equal(t, tc.expReturn, e.postgresReturning)
+
+			names, values := e.extractFields(tc.object)
+
+			stmt, err := e.insertQuery(tc.dialect, names, values)
+			require.NoError(t, err)
+			assert.Equal(t, tc.expQuery, stmt)
+		})
+	}
+}
+
+func Benchmark_entity_insertQuery_Postgres(b *testing.B) {
+	obj := &autoIncrementEntity{Name: "goFr"}
+
+	e, err := scanEntity(obj)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	names, values := e.extractFields(obj)
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		if _, err := e.insertQuery("postgres", names, values); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

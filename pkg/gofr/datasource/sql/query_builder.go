@@ -21,6 +21,15 @@ type FieldConstraints struct {
 
 func InsertQuery(dialect, tableName string, fieldNames []string, values []any,
 	constraints map[string]FieldConstraints) (string, error) {
+	return InsertQueryReturning(dialect, tableName, fieldNames, values, constraints,
+		ReturningClause(dialect, constraints))
+}
+
+// InsertQueryReturning builds the same statement as InsertQuery but appends the given returning clause
+// instead of deriving it from the constraints. A caller that inserts into the same table repeatedly can
+// build the clause once with ReturningClause and reuse it.
+func InsertQueryReturning(dialect, tableName string, fieldNames []string, values []any,
+	constraints map[string]FieldConstraints, returning string) (string, error) {
 	bindVars := make([]string, 0, len(fieldNames))
 	columns := make([]string, 0, len(fieldNames))
 
@@ -39,18 +48,19 @@ func InsertQuery(dialect, tableName string, fieldNames []string, values []any,
 
 	q := quote(dialect)
 
-	stmt := fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s)`,
+	stmt := fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s)%s`,
 		quotedString(q, tableName),
 		strings.Join(columns, ", "),
 		strings.Join(bindVars, ", "),
+		returning,
 	)
 
-	return stmt + returningClause(dialect, constraints), nil
+	return stmt, nil
 }
 
-// returningClause makes a Postgres INSERT return its auto-increment columns, because the Postgres
+// ReturningClause makes a Postgres INSERT return its auto-increment columns, because the Postgres
 // driver does not support LastInsertId. Other dialects report the generated id through LastInsertId.
-func returningClause(dialect string, constraints map[string]FieldConstraints) string {
+func ReturningClause(dialect string, constraints map[string]FieldConstraints) string {
 	if dialect != dialectPostgres {
 		return ""
 	}

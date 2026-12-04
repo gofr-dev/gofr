@@ -65,6 +65,9 @@ type entity struct {
 	tableName   string
 	restPath    string
 	constraints map[string]sql.FieldConstraints
+	// postgresReturning is the RETURNING clause of a Postgres insert, built once because it only depends
+	// on the entity. It is empty when the entity has no auto-increment field.
+	postgresReturning string
 }
 
 // scanEntity extracts entity information for CRUD operations.
@@ -112,6 +115,8 @@ func scanEntity(object any) (*entity, error) {
 
 		e.constraints[fieldName] = constraints
 	}
+
+	e.postgresReturning = sql.ReturningClause(dialectPostgres, e.constraints)
 
 	return e, nil
 }
@@ -162,7 +167,7 @@ func (e *entity) Create(c *Context) (any, error) {
 
 	dialect := c.SQL.Dialect()
 
-	stmt, err := sql.InsertQuery(dialect, e.tableName, fieldNames, fieldValues, e.constraints)
+	stmt, err := e.insertQuery(dialect, fieldNames, fieldValues)
 	if err != nil {
 		return nil, err
 	}
@@ -181,6 +186,16 @@ func (e *entity) Create(c *Context) (any, error) {
 	}
 
 	return fmt.Sprintf("%s successfully created with id: %v", e.name, lastID), nil
+}
+
+// insertQuery builds the insert statement, reusing the RETURNING clause computed when the entity was scanned.
+func (e *entity) insertQuery(dialect string, fieldNames []string, fieldValues []any) (string, error) {
+	returning := ""
+	if dialect == dialectPostgres {
+		returning = e.postgresReturning
+	}
+
+	return sql.InsertQueryReturning(dialect, e.tableName, fieldNames, fieldValues, e.constraints, returning)
 }
 
 // insertAutoIncrement runs the insert and returns the generated id. On Postgres the statement ends with
