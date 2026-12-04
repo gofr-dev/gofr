@@ -338,6 +338,8 @@ func (d *DB) selectSlice(ctx context.Context, query string, args []any, rvo, rv 
 
 	defer rows.Close()
 
+	var skippedRows int
+
 	for rows.Next() {
 		val := reflect.New(rv.Type().Elem())
 
@@ -348,11 +350,18 @@ func (d *DB) selectSlice(ctx context.Context, query string, args []any, rvo, rv 
 		}
 
 		if err != nil {
-			d.logger.Errorf("error scanning row: %v", err)
+			d.logger.Debugf("error scanning row: %v", err)
+
+			skippedRows++
+
 			continue
 		}
 
 		rv = reflect.Append(rv, val.Elem())
+	}
+
+	if skippedRows > 0 {
+		d.logger.Errorf("Select skipped %d rows that failed to scan", skippedRows)
 	}
 
 	if rows.Err() != nil {
@@ -374,10 +383,18 @@ func (d *DB) selectStruct(ctx context.Context, query string, args []any, rv refl
 
 	defer rows.Close()
 
+	var skippedRows int
+
 	for rows.Next() {
 		if err := d.rowsToStruct(rows, rv); err != nil {
-			d.logger.Errorf("error scanning row: %v", err)
+			d.logger.Debugf("error scanning row: %v", err)
+
+			skippedRows++
 		}
+	}
+
+	if skippedRows > 0 {
+		d.logger.Errorf("Select skipped %d rows that failed to scan", skippedRows)
 	}
 
 	if rows.Err() != nil {
