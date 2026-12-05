@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -1398,13 +1399,8 @@ func Test_OpenTSDBFileSystemErrors(t *testing.T) {
 		},
 		{
 			desc: "temporary file cannot be created",
-			filePath: func(t *testing.T, dir string) string {
-				t.Helper()
-
-				p := filepath.Join(dir, "migrations.json")
-				require.NoError(t, os.Mkdir(p+".tmp", dirPerm))
-
-				return p
+			filePath: func(_ *testing.T, dir string) string {
+				return filepath.Join(dir, "missing", "migrations.json")
 			},
 			call: func(om *openTSDBMigrator, _ *container.Container) error {
 				return om.writeMigrationsAtomically([]tsdbMigrationRecord{{Version: 1}})
@@ -1449,7 +1445,68 @@ func Test_OpenTSDBWriteMigrationsAtomically_RemovesTempFileOnFailure(t *testing.
 	err := om.writeMigrationsAtomically([]tsdbMigrationRecord{{Version: 1}})
 
 	require.Error(t, err)
-	assert.NoFileExists(t, filePath+".tmp")
+
+	tmpFiles, globErr := filepath.Glob(filepath.Join(filepath.Dir(filePath), ".gofr_migrations-*.tmp"))
+	require.NoError(t, globErr)
+	assert.Empty(t, tmpFiles, "temporary file should be removed when the write fails")
+}
+
+func Test_OpenTSDBWriteMigrationsAtomically_UsesUniqueTempFile(t *testing.T) {
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "migrations.json")
+	require.NoError(t, os.WriteFile(filePath, []byte("[]"), 0600))
+
+	// A directory at the old fixed temp path used to make every write fail with
+	// "is a directory". The unique temp name must not depend on that path.
+	require.NoError(t, os.Mkdir(filePath+".tmp", dirPerm))
+
+	om := &openTSDBMigrator{filePath: filePath}
+
+	require.NoError(t, om.writeMigrationsAtomically([]tsdbMigrationRecord{{Version: 1}}))
+
+	content, err := os.ReadFile(filePath)
+	require.NoError(t, err)
+
+	var migrations []tsdbMigrationRecord
+	require.NoError(t, json.Unmarshal(content, &migrations))
+	require.Len(t, migrations, 1)
+	assert.Equal(t, int64(1), migrations[0].Version)
+
+	tmpFiles, err := filepath.Glob(filepath.Join(dir, ".gofr_migrations-*.tmp"))
+	require.NoError(t, err)
+	assert.Empty(t, tmpFiles, "temporary file should not be left behind")
+}
+
+func Test_OpenTSDBWriteMigrationsAtomically_FileMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not expose POSIX permission bits")
+	}
+
+	testCases := []struct {
+		desc     string
+		existing os.FileMode
+		want     os.FileMode
+	}{
+		{desc: "keeps the existing file mode", existing: 0600, want: 0600},
+		{desc: "defaults a new file to 0644", want: defaultMigrationFilePerm},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			filePath := filepath.Join(t.TempDir(), "migrations.json")
+			if tc.existing != 0 {
+				require.NoError(t, os.WriteFile(filePath, []byte("[]"), tc.existing))
+				require.NoError(t, os.Chmod(filePath, tc.existing))
+			}
+
+			om := &openTSDBMigrator{filePath: filePath}
+			require.NoError(t, om.writeMigrationsAtomically([]tsdbMigrationRecord{{Version: 1}}))
+
+			info, err := os.Stat(filePath)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, info.Mode().Perm())
+		})
+	}
 }
 
 func Test_OpenTSDBCommitMigration_Errors(t *testing.T) {
@@ -1476,8 +1533,10 @@ func Test_OpenTSDBCommitMigration_Errors(t *testing.T) {
 			desc: "migration record cannot be written",
 			setupFile: func(t *testing.T, filePath string) {
 				t.Helper()
-				require.NoError(t, os.WriteFile(filePath, []byte("[]"), 0600))
-				require.NoError(t, os.Mkdir(filePath+".tmp", dirPerm))
+				// Removing the directory makes the temp file creation in
+				// writeMigrationsAtomically fail. loadMigrationsUnsafe treats the
+				// missing file as an empty list, so the write is reached.
+				require.NoError(t, os.RemoveAll(filepath.Dir(filePath)))
 			},
 			expErrMsg: "failed to record migration in JSON file",
 		},
@@ -1534,46 +1593,6 @@ func Test_OpenTSDBCommitMigration_BaseMigratorAndUnused(t *testing.T) {
 }
 
 func Test_OpenTSDBRollback(t *testing.T) {
-	testCases := []struct {
-		desc      string
-		setupFile func(t *testing.T, filePath string)
-	}{
-		{
-			desc: "temporary file is cleaned up",
-			setupFile: func(t *testing.T, filePath string) {
-				t.Helper()
-				require.NoError(t, os.WriteFile(filePath+".tmp", []byte("[]"), 0600))
-			},
-		},
-		{desc: "no temporary file present", setupFile: func(*testing.T, string) {}},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.desc, func(t *testing.T) {
-			ctrl := gomock.NewController(t)
-			mockContainer, _ := container.NewMockContainer(t)
-			mockMigrator := NewMockmigrator(ctrl)
-			mockLogger := container.NewMockLogger(ctrl)
-			mockContainer.Logger = mockLogger
-			filePath := filepath.Join(t.TempDir(), "migrations.json")
-
-			tc.setupFile(t, filePath)
-
-			om := &openTSDBMigrator{filePath: filePath, migrator: mockMigrator}
-			data := transactionData{MigrationNumber: 3}
-
-			mockLogger.EXPECT().Debugf(gomock.Any(), gomock.Any()).AnyTimes()
-			mockMigrator.EXPECT().rollback(mockContainer, &data)
-			mockLogger.EXPECT().Fatalf("Migration %v failed.", int64(3))
-
-			om.rollback(mockContainer, &data)
-
-			assert.NoFileExists(t, filePath+".tmp")
-		})
-	}
-}
-
-func Test_OpenTSDBRollback_TemporaryFileCannotBeRemoved(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	mockContainer, _ := container.NewMockContainer(t)
 	mockMigrator := NewMockmigrator(ctrl)
@@ -1581,20 +1600,15 @@ func Test_OpenTSDBRollback_TemporaryFileCannotBeRemoved(t *testing.T) {
 	mockContainer.Logger = mockLogger
 	filePath := filepath.Join(t.TempDir(), "migrations.json")
 
-	require.NoError(t, os.MkdirAll(filepath.Join(filePath+".tmp", "nested"), 0700))
-
 	om := &openTSDBMigrator{filePath: filePath, migrator: mockMigrator}
 	data := transactionData{MigrationNumber: 3}
 
 	gomock.InOrder(
-		mockLogger.EXPECT().Debugf("Failed to clean up temporary migration file: %v", gomock.Any()),
 		mockMigrator.EXPECT().rollback(mockContainer, &data),
 		mockLogger.EXPECT().Fatalf("Migration %v failed.", int64(3)),
 	)
 
 	om.rollback(mockContainer, &data)
-
-	assert.DirExists(t, filePath+".tmp")
 }
 
 func Test_OpenTSDBMigratorDelegation(t *testing.T) {

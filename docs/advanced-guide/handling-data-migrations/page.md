@@ -206,7 +206,7 @@ To fix it, give the skipped migration a new key above the last applied one (for 
 
 ## Multi-Instance Deployments
 
-When running multiple instances of your application (e.g., in Kubernetes or Docker Swarm), GoFr automatically coordinates migrations to ensure only one instance runs them at a time.
+When running multiple instances of your application (e.g., in Kubernetes or Docker Swarm), GoFr coordinates migrations with a distributed lock when the app uses SQL or Redis, so only one instance runs them at a time. OpenTSDB-only migrations do not take a lock (see below).
 
 ### How It Works
 
@@ -225,6 +225,10 @@ When running multiple instances of your application (e.g., in Kubernetes or Dock
 - Uses `SETNX` with TTL
 - Lock TTL: 15 seconds  
 - Heartbeat: Refreshes every 5 seconds for long migrations
+
+**OpenTSDB:**
+- No distributed lock; migration records live in a local JSON file
+- Only safe when a single instance runs at a time. With several instances on a shared working directory, each one may run the same `UP` migration.
 
 **Retry Behavior:**
 - Max retries: Indefinite (pods wait until migration is complete)
