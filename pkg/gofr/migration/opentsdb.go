@@ -31,7 +31,11 @@ type tsdbMigrationRecord struct {
 	Duration  int64  `json:"duration"`
 }
 
-const dirPerm = 0755
+const (
+	dirPerm = 0755
+	// defaultMigrationFilePerm is used when the migration file does not exist yet.
+	defaultMigrationFilePerm = 0644
+)
 
 var errNilFileHandle = errors.New("failed to create migration file: received nil file handle")
 
@@ -227,21 +231,34 @@ func migrationExists(migrations []tsdbMigrationRecord, version int64) bool {
 	return false
 }
 
-// writeMigrationsAtomically writes the migration list to disk using a temp file.
-// ensuring that the operation is atomic and safe against partial writes.
-func (om *openTSDBMigrator) writeMigrationsAtomically(migrations []tsdbMigrationRecord) error {
-	tmpFilePath := om.filePath + ".tmp"
+// migrationFileMode returns the mode the migration file should have: the mode of
+// the file being replaced, or the default when there is no file yet.
+func migrationFileMode(filePath string) os.FileMode {
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return defaultMigrationFilePerm
+	}
 
-	tmpFile, err := os.Create(tmpFilePath)
+	return info.Mode().Perm()
+}
+
+// writeMigrationsAtomically writes the migration list to disk using a unique temp file
+// in the same directory, ensuring that the operation is atomic and safe against partial
+// writes. Every call gets its own temp file, so concurrent instances cannot rename or
+// remove each other's file, and the migration file keeps its permissions across the rename.
+func (om *openTSDBMigrator) writeMigrationsAtomically(migrations []tsdbMigrationRecord) error {
+	tmpFile, err := os.CreateTemp(filepath.Dir(om.filePath), ".gofr_migrations-*.tmp")
 	if err != nil {
 		return fmt.Errorf("failed to create temporary file: %w", err)
 	}
 
+	tmpFilePath := tmpFile.Name()
+
 	defer func() {
-		tmpFile.Close()
+		_ = tmpFile.Close()
 
 		if err != nil {
-			os.Remove(tmpFilePath) // Clean up temp file on failure
+			_ = os.Remove(tmpFilePath) // Clean up temp file on failure
 		}
 	}()
 
@@ -251,6 +268,12 @@ func (om *openTSDBMigrator) writeMigrationsAtomically(migrations []tsdbMigration
 
 	if err = enc.Encode(migrations); err != nil {
 		return fmt.Errorf("failed to encode migrations to JSON: %w", err)
+	}
+
+	// os.CreateTemp creates the file with 0600. Give it the mode of the file being
+	// replaced, because a rename would otherwise reset its permissions.
+	if err = tmpFile.Chmod(migrationFileMode(om.filePath)); err != nil {
+		return fmt.Errorf("failed to set temporary file permissions: %w", err)
 	}
 
 	// Ensure data is flushed to disk
@@ -271,17 +294,10 @@ func (om *openTSDBMigrator) writeMigrationsAtomically(migrations []tsdbMigration
 	return nil
 }
 
-// rollback logs the failure and handles cleanup.
+// rollback logs the failure and delegates to the base migrator.
 func (om *openTSDBMigrator) rollback(c *container.Container, data *transactionData) {
-	// Clean up any temporary files
-	tmpFilePath := om.filePath + ".tmp"
-	if _, err := os.Stat(tmpFilePath); err == nil {
-		if removeErr := os.Remove(tmpFilePath); removeErr != nil {
-			c.Debugf("Failed to clean up temporary migration file: %v", removeErr)
-		} else {
-			c.Debugf("Cleaned up temporary migration file: %s", tmpFilePath)
-		}
-	}
+	// writeMigrationsAtomically removes its own temp file on failure. Don't clean up
+	// by pattern here: another instance may be writing its own temp file.
 
 	// Delegate to base migrator
 	om.migrator.rollback(c, data)
