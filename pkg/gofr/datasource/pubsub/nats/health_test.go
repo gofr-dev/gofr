@@ -55,7 +55,7 @@ func defineHealthTestCases() []healthTestCase {
 					Status: datasource.StatusDown,
 					Details: map[string]any{
 						"host":              NATSServer,
-					"connection_status": jetStreamDisconnecting,
+						"connection_status": jetStreamDisconnecting,
 					},
 				})
 				mockConnManager.EXPECT().jetStream().Return(nil, errJetStreamNotConfigured)
