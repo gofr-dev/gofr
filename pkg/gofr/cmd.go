@@ -71,7 +71,7 @@ func parseArgs(args []string) (subCommand string, showHelp bool, firstArg string
 	subCommand = ""
 	showHelp = false
 
-	for _, a := range args {
+	for i, a := range args {
 		if a == "" {
 			continue // This takes care of cases where subCommand has multiple spaces in between.
 		}
@@ -86,7 +86,7 @@ func parseArgs(args []string) (subCommand string, showHelp bool, firstArg string
 			firstArg = a
 		}
 
-		if a[0] != '-' {
+		if a[0] != '-' && !cmd2.IsOptionValue(args, i) {
 			subCommand = subCommand + " " + a
 		}
 	}
