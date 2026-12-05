@@ -436,3 +436,17 @@ func Test_validateNotNull_NilFunc(t *testing.T) {
 	require.EqualError(t, validateNotNull("cb", fn, true), "field cannot be null: cb")
 	require.NoError(t, validateNotNull("cb", func() {}, true))
 }
+
+func BenchmarkInsertQuery_PostgresAutoIncrement(b *testing.B) {
+	fieldNames := []string{"id", "name"}
+	values := []any{0, "goFr"}
+	constraints := map[string]FieldConstraints{"id": {AutoIncrement: true}, "name": {NotNull: true}}
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		if _, err := InsertQuery("postgres", "user", fieldNames, values, constraints); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

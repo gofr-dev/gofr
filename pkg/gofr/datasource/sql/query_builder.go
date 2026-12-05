@@ -21,15 +21,6 @@ type FieldConstraints struct {
 
 func InsertQuery(dialect, tableName string, fieldNames []string, values []any,
 	constraints map[string]FieldConstraints) (string, error) {
-	return InsertQueryReturning(dialect, tableName, fieldNames, values, constraints,
-		ReturningClause(dialect, constraints))
-}
-
-// InsertQueryReturning builds the same statement as InsertQuery but appends the given returning clause
-// instead of deriving it from the constraints. A caller that inserts into the same table repeatedly can
-// build the clause once with ReturningClause and reuse it.
-func InsertQueryReturning(dialect, tableName string, fieldNames []string, values []any,
-	constraints map[string]FieldConstraints, returning string) (string, error) {
 	bindVars := make([]string, 0, len(fieldNames))
 	columns := make([]string, 0, len(fieldNames))
 
@@ -48,39 +39,53 @@ func InsertQueryReturning(dialect, tableName string, fieldNames []string, values
 
 	q := quote(dialect)
 
-	stmt := fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s)%s`,
+	stmt := fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s)`,
 		quotedString(q, tableName),
 		strings.Join(columns, ", "),
 		strings.Join(bindVars, ", "),
-		returning,
 	)
+
+	// Postgres has no LastInsertId, so the insert returns its auto-increment columns instead.
+	if returning := returningColumns(dialect, constraints); returning != "" {
+		stmt += " RETURNING " + quoteDouble + returning + quoteDouble
+	}
 
 	return stmt, nil
 }
 
-// ReturningClause makes a Postgres INSERT return its auto-increment columns, because the Postgres
-// driver does not support LastInsertId. Other dialects report the generated id through LastInsertId.
-func ReturningClause(dialect string, constraints map[string]FieldConstraints) string {
+// returningColumns lists the auto-increment columns a Postgres INSERT must return, because the Postgres
+// driver does not support LastInsertId; other dialects report the generated id through LastInsertId.
+// The names are sorted and joined by `", "`, so the caller only adds the outer quotes. It runs on every
+// insert, so the usual single auto-increment column is returned without allocating or sorting.
+func returningColumns(dialect string, constraints map[string]FieldConstraints) string {
 	if dialect != dialectPostgres {
 		return ""
 	}
 
-	q := quote(dialect)
-	columns := make([]string, 0, 1)
+	var (
+		first string
+		rest  []string
+	)
 
 	for fieldName, constraint := range constraints {
-		if constraint.AutoIncrement {
-			columns = append(columns, quotedString(q, fieldName))
+		switch {
+		case !constraint.AutoIncrement:
+		case first == "":
+			first = fieldName
+		default:
+			rest = append(rest, fieldName)
 		}
 	}
 
-	if len(columns) == 0 {
-		return ""
+	if len(rest) == 0 {
+		return first
 	}
 
-	sort.Strings(columns)
+	// map order is random, so sort to keep the statement stable
+	rest = append(rest, first)
+	sort.Strings(rest)
 
-	return " RETURNING " + strings.Join(columns, ", ")
+	return strings.Join(rest, quoteDouble+", "+quoteDouble)
 }
 
 func SelectQuery(dialect, tableName string) string {
