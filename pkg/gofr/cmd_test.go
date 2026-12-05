@@ -408,3 +408,46 @@ func Test_Run_ReturnsErroredTrueOnUnknownCommand(t *testing.T) {
 
 	assert.True(t, failed, "cmd.Run should report failure for an unknown command")
 }
+
+func Test_Run_SpaceSeparatedOptionValue(t *testing.T) {
+	os.Args = []string{"", "greet", "--name", "Alice"}
+
+	c := cmd{}
+
+	c.addRoute("greet",
+		func(c *Context) (any, error) {
+			assert.Equal(t, "Alice", c.Request.Param("name"))
+			c.Logger.Info("handler called")
+
+			return nil, nil
+		},
+		AddDescription("Greets a user"),
+	)
+
+	logs := testutil.StdoutOutputForFunc(func() {
+		c.Run(container.NewContainer(config.NewEnvFile("", logging.NewMockLogger(logging.DEBUG))))
+	})
+
+	assert.Contains(t, logs, "handler called")
+}
+
+func Test_parseArgs_OptionValues(t *testing.T) {
+	tests := []struct {
+		name       string
+		args       []string
+		subCommand string
+	}{
+		{"value is not part of the subcommand", []string{"greet", "--name", "Alice"}, " greet"},
+		{"flag before subcommand", []string{"-v", "greet"}, " greet"},
+		{"subcommand words around option value", []string{"user", "--name", "Alice", "add"}, " user add"},
+		{"word after option with equals stays in subcommand", []string{"greet", "--env=prod", "extra"}, " greet extra"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			subCommand, _, _ := parseArgs(tt.args)
+
+			assert.Equal(t, tt.subCommand, subCommand)
+		})
+	}
+}
