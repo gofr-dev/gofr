@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sort"
 	"strings"
 )
 
@@ -44,7 +45,47 @@ func InsertQuery(dialect, tableName string, fieldNames []string, values []any,
 		strings.Join(bindVars, ", "),
 	)
 
+	// Postgres has no LastInsertId, so the insert returns its auto-increment columns instead.
+	if returning := returningColumns(dialect, constraints); returning != "" {
+		stmt += " RETURNING " + quoteDouble + returning + quoteDouble
+	}
+
 	return stmt, nil
+}
+
+// returningColumns lists the auto-increment columns a Postgres INSERT must return, because the Postgres
+// driver does not support LastInsertId; other dialects report the generated id through LastInsertId.
+// The names are sorted and joined by `", "`, so the caller only adds the outer quotes. It runs on every
+// insert, so the usual single auto-increment column is returned without allocating or sorting.
+func returningColumns(dialect string, constraints map[string]FieldConstraints) string {
+	if dialect != dialectPostgres {
+		return ""
+	}
+
+	var (
+		first string
+		rest  []string
+	)
+
+	for fieldName, constraint := range constraints {
+		switch {
+		case !constraint.AutoIncrement:
+		case first == "":
+			first = fieldName
+		default:
+			rest = append(rest, fieldName)
+		}
+	}
+
+	if len(rest) == 0 {
+		return first
+	}
+
+	// map order is random, so sort to keep the statement stable
+	rest = append(rest, first)
+	sort.Strings(rest)
+
+	return strings.Join(rest, quoteDouble+", "+quoteDouble)
 }
 
 func SelectQuery(dialect, tableName string) string {
