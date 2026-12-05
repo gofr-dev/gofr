@@ -1,9 +1,9 @@
 ---
-description: "Build pub/sub services in GoFr with Kafka, NATS, Google Pub/Sub, MQTT, and more. Decouple producers and consumers for scalable async event-driven architectures."
+description: "Build pub/sub services in GoFr with Kafka, NATS, Google Pub/Sub, MQTT, and more. Decouple producers and consumers for scalable event-driven architectures."
 nextjs:
   metadata:
     title: "Publisher-Subscriber in GoFr — Async Messaging Patterns"
-    description: "Build pub/sub services in GoFr with Kafka, NATS, Google Pub/Sub, MQTT, and more. Decouple producers and consumers for scalable async event-driven architectures."
+    description: "Build pub/sub services in GoFr with Kafka, NATS, Google Pub/Sub, MQTT, and more. Decouple producers and consumers for scalable event-driven architectures."
 ---
 
 # Publisher Subscriber
@@ -100,7 +100,7 @@ that are specific for the type of message broker user wants to use.
 ---
 
 - `KAFKA_BATCH_TIMEOUT`
-- Time limit on how often incomplete message batches will be flushed to Kafka (in milliseconds).
+- Time limit on how often incomplete batches will be flushed to Kafka (in milliseconds).
 - `-`
 - `1000`
 - `300`
@@ -239,7 +239,7 @@ docker run --name=gcloud-emulator -d -p 8086:8086 \
 > **Note**: To set GOOGLE_APPLICATION_CREDENTIAL - refer {% new-tab-link title="here" href="https://cloud.google.com/docs/authentication/application-default-credentials" /%}
 
 > **Note**: In Google PubSub only one subscription name can access one topic, framework appends the topic name and subscription name to form the
-> unique subscription name on the Google client.
+unique subscription name on the Google client.
 
 ### MQTT
 
@@ -254,7 +254,7 @@ MQTT_CLIENT_ID_SUFFIX=test     // suffix to a random generated client-id(uuid v4
 MQTT_PROTOCOL=tcp              // protocol for connecting to broker can be tcp, tls, ws or wss
 MQTT_MESSAGE_ORDER=true  // config to maintain/retain message publish order, by default this is false
 MQTT_USER=username       // authentication username
-MQTT_PASSWORD=password   // authentication password 
+MQTT_PASSWORD=password   
 ```
 > **Note** : If `MQTT_HOST` config is not provided, the application will connect to a public broker
 > {% new-tab-link title="EMQX Broker" href="https://www.emqx.com/en/mqtt/public-mqtt5-broker" /%}
@@ -270,7 +270,7 @@ docker run -d \
 	-v \
 	eclipse-mosquitto:latest <path-to >/mosquitto.conf:/mosquitto/config/mosquitto.conf
 ```
-> **Note**: find the default mosquitto config file {% new-tab-link title="here" href="https://github.com/eclipse/mosquitto/blob/master/mosquitto.conf" /%}
+> **Note**: find the default mosquitto config file {% new-tab-link title="here" href="https://github.com/eclipse-mosquitto/blob/master/mosquitto.conf" /%}
 
 ### NATS JetStream
 
@@ -340,7 +340,7 @@ docker run -d \
 | `PUBSUB_BROKER` | NATS server URL | Yes | - | `nats://localhost:4222` |
 | `NATS_STREAM` | Name of the NATS stream | Yes | - | `mystream` |
 | `NATS_SUBJECTS` | Comma-separated list of subjects to subscribe to | Yes | - | `orders.*,shipments.*` |
-| `NATS_MAX_WAIT` | Maximum wait time for batch requests | No | - | `5s` |
+| `NATS_MAX_WAIT` | Maximum wait time for batch requests, and how long Subscribe waits on an idle topic | No | - | `5s` |
 | `NATS_MAX_PULL_WAIT` | Maximum wait time for individual pull requests | No | 0 | `500ms` |
 | `NATS_CONSUMER` | Name of the NATS consumer | No | - | `my-consumer` |
 | `NATS_CREDS_FILE` | Path to the credentials file for authentication | No | - | `/path/to/creds.json` |
@@ -508,7 +508,7 @@ docker run -d \
 	--port 0 \
 	--tls-cert-file /tls/redis.crt \
 	--tls-key-file /tls/redis.key \
-	--tls-ca-cert-file /tls/ca.crt
+	--tls-ca-file /tls/ca.crt
 ```
 
 > **Note**: Topics are auto-created on first publish. When using GoFr migrations with Streams mode, keep `REDIS_DB` and `REDIS_PUBSUB_DB` separate (defaults: 0 and 15). For `REDIS_STREAMS_BLOCK_TIMEOUT`: use 1s-2s for real-time or 10s-30s for batch processing.
@@ -536,7 +536,7 @@ app := gofr.New()
     
     app.AddPubSub(eventhub.New(eventhub.Config{
        ConnectionString:          "Endpoint=sb://gofr-dev.servicebus.windows.net/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=<key>",
-       ContainerConnectionString: "DefaultEndpointsProtocol=https;AccountName=gofrdev;AccountKey=<key>;EndpointSuffix=core.windows.net",
+       ContainerConnectionString: "DefaultEndpointsProtocol=https;AccountName=gofrdev;AccountKey=<key>;EndpointSuffix=com",
        StorageServiceURL:         "https://gofrdev.windows.net/",
        StorageContainerName:      "test",
        EventhubName:              "test1",
@@ -764,7 +764,7 @@ func main() {
 			return nil
 		}
 
-		c.Logger.Info("Received order ", orderStatus)
+		c.Logger.Info("Received ", orderStatus)
 
 		return nil
 	})
@@ -783,7 +783,7 @@ ctx.GetPublisher().Publish(ctx, "topic", msg)
 
 Users can provide the topic to which the message is to be published.
 GoFr also supports multiple topic publishing.
-This is beneficial as applications may need to send multiple kinds of messages in multiple topics.
+This is beneficial for applications as they may need to send multiple kinds of messages in multiple topics.
 
 ### Example
 ```go

@@ -107,7 +107,7 @@ func (c *Client) Subscribe(ctx context.Context, topic string) (*pubsub.Message, 
 
 		js, err := c.connManager.jetStream()
 		if err == nil {
-			return c.subManager.Subscribe(ctx, topic, js, c.Config, c.logger, c.metrics)
+			return c.subManager.Subscribe(ctx, topic, js, c.Config, c.metrics)
 		}
 
 		c.logger.Debugf("Waiting for NATS connection to be established for topic %s", topic)
@@ -129,7 +129,6 @@ func (c *Client) SubscribeWithHandler(ctx context.Context, subject string, handl
 	}
 
 	consumerName := fmt.Sprintf("%s_%s", c.Config.Consumer, strings.ReplaceAll(subject, ".", "_"))
-
 	cons, err := c.createOrUpdateConsumer(ctx, js, subject, consumerName)
 	if err != nil {
 		return err
