@@ -26,7 +26,7 @@ func (c *Client) IndexDocument(ctx context.Context, index, id string, document a
 	tracedCtx, span := c.addTrace(ctx, "index-document", []string{index}, id)
 
 	defer func() {
-		c.sendOperationStats(start, fmt.Sprintf("INDEX DOCUMENT %s/%s", index, id), []string{index}, id, document, span, err)
+		c.sendOperationStats(start, fmt.Sprintf("INDEX DOCUMENT %s/%s", index, id), []string{index}, id, document, span, err, recover())
 	}()
 
 	body, err := json.Marshal(document)
@@ -69,7 +69,7 @@ func (c *Client) GetDocument(ctx context.Context, index, id string) (result map[
 	tracedCtx, span := c.addTrace(ctx, "get-document", []string{index}, id)
 
 	defer func() {
-		c.sendOperationStats(start, fmt.Sprintf("GET DOCUMENT %s/%s", index, id), []string{index}, id, nil, span, err)
+		c.sendOperationStats(start, fmt.Sprintf("GET DOCUMENT %s/%s", index, id), []string{index}, id, nil, span, err, recover())
 	}()
 
 	req := esapi.GetRequest{
@@ -114,7 +114,7 @@ func (c *Client) UpdateDocument(ctx context.Context, index, id string, update ma
 
 	defer func() {
 		c.sendOperationStats(start, fmt.Sprintf("UPDATE DOCUMENT %s/%s", index, id),
-			[]string{index}, id, map[string]any{"doc": update}, span, err)
+			[]string{index}, id, map[string]any{"doc": update}, span, err, recover())
 	}()
 
 	body, err := json.Marshal(map[string]any{"doc": update})
@@ -158,7 +158,7 @@ func (c *Client) DeleteDocument(ctx context.Context, index, id string) (err erro
 	tracedCtx, span := c.addTrace(ctx, "delete-document", []string{index}, id)
 
 	defer func() {
-		c.sendOperationStats(start, fmt.Sprintf("DELETE DOCUMENT %s/%s", index, id), []string{index}, id, nil, span, err)
+		c.sendOperationStats(start, fmt.Sprintf("DELETE DOCUMENT %s/%s", index, id), []string{index}, id, nil, span, err, recover())
 	}()
 
 	req := esapi.DeleteRequest{

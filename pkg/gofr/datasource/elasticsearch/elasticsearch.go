@@ -32,6 +32,7 @@ var (
 	errEmptyOperations   = errors.New("operations cannot be empty")
 	errHealthCheckFailed = errors.New("elasticsearch health check failed")
 	errOperation         = errors.New("elasticsearch operation error")
+	errOperationPanicked = errors.New("elasticsearch operation panicked")
 	errMarshaling        = errors.New("error marshaling data")
 	errParsingResponse   = errors.New("error parsing response")
 	errResponse          = errors.New("invalid elasticsearch response")
@@ -126,7 +127,7 @@ func (c *Client) CreateIndex(ctx context.Context, index string, settings map[str
 	tracedCtx, span := c.addTrace(ctx, "create-index", []string{index}, "")
 
 	defer func() {
-		c.sendOperationStats(start, fmt.Sprintf("CREATE INDEX %s", index), []string{index}, "", settings, span, err)
+		c.sendOperationStats(start, fmt.Sprintf("CREATE INDEX %s", index), []string{index}, "", settings, span, err, recover())
 	}()
 
 	body, err := json.Marshal(settings)
@@ -162,7 +163,7 @@ func (c *Client) DeleteIndex(ctx context.Context, index string) (err error) {
 	tracedCtx, span := c.addTrace(ctx, "delete-index", []string{index}, "")
 
 	defer func() {
-		c.sendOperationStats(start, fmt.Sprintf("DELETE INDEX %s", index), []string{index}, "", nil, span, err)
+		c.sendOperationStats(start, fmt.Sprintf("DELETE INDEX %s", index), []string{index}, "", nil, span, err, recover())
 	}()
 
 	req := esapi.IndicesDeleteRequest{
@@ -197,7 +198,7 @@ func (c *Client) Search(ctx context.Context, indices []string, query map[string]
 
 	tracedCtx, span := c.addTrace(ctx, "search", indices, "")
 
-	defer func() { c.sendOperationStats(start, "SEARCH", indices, "", query, span, err) }()
+	defer func() { c.sendOperationStats(start, "SEARCH", indices, "", query, span, err, recover()) }()
 
 	body, err := json.Marshal(query)
 	if err != nil {
@@ -238,7 +239,7 @@ func (c *Client) Bulk(ctx context.Context, operations []map[string]any) (result 
 	start := time.Now()
 	tracedCtx, span := c.addTrace(ctx, "bulk", nil, "")
 
-	defer func() { c.sendOperationStats(start, "BULK", nil, "", operations, span, err) }()
+	defer func() { c.sendOperationStats(start, "BULK", nil, "", operations, span, err, recover()) }()
 
 	var buf bytes.Buffer
 	for _, op := range operations {
@@ -350,9 +351,15 @@ func (c *Client) addTrace(ctx context.Context, method string, indices []string,
 }
 
 // sendOperationStats ends the span, records the duration and logs the operation. Each operation defers it right
-// after starting its span, so failed operations are recorded too, with opErr set on the span.
-func (c *Client) sendOperationStats(start time.Time,
-	operation string, indices []string, documentID string, request any, span trace.Span, opErr error) {
+// after starting its span, so failed operations are recorded too, with opErr set on the span. The deferred call
+// also passes recover(), so an operation that panics is recorded as failed and then panics again with the same
+// value, instead of ending its span as a success.
+func (c *Client) sendOperationStats(start time.Time, operation string, indices []string, documentID string,
+	request any, span trace.Span, opErr error, recovered any) {
+	if recovered != nil {
+		opErr = fmt.Errorf("%w: %v", errOperationPanicked, recovered)
+	}
+
 	duration := time.Since(start).Milliseconds()
 
 	if span != nil {
@@ -386,4 +393,8 @@ func (c *Client) sendOperationStats(start time.Time,
 	}
 
 	ql.PrettyPrint(c.logger)
+
+	if recovered != nil {
+		panic(recovered)
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -1101,6 +1102,27 @@ func TestClient_OperationsRecordEveryCall(t *testing.T) {
 				require.Equal(t, outcome.expFailed, recorder.failed)
 			})
 		}
+
+		t.Run(op.name+" panic", func(t *testing.T) {
+			client, _, recorder := setupRecordingTest(t)
+
+			// a client that could not be created at startup is nil, so the call panics.
+			client.client = nil
+
+			var recovered any
+
+			func() {
+				defer func() { recovered = recover() }()
+
+				_ = op.op(t.Context(), client)
+			}()
+
+			require.NotNil(t, recovered, "the panic must propagate to the caller")
+			require.Implements(t, (*runtime.Error)(nil), recovered, "the original panic value must be re-raised")
+			require.Equal(t, 1, recorder.started)
+			require.Equal(t, 1, recorder.ended, "a panicking operation must still end its span")
+			require.Equal(t, 1, recorder.failed, "a panicking operation must not be reported as a success")
+		})
 	}
 }
 
