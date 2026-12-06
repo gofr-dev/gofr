@@ -285,7 +285,7 @@ func TestSubscriptionManager_Subscribe_CanceledContext(t *testing.T) {
 	go func() {
 		time.Sleep(100 * time.Millisecond)
 		cancel()
-	}
+	}()
 
 	start := time.Now()
 
