@@ -200,7 +200,7 @@ KAFKA_TLS_INSECURE_SKIP_VERIFY=true
 
 When a subscriber handler returns an error or panics, GoFr does not commit the message. After a 2 second wait, the same message is delivered to the handler again, and this repeats until the handler returns `nil`. Until then, this instance reads no other messages from that topic. The consumer stays in its group, so other topics, and the partitions that other instances consume, are not affected.
 
-The consumer group's offset is also set back to the failed message, so it is delivered again after a restart too.
+The consumer group's offset is also set back to the failed message, so it is delivered again after a restart too. If the group rebalances while the message is being retried, for example because another instance joins, this instance stops retrying it, and whichever instance now owns its partition reads it from that offset.
 
 To skip a message that can never succeed, such as one that cannot be parsed, log it and return `nil`.
 

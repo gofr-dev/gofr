@@ -3,8 +3,10 @@ package kafka
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -505,7 +507,20 @@ func TestKafkaClient_getNewReader(t *testing.T) {
 
 	reader := k.getNewReader("test")
 
-	assert.NotNil(t, reader)
+	gr, ok := reader.(*groupReader)
+	require.True(t, ok, "a subscriber reader must count its group joins")
+
+	t.Cleanup(func() { _ = gr.Close() })
+
+	// the balancers kafka-go uses by default, in the same order, so the group protocol is unchanged
+	balancers := gr.Config().GroupBalancers
+	require.Len(t, balancers, 2)
+	assert.Equal(t, kafka.RangeGroupBalancer{}.ProtocolName(), balancers[0].ProtocolName())
+	assert.Equal(t, kafka.RoundRobinGroupBalancer{}.ProtocolName(), balancers[1].ProtocolName())
+
+	_, err := balancers[0].UserData()
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), joinCount(reader), "each group join must be counted")
 }
 
 func TestNewKafkaClient(t *testing.T) {
@@ -1063,20 +1078,23 @@ func TestKafkaClient_GetReadContext(t *testing.T) {
 func TestKafkaClient_holdForRetry(t *testing.T) {
 	tests := []struct {
 		desc  string
-		retry map[string]*kafka.Message
-		held  []kafka.Message
-		exp   map[string]*kafka.Message
+		retry map[string]heldMessage
+		held  []heldMessage
+		exp   map[string]heldMessage
 	}{
 		{
 			desc: "a client built without New keeps the message",
-			held: []kafka.Message{{Topic: "orders", Offset: 3}},
-			exp:  map[string]*kafka.Message{"orders": {Topic: "orders", Offset: 3}},
+			held: []heldMessage{{msg: &kafka.Message{Topic: "orders", Offset: 3}, joins: 2}},
+			exp:  map[string]heldMessage{"orders": {msg: &kafka.Message{Topic: "orders", Offset: 3}, joins: 2}},
 		},
 		{
 			desc:  "each topic keeps its own message",
-			retry: map[string]*kafka.Message{"users": {Topic: "users", Offset: 1}},
-			held:  []kafka.Message{{Topic: "orders", Offset: 3}},
-			exp:   map[string]*kafka.Message{"users": {Topic: "users", Offset: 1}, "orders": {Topic: "orders", Offset: 3}},
+			retry: map[string]heldMessage{"users": {msg: &kafka.Message{Topic: "users", Offset: 1}, joins: 1}},
+			held:  []heldMessage{{msg: &kafka.Message{Topic: "orders", Offset: 3}, joins: 2}},
+			exp: map[string]heldMessage{
+				"users":  {msg: &kafka.Message{Topic: "users", Offset: 1}, joins: 1},
+				"orders": {msg: &kafka.Message{Topic: "orders", Offset: 3}, joins: 2},
+			},
 		},
 	}
 
@@ -1084,8 +1102,8 @@ func TestKafkaClient_holdForRetry(t *testing.T) {
 		t.Run(tc.desc, func(t *testing.T) {
 			k := &kafkaClient{retry: tc.retry}
 
-			for i := range tc.held {
-				k.holdForRetry(tc.held[i].Topic, &tc.held[i])
+			for _, held := range tc.held {
+				k.holdForRetry(held.msg.Topic, held)
 			}
 
 			assert.Equal(t, tc.exp, k.retry)
@@ -1140,4 +1158,163 @@ func TestKafkaClient_Subscribe_RedeliverReturnsTheMessageAgain(t *testing.T) {
 	after, err := k.Subscribe(t.Context(), "orders")
 	require.NoError(t, err)
 	assert.Equal(t, []byte("m2"), after.Value, "once committed, the message is not returned again")
+}
+
+// Two readers in one consumer group. A's handler fails on z1 from partition 1, then B joins and the group moves
+// partition 1 to B. A must drop its held copy and read its own partition, and B must read z1 from the rewound offset.
+func TestKafkaClient_Subscribe_HeldMessageLeftToNewOwnerAfterRebalance(t *testing.T) {
+	group := &fakeGroup{
+		log: map[int][]kafka.Message{
+			0: {{Topic: "orders", Partition: 0, Offset: 0, Value: []byte("a0")}},
+			1: {{Topic: "orders", Partition: 1, Offset: 0, Value: []byte("z1")}},
+		},
+		committed: map[int]int64{},
+	}
+
+	readerA := group.newReader()
+	readerA.assign(1, 0)
+
+	a := newGroupTestClient(t, readerA)
+
+	first, err := a.Subscribe(t.Context(), "orders")
+	require.NoError(t, err)
+	require.Equal(t, []byte("z1"), first.Value)
+
+	first.Committer.(interface{ Redeliver() }).Redeliver()
+
+	again, err := a.Subscribe(t.Context(), "orders")
+	require.NoError(t, err)
+	require.Equal(t, []byte("z1"), again.Value, "without a rebalance the held message is retried")
+
+	again.Committer.(interface{ Redeliver() }).Redeliver()
+
+	// B joins: both members join the group again, and partition 1 moves to B.
+	readerB := group.newReader()
+
+	readerA.assign(0)
+	readerB.assign(1)
+
+	b := newGroupTestClient(t, readerB)
+
+	fromA, err := a.Subscribe(t.Context(), "orders")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("a0"), fromA.Value, "A must leave z1 to the partition's new owner and read its own partition")
+
+	fromB, err := b.Subscribe(t.Context(), "orders")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("z1"), fromB.Value, "B must read z1 from the offset Redeliver committed")
+}
+
+// After a rebalance that keeps the partition on the same reader, the held message is dropped, and the reader reads
+// it again from the rewound offset, so it is still retried, once.
+func TestKafkaClient_Subscribe_HeldMessageRereadAfterRebalanceKeepsPartition(t *testing.T) {
+	group := &fakeGroup{
+		log: map[int][]kafka.Message{
+			0: {{Topic: "orders", Partition: 0, Offset: 0, Value: []byte("z0")}, {Topic: "orders", Partition: 0, Offset: 1, Value: []byte("n0")}},
+		},
+		committed: map[int]int64{},
+	}
+
+	reader := group.newReader()
+	reader.assign(0)
+
+	k := newGroupTestClient(t, reader)
+
+	first, err := k.Subscribe(t.Context(), "orders")
+	require.NoError(t, err)
+	require.Equal(t, []byte("z0"), first.Value)
+
+	first.Committer.(interface{ Redeliver() }).Redeliver()
+
+	reader.assign(0)
+
+	again, err := k.Subscribe(t.Context(), "orders")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("z0"), again.Value)
+
+	again.Commit()
+
+	next, err := k.Subscribe(t.Context(), "orders")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("n0"), next.Value, "the message must not be handed out twice")
+}
+
+// fakeGroup is the committed offsets and partition logs of a consumer group, shared by its fake readers.
+type fakeGroup struct {
+	mu        sync.Mutex
+	log       map[int][]kafka.Message
+	committed map[int]int64 // next offset to read, per partition
+}
+
+func (g *fakeGroup) newReader() *fakeGroupReader {
+	return &fakeGroupReader{group: g, joins: new(atomic.Int64)}
+}
+
+// fakeGroupReader is a group reader over a fakeGroup. Like a kafka-go reader, it reads its partitions on from
+// where it fetched, and starts them again from the committed offsets when the group assigns them.
+type fakeGroupReader struct {
+	Reader
+
+	group *fakeGroup
+	joins *atomic.Int64
+	queue []kafka.Message
+}
+
+func (r *fakeGroupReader) joinCount() int64 { return r.joins.Load() }
+
+// assign joins the group again, which calls UserData on the balancer as kafka-go does, and restarts the reader on
+// partitions from the committed offsets.
+func (r *fakeGroupReader) assign(partitions ...int) {
+	_, _ = joinCounter{GroupBalancer: kafka.RangeGroupBalancer{}, joins: r.joins}.UserData()
+
+	r.group.mu.Lock()
+	defer r.group.mu.Unlock()
+
+	r.queue = nil
+
+	for _, p := range partitions {
+		r.queue = append(r.queue, r.group.log[p][r.group.committed[p]:]...)
+	}
+}
+
+func (r *fakeGroupReader) FetchMessage(context.Context) (kafka.Message, error) {
+	if len(r.queue) == 0 {
+		return kafka.Message{}, io.EOF
+	}
+
+	msg := r.queue[0]
+	r.queue = r.queue[1:]
+
+	return msg, nil
+}
+
+func (r *fakeGroupReader) CommitMessages(_ context.Context, msgs ...kafka.Message) error {
+	r.group.mu.Lock()
+	defer r.group.mu.Unlock()
+
+	for i := range msgs {
+		r.group.committed[msgs[i].Partition] = msgs[i].Offset + 1
+	}
+
+	return nil
+}
+
+func newGroupTestClient(t *testing.T, reader Reader) *kafkaClient {
+	t.Helper()
+
+	ctrl := gomock.NewController(t)
+	mockMetrics := NewMockMetrics(ctrl)
+	mockConnection := NewMockConnection(ctrl)
+
+	mockConnection.EXPECT().Controller().Return(kafka.Broker{}, nil).AnyTimes()
+	mockMetrics.EXPECT().IncrementCounter(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+
+	return &kafkaClient{
+		dialer:  &kafka.Dialer{},
+		reader:  map[string]Reader{"orders": reader},
+		conn:    &multiConn{conns: []Connection{mockConnection}},
+		logger:  logging.NewMockLogger(logging.ERROR),
+		config:  Config{ConsumerGroupID: "consumer", Brokers: []string{"kafkabroker"}, OffSet: -1},
+		metrics: mockMetrics,
+	}
 }
