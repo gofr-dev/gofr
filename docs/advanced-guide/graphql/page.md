@@ -181,7 +181,7 @@ GoFr exports several GraphQL-specific metrics, all tagged by `operation_name`, `
 - **`app_graphql_error_total`**: Total operations that resulted in an error (resolver error or validation failure).
 - **`app_graphql_request_duration`**: Histogram of the entire request lifecycle in seconds.
 
-> **Note:** The `operation_name` tag is the `operationName` from the POST body when the query defines an operation of that name. For an anonymous operation it is the first field, such as `user`, when that field is a registered query or mutation. Anything else, including a query that does not parse or that does not define the named operation, is tagged `"unknown"`, so clients cannot create new label values. GraphQL requests are only recorded by the GraphQL-specific metrics above — they are excluded from `app_http_response` to avoid double-counting.
+> **Note:** For a valid named operation, the `operation_name` tag is the client's operation name, the `operationName` from the POST body. For an anonymous operation it is the first field, such as `user`, when that field is a registered query or mutation. Anything else is tagged `"unknown"`: a query that does not parse, an `operationName` the query does not define, or a named operation that fails schema validation. GraphQL requests are only recorded by the GraphQL-specific metrics above — they are excluded from `app_http_response` to avoid double-counting.
 
 ---
 
