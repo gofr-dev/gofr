@@ -3,6 +3,7 @@ package cassandra
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -129,6 +130,7 @@ func Test_Query(t *testing.T) {
 	}
 
 	mockStructSlice := make([]users, 0)
+	mockStructSliceNull := make([]users, 0)
 	mockIntSlice := make([]int, 0)
 	mockStruct := users{}
 	mockInt := 0
@@ -147,11 +149,19 @@ func Test_Query(t *testing.T) {
 		{"success case: struct slice reads every row", &mockStructSlice, func() {
 			mockDeps.mockSession.EXPECT().query(query).Return(mockDeps.mockQuery).Times(1)
 			mockDeps.mockQuery.EXPECT().iter().Return(mockDeps.mockIter).Times(1)
-			mockDeps.mockIter.EXPECT().columns().Return([]gocql.ColumnInfo{{Name: "id"}, {Name: "name"}}).Times(4)
+			mockDeps.mockIter.EXPECT().columns().Return([]gocql.ColumnInfo{{Name: "id"}, {Name: "name"}}).Times(1)
 			mockDeps.mockIter.EXPECT().scan(gomock.Any(), gomock.Any()).
 				DoAndReturn(scanRows([]any{1, "a"}, []any{2, "b"}, []any{3, "c"})).Times(4)
 			mockDeps.mockIter.EXPECT().close().Return(nil).Times(1)
 		}, &[]users{{ID: 1, Name: "a"}, {ID: 2, Name: "b"}, {ID: 3, Name: "c"}}, nil},
+		{"success case: a row does not keep the previous row's values", &mockStructSliceNull, func() {
+			mockDeps.mockSession.EXPECT().query(query).Return(mockDeps.mockQuery).Times(1)
+			mockDeps.mockQuery.EXPECT().iter().Return(mockDeps.mockIter).Times(1)
+			mockDeps.mockIter.EXPECT().columns().Return([]gocql.ColumnInfo{{Name: "id"}, {Name: "name"}}).Times(1)
+			mockDeps.mockIter.EXPECT().scan(gomock.Any(), gomock.Any()).
+				DoAndReturn(scanRows([]any{1, "a"}, []any{2, nil})).Times(3)
+			mockDeps.mockIter.EXPECT().close().Return(nil).Times(1)
+		}, &[]users{{ID: 1, Name: "a"}, {ID: 2}}, nil},
 		{"success case: int slice reads every row", &mockIntSlice, func() {
 			mockDeps.mockSession.EXPECT().query(query).Return(mockDeps.mockQuery).Times(1)
 			mockDeps.mockQuery.EXPECT().iter().Return(mockDeps.mockIter).Times(1)
@@ -207,7 +217,10 @@ func scanRows(rows ...[]any) func(dest ...any) bool {
 		}
 
 		for i, v := range rows[next] {
-			reflect.ValueOf(dest[i]).Elem().Set(reflect.ValueOf(v))
+			// nil leaves the destination untouched, as a scan into a type that ignores NULL does
+			if v != nil {
+				reflect.ValueOf(dest[i]).Elem().Set(reflect.ValueOf(v))
+			}
 		}
 
 		next++
@@ -485,4 +498,89 @@ func Test_HealthCheck_PropagatesContext(t *testing.T) {
 
 	require.NoError(t, err)
 	require.True(t, mockDeps.ctrl.Satisfied(), "health-check query was not executed")
+}
+
+// benchIter is an in-memory iterator, so the benchmark measures the scan loop rather than gomock.
+type benchIter struct {
+	cols []gocql.ColumnInfo
+	rows [][]any
+	next int
+}
+
+func (it *benchIter) columns() []gocql.ColumnInfo { return it.cols }
+
+func (it *benchIter) scan(dest ...any) bool {
+	if it.next == len(it.rows) {
+		return false
+	}
+
+	*dest[0].(*int) = it.rows[it.next][0].(int)
+	*dest[1].(*string) = it.rows[it.next][1].(string)
+	it.next++
+
+	return true
+}
+
+func (*benchIter) close() error { return nil }
+
+type benchQuery struct {
+	query
+
+	it *benchIter
+}
+
+func (q benchQuery) iter() iterator {
+	q.it.next = 0
+
+	return q.it
+}
+
+type benchSession struct {
+	session
+
+	q benchQuery
+}
+
+func (s benchSession) query(string, ...any) query { return s.q }
+
+func Benchmark_QueryStructSlice(b *testing.B) {
+	type user struct {
+		ID   int    `json:"id"`
+		Name string `json:"name"`
+	}
+
+	for _, n := range []int{1, 100} {
+		b.Run(fmt.Sprintf("rows=%d", n), func(b *testing.B) {
+			ctrl := gomock.NewController(b)
+			logger := NewMockLogger(ctrl)
+			logger.EXPECT().Debug(gomock.Any()).AnyTimes()
+			logger.EXPECT().Debugf(gomock.Any(), gomock.Any()).AnyTimes()
+
+			metrics := NewMockMetrics(ctrl)
+			metrics.EXPECT().RecordHistogram(gomock.Any(), "app_cassandra_stats", gomock.Any(), gomock.Any(), gomock.Any(),
+				gomock.Any(), gomock.Any()).AnyTimes()
+
+			rows := make([][]any, n)
+			for i := range rows {
+				rows[i] = []any{i, "name"}
+			}
+
+			client := New(Config{Hosts: "host1", Port: 9042, Keyspace: "ks"})
+			client.UseLogger(logger)
+			client.UseMetrics(metrics)
+			client.cassandra.session = benchSession{q: benchQuery{it: &benchIter{
+				cols: []gocql.ColumnInfo{{Name: "id"}, {Name: "name"}},
+				rows: rows,
+			}}}
+
+			b.ReportAllocs()
+
+			for b.Loop() {
+				var users []user
+				if err := client.Query(&users, "SELECT id, name FROM users"); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 }

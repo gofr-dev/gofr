@@ -205,17 +205,7 @@ func (c *Client) QueryWithCtx(ctx context.Context, dest any, stmt string, values
 
 	switch rv.Kind() {
 	case reflect.Slice:
-		// Scan until the iterator is exhausted. gocql fetches the next page when a scan reaches the end
-		// of the current one, so stopping after the rows of the first page would drop the rest.
-		for {
-			val := reflect.New(rv.Type().Elem())
-
-			if !c.scanRow(iter, val) {
-				break
-			}
-
-			rv = reflect.Append(rv, val.Elem())
-		}
+		rv = c.scanRows(iter, rv)
 
 		if rvo.Elem().CanSet() {
 			rvo.Elem().Set(rv)

@@ -152,17 +152,7 @@ func (c *Client) QueryWithCtx(ctx context.Context, dest any, stmt string, values
 
 	switch rv.Kind() {
 	case reflect.Slice:
-		// Scan until the iterator is exhausted. gocql fetches the next page when a scan reaches the end
-		// of the current one, so stopping after the rows of the first page would drop the rest.
-		for {
-			val := reflect.New(rv.Type().Elem())
-
-			if !c.scanRow(iter, val) {
-				break
-			}
-
-			rv = reflect.Append(rv, val.Elem())
-		}
+		rv = c.scanRows(iter, rv)
 
 		if rvo.Elem().CanSet() {
 			rvo.Elem().Set(rv)
@@ -262,13 +252,27 @@ func toGocqlBatchType(batchType int) (gocql.BatchType, bool) {
 	}
 }
 
-// scanRow scans the next row into val, a pointer to a new element, and reports whether there was one.
-func (c *Client) scanRow(iter iterator, val reflect.Value) bool {
+// scanRows scans every row of iter into the slice rv and returns the grown slice. gocql fetches the next page
+// when a scan reaches the end of the current one, so it scans until the iterator is exhausted; stopping after
+// the rows of the first page would drop the rest. The columns and field pointers are worked out once and every
+// row is scanned into the same element, which is copied into the slice and then zeroed, so the end of the
+// result costs only the final scan that reports no row.
+func (c *Client) scanRows(iter iterator, rv reflect.Value) reflect.Value {
+	val := reflect.New(rv.Type().Elem())
+
+	var dest []any
 	if val.Elem().Kind() == reflect.Struct {
-		return c.rowsToStruct(iter, val)
+		dest = c.getFields(c.getColumnsFromColumnsInfo(iter.columns()), c.getFieldNameIndex(val.Elem()), val.Elem())
+	} else {
+		dest = []any{val.Interface()}
 	}
 
-	return iter.scan(val.Interface())
+	for iter.scan(dest...) {
+		rv = reflect.Append(rv, val.Elem())
+		val.Elem().SetZero()
+	}
+
+	return rv
 }
 
 // rowsToStruct scans the next row into the struct vo, and reports whether there was one.
