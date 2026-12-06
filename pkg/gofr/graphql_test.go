@@ -420,9 +420,9 @@ func TestGraphQL_InvalidRequestIsNotExecuted(t *testing.T) {
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/graphql", bytes.NewBufferString(reqBody))
 	req.Header.Set("Content-Type", "application/json")
 
-	resp := httptest.NewRecorder()
 	require.NoError(t, app.graphqlManager.buildSchema())
 
+	resp := httptest.NewRecorder()
 	gqlManager(t, app).Handle(resp, req)
 
 	var result struct {
