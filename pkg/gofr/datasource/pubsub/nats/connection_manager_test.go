@@ -226,8 +226,8 @@ func startNATSServer(t *testing.T) (s *server.Server, u string) {
 	t.Helper()
 
 	opts := &server.Options{
-		Host:    "127.0.0.1",
-		Port:    -1, // Random available port
+		Host: "127.0.0.1",
+		Port: -1, // Random available port
 	}
 
 	ns, err := server.NewServer(opts)

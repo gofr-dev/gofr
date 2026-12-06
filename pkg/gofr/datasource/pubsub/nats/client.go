@@ -129,6 +129,7 @@ func (c *Client) SubscribeWithHandler(ctx context.Context, subject string, handl
 	}
 
 	consumerName := fmt.Sprintf("%s_%s", c.Config.Consumer, strings.ReplaceAll(subject, ".", "_"))
+
 	cons, err := c.createOrUpdateConsumer(ctx, js, subject, consumerName)
 	if err != nil {
 		return err
