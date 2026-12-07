@@ -70,14 +70,16 @@ func (cmd *cmd) Run(c *container.Container) bool {
 func parseArgs(args []string) (subCommand string, showHelp bool, firstArg string) {
 	subCommand = ""
 	showHelp = false
+	hasCommand, isValueNext := false, false
 
-	for i, a := range args {
+	for _, a := range args {
 		if a == "" {
 			continue // This takes care of cases where subCommand has multiple spaces in between.
 		}
 
 		if a == helpFlagShort || a == helpFlagLong {
 			showHelp = true
+			isValueNext = false
 
 			continue
 		}
@@ -86,12 +88,29 @@ func parseArgs(args []string) (subCommand string, showHelp bool, firstArg string
 			firstArg = a
 		}
 
-		if a[0] != '-' && !cmd2.IsOptionValue(args, i) {
-			subCommand = subCommand + " " + a
+		if a[0] == '-' {
+			isValueNext = takesValue(a, hasCommand)
+
+			continue
 		}
+
+		if isValueNext {
+			isValueNext = false
+
+			continue
+		}
+
+		subCommand = subCommand + " " + a
+		hasCommand = true
 	}
 
 	return subCommand, showHelp, firstArg
+}
+
+func takesValue(option string, hasCommand bool) bool {
+	name := strings.TrimPrefix(strings.TrimPrefix(option, "-"), "-")
+
+	return hasCommand && name != "" && !strings.Contains(name, "=")
 }
 
 // getCommandForError returns the command string to use in error messages.

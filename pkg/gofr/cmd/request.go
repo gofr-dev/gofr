@@ -20,7 +20,6 @@ const (
 	trueString    = "true"
 	helpFlagShort = "-h"
 	helpFlagLong  = "--help"
-	minOptionLen  = 2
 )
 
 // TODO - use statement to parse the request to populate the flags and params.
@@ -38,18 +37,27 @@ func NewRequest(args []string) *Request {
 		argsLen2 = 2
 	)
 
-	for i, arg := range args {
+	pending := ""
+	hasCommand := false
+
+	for _, arg := range args {
 		if arg == "" {
 			continue // This takes cares of cases where command has multiple space in between.
 		}
 
 		if arg[0] != '-' {
-			if name, ok := optionForValue(args, i); ok {
-				r.params[name] = arg
+			if pending == "" {
+				hasCommand = true
+			} else {
+				r.params[pending] = arg
 			}
+
+			pending = ""
 
 			continue
 		}
+
+		pending = ""
 
 		if len(arg) == 1 {
 			continue
@@ -66,6 +74,7 @@ func NewRequest(args []string) *Request {
 		case argsLen1:
 			// Support -t -a etc.
 			r.params[values[0]] = trueString
+			pending = awaitingValue(arg, values[0], hasCommand)
 		case argsLen2:
 			// Support -a=b
 			r.params[values[0]] = values[1]
@@ -75,75 +84,12 @@ func NewRequest(args []string) *Request {
 	return &r
 }
 
-// IsOptionValue reports whether args[i] is the value of the option before it, as in "greet --name Alice".
-// The option must follow a command word, carry no "=" and not be a help flag, so "-v greet" keeps "greet"
-// as the command.
-func IsOptionValue(args []string, i int) bool {
-	_, ok := optionForValue(args, i)
-
-	return ok
-}
-
-func optionForValue(args []string, i int) (string, bool) {
-	if args[i] == "" || args[i][0] == '-' {
-		return "", false
+func awaitingValue(arg, name string, hasCommand bool) string {
+	if !hasCommand || name == "" || arg == helpFlagShort || arg == helpFlagLong {
+		return ""
 	}
 
-	j := previousArg(args, i)
-	if j < 0 {
-		return "", false
-	}
-
-	name, ok := valueTakingOption(args[j])
-	if !ok || !hasCommandWord(args, j) {
-		return "", false
-	}
-
-	return name, true
-}
-
-func previousArg(args []string, i int) int {
-	j := i - 1
-	for j >= 0 && args[j] == "" {
-		j--
-	}
-
-	return j
-}
-
-func valueTakingOption(arg string) (string, bool) {
-	if arg == helpFlagShort || arg == helpFlagLong {
-		return "", false
-	}
-
-	name, ok := optionName(arg)
-	if !ok || name == "" || strings.Contains(name, "=") {
-		return "", false
-	}
-
-	return name, true
-}
-
-func hasCommandWord(args []string, end int) bool {
-	for k := 0; k < end; k++ {
-		if args[k] != "" && args[k][0] != '-' && !IsOptionValue(args, k) {
-			return true
-		}
-	}
-
-	return false
-}
-
-func optionName(arg string) (string, bool) {
-	if len(arg) < minOptionLen || arg[0] != '-' {
-		return "", false
-	}
-
-	if arg[1] == '-' {
-		return arg[2:], true
-	}
-
-	return arg[1:], true
+	return name
 }
 
 // Param returns the value of the parameter for key.

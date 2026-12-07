@@ -92,35 +92,6 @@ func Test_Params_ValuesWithEquals(t *testing.T) {
 	assert.Equal(t, []string{"x=y", "z=w"}, r.Params("q"))
 }
 
-func TestIsOptionValue(t *testing.T) {
-	tests := []struct {
-		name     string
-		args     []string
-		index    int
-		expected bool
-	}{
-		{"value after long option", []string{"greet", "--name", "Alice"}, 2, true},
-		{"value after short option", []string{"greet", "-n", "Alice"}, 2, true},
-		{"command word", []string{"greet", "--name", "Alice"}, 0, false},
-		{"option itself", []string{"greet", "--name", "Alice"}, 1, false},
-		{"empty argument", []string{"greet", "--name", ""}, 2, false},
-		{"word after option before command", []string{"-v", "greet"}, 1, false},
-		{"word after option with equals", []string{"greet", "--env=prod", "extra"}, 2, false},
-		{"word after short help flag", []string{"greet", "-h", "extra"}, 2, false},
-		{"word after long help flag", []string{"greet", "--help", "extra"}, 2, false},
-		{"word after lone dash", []string{"greet", "-", "extra"}, 2, false},
-		{"word after double dash", []string{"greet", "--", "extra"}, 2, false},
-		{"word after another command word", []string{"user", "add"}, 1, false},
-		{"command word after option value", []string{"user", "--name", "Alice", "add"}, 3, false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.expected, IsOptionValue(tt.args, tt.index))
-		})
-	}
-}
-
 func TestNewRequest_OptionParsing(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -231,6 +202,18 @@ func TestNewRequest_OptionParsing(t *testing.T) {
 			args: []string{"greet", "--help", "extra"},
 			expectedParams: map[string]string{
 				"help": trueString,
+			},
+		},
+		{
+			name:           "lone dash does not take next argument",
+			args:           []string{"greet", "-", "Alice"},
+			expectedParams: map[string]string{},
+		},
+		{
+			name: "double dash does not take next argument",
+			args: []string{"greet", "--", "Alice"},
+			expectedParams: map[string]string{
+				"": trueString,
 			},
 		},
 		{

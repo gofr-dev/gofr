@@ -441,6 +441,9 @@ func Test_parseArgs_OptionValues(t *testing.T) {
 		{"flag before subcommand", []string{"-v", "greet"}, " greet"},
 		{"subcommand words around option value", []string{"user", "--name", "Alice", "add"}, " user add"},
 		{"word after option with equals stays in subcommand", []string{"greet", "--env=prod", "extra"}, " greet extra"},
+		{"word after help flag stays in subcommand", []string{"greet", "--name", "--help", "extra"}, " greet extra"},
+		{"word after lone dash stays in subcommand", []string{"greet", "-", "extra"}, " greet extra"},
+		{"word after double dash stays in subcommand", []string{"greet", "--", "extra"}, " greet extra"},
 	}
 
 	for _, tt := range tests {
