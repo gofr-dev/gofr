@@ -90,28 +90,29 @@ func TestKafkaMessage_Redeliver(t *testing.T) {
 			mockReader := NewMockReader(gomock.NewController(t))
 			mockReader.EXPECT().CommitMessages(gomock.Any(), tc.expRewind).Return(tc.commitErr)
 
-			var retried []*kafka.Message
+			client := &kafkaClient{}
 
 			out := testutil.StderrOutputForFunc(func() {
 				k := newKafkaMessage(&tc.msg, mockReader, logging.NewMockLogger(logging.ERROR))
-				k.retry = func(m *kafka.Message) { retried = append(retried, m) }
+				k.client, k.topic, k.joins = client, tc.msg.Topic, 3
 
 				k.Redeliver()
 			})
 
-			assert.Equal(t, []*kafka.Message{&tc.msg}, retried)
+			assert.Equal(t, map[string]heldMessage{tc.msg.Topic: {msg: &tc.msg, joins: 3}}, client.retry,
+				"the message must be handed back with the join count it was fetched at")
 			assert.Contains(t, out, tc.expLog)
 		})
 	}
 }
 
 func TestKafkaMessage_Redeliver_WithoutReader(t *testing.T) {
-	retried := false
+	client := &kafkaClient{}
 
 	k := newKafkaMessage(&kafka.Message{Topic: "orders"}, nil, nil)
-	k.retry = func(*kafka.Message) { retried = true }
+	k.client, k.topic = client, "orders"
 
 	k.Redeliver()
 
-	assert.False(t, retried)
+	assert.Empty(t, client.retry)
 }

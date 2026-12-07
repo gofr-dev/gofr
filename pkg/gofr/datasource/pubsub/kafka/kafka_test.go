@@ -1239,6 +1239,34 @@ func TestKafkaClient_Subscribe_HeldMessageRereadAfterRebalanceKeepsPartition(t *
 	assert.Equal(t, []byte("n0"), next.Value, "the message must not be handed out twice")
 }
 
+// The group rebalances while Subscribe waits in FetchMessage, and the fetch then returns a message of the new
+// assignment. Its handler fails, so it must be retried: the rebalance happened before it was fetched, so it is no
+// reason to drop it, and with no further rebalance nothing else would read it again.
+func TestKafkaClient_Subscribe_RebalanceDuringFetchKeepsTheFailedMessage(t *testing.T) {
+	group := &fakeGroup{
+		log: map[int][]kafka.Message{
+			0: {{Topic: "orders", Partition: 0, Offset: 0, Value: []byte("z0")}, {Topic: "orders", Partition: 0, Offset: 1, Value: []byte("n0")}},
+		},
+		committed: map[int]int64{},
+	}
+
+	reader := group.newReader()
+	reader.assign(0)
+	reader.onFetch = func() { reader.assign(0) }
+
+	k := newGroupTestClient(t, reader)
+
+	first, err := k.Subscribe(t.Context(), "orders")
+	require.NoError(t, err)
+	require.Equal(t, []byte("z0"), first.Value)
+
+	first.Committer.(interface{ Redeliver() }).Redeliver()
+
+	again, err := k.Subscribe(t.Context(), "orders")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("z0"), again.Value, "a message fetched after the rebalance must be retried, not dropped")
+}
+
 // fakeGroup is the committed offsets and partition logs of a consumer group, shared by its fake readers.
 type fakeGroup struct {
 	mu        sync.Mutex
@@ -1258,6 +1286,8 @@ type fakeGroupReader struct {
 	group *fakeGroup
 	joins *atomic.Int64
 	queue []kafka.Message
+	// onFetch, when set, runs once at the start of the next FetchMessage, as a rebalance would while it waits.
+	onFetch func()
 }
 
 func (r *fakeGroupReader) joinCount() int64 { return r.joins.Load() }
@@ -1278,6 +1308,11 @@ func (r *fakeGroupReader) assign(partitions ...int) {
 }
 
 func (r *fakeGroupReader) FetchMessage(context.Context) (kafka.Message, error) {
+	if onFetch := r.onFetch; onFetch != nil {
+		r.onFetch = nil
+		onFetch()
+	}
+
 	if len(r.queue) == 0 {
 		return kafka.Message{}, io.EOF
 	}
@@ -1318,3 +1353,40 @@ func newGroupTestClient(t *testing.T, reader Reader) *kafkaClient {
 		metrics: mockMetrics,
 	}
 }
+
+func BenchmarkKafkaClient_Subscribe(b *testing.B) {
+	ctrl := gomock.NewController(b)
+	mockMetrics := NewMockMetrics(ctrl)
+	mockConnection := NewMockConnection(ctrl)
+
+	mockConnection.EXPECT().Controller().Return(kafka.Broker{}, nil).AnyTimes()
+	mockMetrics.EXPECT().IncrementCounter(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+
+	reader := &repeatReader{msg: kafka.Message{Topic: "orders", Value: []byte(`{"id":1}`)}}
+
+	k := &kafkaClient{
+		dialer:  &kafka.Dialer{},
+		reader:  map[string]Reader{"orders": reader},
+		conn:    &multiConn{conns: []Connection{mockConnection}},
+		logger:  logging.NewMockLogger(logging.ERROR),
+		config:  Config{ConsumerGroupID: "consumer", Brokers: []string{"kafkabroker"}, OffSet: -1},
+		metrics: mockMetrics,
+	}
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		if _, err := k.Subscribe(b.Context(), "orders"); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// repeatReader returns the same message on every fetch.
+type repeatReader struct {
+	Reader
+
+	msg kafka.Message
+}
+
+func (r *repeatReader) FetchMessage(context.Context) (kafka.Message, error) { return r.msg, nil }

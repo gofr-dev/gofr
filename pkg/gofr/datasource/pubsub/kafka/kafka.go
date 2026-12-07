@@ -263,7 +263,7 @@ func (k *kafkaClient) Subscribe(ctx context.Context, topic string) (*pubsub.Mess
 	m.Value = msg.Value
 	m.Topic = topic
 	committer := newKafkaMessage(&msg, reader, k.logger)
-	committer.retry = func(failed *kafka.Message) { k.holdForRetry(topic, heldMessage{msg: failed, joins: joins}) }
+	committer.client, committer.topic, committer.joins = k, topic, joins
 	m.Committer = committer
 
 	end := time.Since(start)

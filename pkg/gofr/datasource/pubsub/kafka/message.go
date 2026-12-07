@@ -12,8 +12,12 @@ type kafkaMessage struct {
 	msg    *kafka.Message
 	reader Reader
 	logger pubsub.Logger
-	// retry hands the message back to the client, so that the next Subscribe on its topic returns it again.
-	retry func(*kafka.Message)
+
+	// client, topic and joins let Redeliver hand the message back to the client, so that the next Subscribe on
+	// topic returns it again. joins is the reader's group join count when the message was fetched.
+	client *kafkaClient
+	topic  string
+	joins  int64
 }
 
 func newKafkaMessage(msg *kafka.Message, reader Reader, logger pubsub.Logger) *kafkaMessage {
@@ -48,7 +52,7 @@ func (kmsg *kafkaMessage) Redeliver() {
 		kmsg.logger.Errorf("unable to reset the kafka offset to redeliver the message: %v", err)
 	}
 
-	if kmsg.retry != nil {
-		kmsg.retry(kmsg.msg)
+	if kmsg.client != nil {
+		kmsg.client.holdForRetry(kmsg.topic, heldMessage{msg: kmsg.msg, joins: kmsg.joins})
 	}
 }
