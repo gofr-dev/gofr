@@ -1,9 +1,9 @@
 module gofr.dev/pkg/gofr/datasource/file/sftp
 
-go 1.26.0
+go 1.27.0
 
 require (
-	github.com/pkg/sftp v1.13.12
+	github.com/pkg/sftp v1.13.13
 	github.com/stretchr/testify v1.12.1
 	go.uber.org/mock v0.6.0
 	gofr.dev v1.63.1
@@ -14,7 +14,7 @@ require (
 	github.com/joho/godotenv v1.5.1 // indirect
 	github.com/kr/fs v0.1.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
-	go.yaml.in/yaml/v3 v3.0.5 // indirect
+	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/sys v0.50.0 // indirect
-	google.golang.org/api v0.311.0 // indirect
+	google.golang.org/api v0.317.0 // indirect
 )
