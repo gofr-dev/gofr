@@ -313,6 +313,8 @@ This feature automatically routes requests to the **primary database** or **read
     -   Write operations (`POST`, `PUT`, `PATCH`, `DELETE`) → Primary
     -   Read operations (`GET`, `HEAD`, `OPTIONS`) → Replicas
 - **Route Configuration**: Force specific routes to always use the primary database for strong consistency
+- **Transactions**: `Begin` and `BeginTxContext` always run on the primary, including read-only transactions
+  (`&sql.TxOptions{ReadOnly: true}`), so a transaction always sees the latest writes
 
 ### Installation
 
