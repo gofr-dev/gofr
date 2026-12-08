@@ -5,7 +5,7 @@ It is built on top of GoFr's standard SQL datasource — it does not reimplement
 SQL behavior — and adds **IAM database authentication** via the
 [Cloud SQL Go Connector](https://github.com/GoogleCloudPlatform/cloud-sql-go-connector).
 
-It supports, with a single `DB_IAM_AUTH` switch and no code change:
+It supports, with a single `DB_AUTH` switch and no code change:
 
 - **IAM database authentication** on the cloud (no static password, no Cloud SQL
   Auth Proxy sidecar) — credentials resolve via Application Default Credentials,
@@ -54,8 +54,9 @@ including query logging, metrics and health checks.
 | `DB_DIALECT`          | `postgres` or `mysql`                                                |
 | `DB_NAME`             | Database name                                                        |
 | `DB_USER`             | IAM principal (SA email without `.gserviceaccount.com`), or DB user  |
-| `DB_IAM_AUTH`         | `true` enables IAM auth; otherwise standard username/password is used |
-| `DB_PASSWORD`         | Only used when `DB_IAM_AUTH` is not `true`                            |
+| `DB_AUTH`             | `iam` enables IAM auth; `password` or unset uses standard username/password. Case-insensitive; any other value makes `Connect` return an error |
+| `DB_IAM_AUTH`         | Deprecated: the older switch. `true` still enables IAM auth, but setting it together with `DB_AUTH=password` is an error |
+| `DB_PASSWORD`         | Only used for username/password auth                                  |
 | `DB_CLOUDSQL_IP_TYPE` | `PUBLIC` (default), `PRIVATE` or `PSC`                                |
 | `DB_MAX_IDLE_CONNECTION` / `DB_MAX_OPEN_CONNECTION` | Pool sizing; zero uses GoFr defaults    |
 | `DB_CONN_MAX_LIFETIME` / `DB_CONN_MAX_IDLE_TIME` | Pool time limits as Go durations such as `30m`; unset means no limit |
@@ -68,8 +69,8 @@ written the way libpq reads it is passed through and arrives decoded — `'x'` a
 ## How it works
 
 `New` returns a `*Connector` that GoFr drives via `AddSQLDB`, which calls its
-`Connect` method. When `DB_IAM_AUTH` is not `true`, `Connect` returns a nil
-connector, so `AddSQLDB` keeps GoFr's standard env-configured SQL datasource
+`Connect` method. When `DB_AUTH` is `password` or unset (and `DB_IAM_AUTH` is not
+`true`), `Connect` returns a nil connector, so `AddSQLDB` keeps GoFr's standard env-configured SQL datasource
 (username/password) untouched. When IAM auth is requested, `Connect` builds a
 `database/sql` `driver.Connector` that dials through the Cloud SQL connector
 (Postgres via pgx, MySQL via go-sql-driver) plus a cleanup that tears down the

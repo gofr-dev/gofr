@@ -70,7 +70,9 @@ func TestNormalizeIPType(t *testing.T) {
 	}
 }
 
-func TestIAMRequested(t *testing.T) {
+// TestAuthMode_LegacyIAMAuth covers how DB_IAM_AUTH alone is parsed: it is the older
+// switch and keeps working.
+func TestAuthMode_LegacyIAMAuth(t *testing.T) {
 	tests := []struct {
 		name  string
 		value string
@@ -89,9 +91,53 @@ func TestIAMRequested(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, iamRequested(fakeConfig{"DB_IAM_AUTH": tc.value}))
+			iam, err := authMode(fakeConfig{"DB_IAM_AUTH": tc.value})
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, iam)
 		})
 	}
+}
+
+// TestAuthMode_DBAuth covers DB_AUTH, alone and with DB_IAM_AUTH. The rule matches
+// GoFr core's dbAuth in pkg/gofr/container/sql_auth.go, whose test table this mirrors;
+// a change to one must be made to the other.
+func TestAuthMode_DBAuth(t *testing.T) {
+	tests := []struct {
+		name      string
+		dbAuth    string
+		legacyIAM string
+		wantIAM   bool
+		wantErr   error
+	}{
+		{name: "unset means password", wantIAM: false},
+		{name: "password", dbAuth: "password", wantIAM: false},
+		{name: "password mixed case and padded", dbAuth: " Password ", wantIAM: false},
+		{name: "iam", dbAuth: "iam", wantIAM: true},
+		{name: "iam mixed case and padded", dbAuth: " IAM ", wantIAM: true},
+		{name: "iam with legacy true", dbAuth: "iam", legacyIAM: "true", wantIAM: true},
+		{name: "iam with legacy false", dbAuth: "iam", legacyIAM: "false", wantIAM: true},
+		{name: "password with legacy false", dbAuth: "password", legacyIAM: "false", wantIAM: false},
+		{name: "password with legacy true conflicts", dbAuth: "password", legacyIAM: "true", wantErr: errConflictingDBAuth},
+		{name: "unsupported value", dbAuth: "oauth", wantErr: errUnsupportedDBAuth},
+		{name: "unsupported value with legacy true", dbAuth: "oauth", legacyIAM: "true", wantErr: errUnsupportedDBAuth},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			iam, err := authMode(fakeConfig{"DB_AUTH": tc.dbAuth, "DB_IAM_AUTH": tc.legacyIAM})
+
+			require.ErrorIs(t, err, tc.wantErr)
+			assert.Equal(t, tc.wantIAM, iam)
+		})
+	}
+}
+
+func TestAuthMode_UnsupportedNamesValue(t *testing.T) {
+	_, err := authMode(fakeConfig{"DB_AUTH": " OAuth "})
+
+	require.ErrorIs(t, err, errUnsupportedDBAuth)
+	assert.Contains(t, err.Error(), `"OAuth"`, "the error names the value as written, trimmed")
 }
 
 func TestParseSettings(t *testing.T) {
@@ -244,11 +290,17 @@ func TestNew(t *testing.T) {
 // connector (and nil cleanup/error), signaling App.AddSQLDB to keep GoFr's standard
 // env-configured SQL connection.
 func TestConnector_Connect_Defers(t *testing.T) {
-	connector, cleanup, err := New(fakeConfig{"DB_IAM_AUTH": "false"}).Connect()
+	for _, conf := range []fakeConfig{
+		{"DB_IAM_AUTH": "false"},
+		{"DB_AUTH": "password"},
+		{},
+	} {
+		connector, cleanup, err := New(conf).Connect()
 
-	require.NoError(t, err)
-	assert.Nil(t, connector, "non-IAM Connect must not build a connector")
-	assert.Nil(t, cleanup)
+		require.NoError(t, err, "%v", conf)
+		assert.Nil(t, connector, "non-IAM Connect must not build a connector: %v", conf)
+		assert.Nil(t, cleanup, "%v", conf)
+	}
 }
 
 // TestConnector_Connect_IAMValidation verifies the IAM path validates configuration
@@ -269,6 +321,22 @@ func TestConnector_Connect_IAMValidation(t *testing.T) {
 			name:    "missing instance connection name",
 			configs: fakeConfig{"DB_IAM_AUTH": "true", "DB_DIALECT": "postgres"},
 			wantErr: errMissingInstance,
+		},
+		{
+			// Reaching the DB_HOST check proves DB_AUTH=iam alone takes the IAM path.
+			name:    "DB_AUTH=iam takes the IAM path",
+			configs: fakeConfig{"DB_AUTH": "iam", "DB_DIALECT": "postgres"},
+			wantErr: errMissingInstance,
+		},
+		{
+			name:    "DB_AUTH=password conflicts with DB_IAM_AUTH=true",
+			configs: fakeConfig{"DB_AUTH": "password", "DB_IAM_AUTH": "true", "DB_DIALECT": "postgres", "DB_HOST": "p:r:i"},
+			wantErr: errConflictingDBAuth,
+		},
+		{
+			name:    "unsupported DB_AUTH",
+			configs: fakeConfig{"DB_AUTH": "oauth", "DB_DIALECT": "postgres", "DB_HOST": "p:r:i"},
+			wantErr: errUnsupportedDBAuth,
 		},
 	}
 
