@@ -6,7 +6,7 @@ require (
 	github.com/pkg/sftp v1.13.13
 	github.com/stretchr/testify v1.12.1
 	go.uber.org/mock v0.6.0
-	gofr.dev v1.63.1
+	gofr.dev v1.64.0
 	golang.org/x/crypto v0.59.0
 )
 
