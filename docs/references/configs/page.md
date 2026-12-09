@@ -55,7 +55,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  METRICS_PORT
--  Port on which the application exposes the Prometheus pull endpoint. Set to 0 to disable it (e.g. push-only serverless).
+-  Port of the internal metrics server: the Prometheus pull endpoint (`/metrics`), pprof (`/debug/pprof`) and the detailed health map (`/health`). Set to 0 to disable it (e.g. push-only serverless).
 -  2121
 
 ---
@@ -230,7 +230,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  HEALTH_CACHE_TTL
--  How long a health result may be served without re-checking the backends, as a duration (`5s`, `10s`, `1m`). Unset, `0` or `disabled` turns caching off, which is the default: within a TTL a recovered backend still reports DOWN and a failed one still reports UP, so it is a trade to opt into rather than inherit.
+-  How long a health result may be served without re-checking the backends, as a duration (`5s`, `10s`, `1m`). Unset, `0` or `disabled` turns caching off, which is the default: within a TTL a recovered backend still reports DOWN and a failed one still reports UP, so it is a trade to opt into rather than inherit. One exception: while this is unset, `/health` on the metrics server (`METRICS_PORT`) caches for `5s`; set `0` or `disabled` to turn that off too.
 -  disabled
 
 ---
@@ -331,7 +331,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  DB_HOST
--  Hostname of the database server.
+-  Hostname of the database server. Required for every dialect except sqlite: if it is empty, GoFr logs an error and SQL is not initialized.
 
 ---
 
@@ -351,6 +351,12 @@ This document lists all the configuration options supported by the GoFr framewor
 
 ---
 
+-  DB_AUTH
+-  How GoFr authenticates to the database. **password** uses DB_USER and DB_PASSWORD (an empty password is allowed, e.g. for trust authentication in local development). **iam** means a connector module supplies the connection through `app.AddSQLDB`; GoFr then does not open a connection from the DB_* config at startup, and `ctx.SQL` stays unset until `app.AddSQLDB` is called. Any other value logs an error and SQL is not initialized. **iam** is not supported for SQLite. `DB_IAM_AUTH=true`, which the cloudsql module reads, is also treated as **iam**; combining it with `DB_AUTH=password` logs an error and SQL is not initialized. The `gofr.dev/pkg/gofr/datasource/cloudsql` module selects IAM from `DB_IAM_AUTH=true`, not from `DB_AUTH`, so set `DB_IAM_AUTH=true` when you use it. If the connector supplies no connection and none was opened from the DB_* config, `app.AddSQLDB` logs an error.
+-  password
+
+---
+
 -  DB_NAME
 -  Name of the database to use.
 
@@ -365,6 +371,19 @@ This document lists all the configuration options supported by the GoFr framewor
 -  DB_MAX_OPEN_CONNECTION
 -  Number of maximum connections which can be used with database.
 -  0 (unlimited)
+
+---
+
+-  DB_CONN_MAX_LIFETIME
+-  Longest a database connection may be reused before it is closed, as a Go duration such as `30m` or `1h`. Set it below the idle or age limit of any proxy, load balancer or managed database in front of the database, so connections are recycled before the other side drops them. A negative or unparsable value logs a warning and is ignored.
+-  0 (connections are never closed for age)
+
+---
+
+-  DB_CONN_MAX_IDLE_TIME
+-  Longest a database connection may sit unused in the pool before it is closed, as a Go duration such as `5m`. A negative or unparsable value logs a warning and is ignored.
+-  0 (idle connections are never closed for age)
+
 ---
 
 -  DB_CONNECT_TIMEOUT
