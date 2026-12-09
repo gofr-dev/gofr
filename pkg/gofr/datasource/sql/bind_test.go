@@ -20,6 +20,14 @@ func Test_BindType(t *testing.T) {
 			expected: DOLLAR,
 		},
 		{
+			dialect:  supabaseDialect,
+			expected: DOLLAR,
+		},
+		{
+			dialect:  cockroachDB,
+			expected: DOLLAR,
+		},
+		{
 			dialect:  "any-other-dialect",
 			expected: UNKNOWN,
 		},
@@ -76,6 +84,16 @@ func Test_Quote(t *testing.T) {
 		{
 			name:     "Postgres quote",
 			dialect:  dialectPostgres,
+			expected: quoteDouble,
+		},
+		{
+			name:     "Supabase quote",
+			dialect:  supabaseDialect,
+			expected: quoteDouble,
+		},
+		{
+			name:     "CockroachDB quote",
+			dialect:  cockroachDB,
 			expected: quoteDouble,
 		},
 		{
