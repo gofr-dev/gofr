@@ -563,6 +563,17 @@ func TestFailWriter(t *testing.T) {
 	}
 }
 
+// A write that cannot start is reported by Create itself, not only by the returned file's
+// Write and Close (#3146).
+func TestCreate_WriterStartErrorReturnsError(t *testing.T) {
+	fs := &file.CommonFileSystem{Provider: &storageAdapter{}}
+
+	f, err := fs.Create("")
+	require.ErrorIs(t, err, errEmptyObjectName)
+	require.NotNil(t, f)
+	require.ErrorIs(t, f.Close(), errEmptyObjectName)
+}
+
 // TestBytesReadSeekCloser_Read_Success tests successful read operation.
 func TestBytesReadSeekCloser_Read_Success(t *testing.T) {
 	brsc := &bytesReadSeekCloser{data: []byte("hello world")}

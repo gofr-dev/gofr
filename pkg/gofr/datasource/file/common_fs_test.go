@@ -696,6 +696,60 @@ func TestCommonFileSystem_Create_Success(t *testing.T) {
 	assert.NotNil(t, f)
 }
 
+// A provider whose NewWriter cannot start a write returns a writer that reports the error
+// from Err() (#3146). Every call that opens a file for writing returns that error, together
+// with a file whose Write and Close return it too, so code that ignores the error does not
+// dereference a nil File.
+func TestCommonFileSystem_WriterStartError(t *testing.T) {
+	errStart := fmt.Errorf("cannot start write: %w", os.ErrPermission)
+
+	tests := []struct {
+		name string
+		open func(fs *CommonFileSystem) (File, error)
+	}{
+		{"Create", func(fs *CommonFileSystem) (File, error) { return fs.Create("out.txt") }},
+		{"CreateWithOptions", func(fs *CommonFileSystem) (File, error) {
+			return fs.CreateWithOptions(t.Context(), "out.txt", nil)
+		}},
+		{"OpenFile O_CREATE", func(fs *CommonFileSystem) (File, error) {
+			return fs.OpenFile("out.txt", os.O_CREATE|os.O_WRONLY, 0)
+		}},
+		{"OpenFile O_TRUNC", func(fs *CommonFileSystem) (File, error) {
+			return fs.OpenFile("out.txt", os.O_TRUNC|os.O_WRONLY, 0)
+		}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, mockProvider, fs := setupCommonFS(t)
+
+			mockProvider.EXPECT().
+				NewWriter(gomock.Any(), "out.txt").
+				Return(&failWriter{err: errStart})
+
+			f, err := tc.open(fs)
+			require.ErrorIs(t, err, errStart)
+			require.NotNil(t, f)
+
+			_, writeErr := f.Write([]byte("x"))
+			require.ErrorIs(t, writeErr, errStart)
+			require.ErrorIs(t, f.Close(), errStart)
+		})
+	}
+}
+
+func TestCommonFileSystem_Create_NilWriter(t *testing.T) {
+	_, mockProvider, fs := setupCommonFS(t)
+
+	mockProvider.EXPECT().
+		NewWriter(gomock.Any(), "out.txt").
+		Return(nil)
+
+	f, err := fs.Create("out.txt")
+	require.ErrorIs(t, err, errWriterNil)
+	assert.Nil(t, f)
+}
+
 func TestCommonFileSystem_Open_Success(t *testing.T) {
 	ctrl, mockProvider, fs := setupCommonFS(t)
 	defer ctrl.Finish()
