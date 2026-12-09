@@ -57,8 +57,9 @@ func (l *localFileSystem) Connect() {
 // every write-only open truncates. The local store calls the os package directly instead.
 
 // Create creates or truncates the named file like os.Create, creating missing parent
-// directories first. As before, a failure is reported by the returned File: its Write
-// and Close return the error, and Create itself returns nil.
+// directories first. If the file cannot be created, Create returns the error together
+// with a non-nil File whose Write and Close return it too, so code that ignores the
+// error does not dereference a nil File.
 func (l *localFileSystem) Create(name string) (File, error) {
 	startTime := time.Now()
 
@@ -66,7 +67,7 @@ func (l *localFileSystem) Create(name string) (File, error) {
 	l.observe(OpCreate, name, startTime, err, fmt.Sprintf("Created %q for writing", name))
 
 	if err != nil {
-		return l.failedFile(name, err), nil
+		return l.failedFile(name, err), err
 	}
 
 	return l.newFile(f, os.O_WRONLY), nil
@@ -78,7 +79,7 @@ func (l *localFileSystem) Open(name string) (File, error) {
 	startTime := time.Now()
 
 	f, err := os.Open(name)
-	l.observe(OpOpen, name, startTime, err, fmt.Sprintf("Opened %q for reading", name))
+	l.observeOpen(OpOpen, name, startTime, err, fmt.Sprintf("Opened %q for reading", name))
 
 	if err != nil {
 		return nil, notFound(err)
@@ -94,14 +95,14 @@ func (l *localFileSystem) Open(name string) (File, error) {
 // If a file opened for writing cannot be opened, OpenFile returns the error together
 // with a non-nil File whose Write and Close return that error too. The non-nil File is
 // deliberate: as with Create, code that ignores the error gets it from Write and Close
-// instead of a nil pointer panic. Unlike Create, the error is also returned, so that an
-// O_CREATE|O_EXCL open, as used for a lock file, reports a file that already exists.
+// instead of a nil pointer panic. The error is also returned, so that an O_CREATE|O_EXCL
+// open, as used for a lock file, reports a file that already exists.
 // A failed read-only open returns a nil File.
 func (l *localFileSystem) OpenFile(name string, flag int, perm os.FileMode) (File, error) {
 	startTime := time.Now()
 
 	f, err := openFile(name, flag, perm)
-	l.observe(OpOpenFile, name, startTime, err, fmt.Sprintf("Opened %q with flags %d", name, flag))
+	l.observeOpen(OpOpenFile, name, startTime, err, fmt.Sprintf("Opened %q with flags %d", name, flag))
 
 	if err != nil {
 		return l.failedOpen(name, flag, notFound(err))
@@ -138,6 +139,17 @@ func (l *localFileSystem) Rename(oldname, newname string) error {
 // observe records an operation of the local store like CommonFileSystem.Observe.
 func (l *localFileSystem) observe(operation, name string, startTime time.Time, err error, successMsg string) {
 	st, msg := outcome(operation, name, err, successMsg)
+	l.Observe(operation, startTime, &st, &msg)
+}
+
+// observeOpen records an open like observe, except that a missing file is NOT_FOUND, as
+// CommonFileSystem.Open and Stat record it, so dashboards don't count misses as failures.
+func (l *localFileSystem) observeOpen(operation, name string, startTime time.Time, err error, successMsg string) {
+	st, msg := outcome(operation, name, err, successMsg)
+	if st == StatusError {
+		st = missingStatus(err)
+	}
+
 	l.Observe(operation, startTime, &st, &msg)
 }
 
@@ -488,5 +500,10 @@ func (f *failWriter) Write([]byte) (int, error) {
 }
 
 func (f *failWriter) Close() error {
+	return f.err
+}
+
+// Err returns the error, so that CommonFileSystem returns it from Create at once.
+func (f *failWriter) Err() error {
 	return f.err
 }

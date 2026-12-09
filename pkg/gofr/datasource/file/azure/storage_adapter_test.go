@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -560,6 +561,17 @@ func TestFailWriter(t *testing.T) {
 			assert.ErrorIs(t, err, tt.closeErr)
 		})
 	}
+}
+
+// A write that cannot start is reported by Create itself, not only by the returned file's
+// Write and Close (#3146).
+func TestCreate_WriterStartErrorReturnsError(t *testing.T) {
+	fs := &file.CommonFileSystem{Provider: &storageAdapter{}}
+
+	f, err := fs.Create("")
+	require.ErrorIs(t, err, errEmptyObjectName)
+	require.NotNil(t, f)
+	require.ErrorIs(t, f.Close(), errEmptyObjectName)
 }
 
 // TestBytesReadSeekCloser_Read_Success tests successful read operation.
@@ -2590,7 +2602,7 @@ func newPlainShareClient(t *testing.T, serverURL string) *share.Client {
 func statusHandler(status int, errorCode string) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		if errorCode != "" {
-			w.Header().Set("x-ms-error-code", errorCode)
+			w.Header().Set("X-Ms-Error-Code", errorCode)
 		}
 
 		w.WriteHeader(status)
@@ -2847,4 +2859,36 @@ func TestStorageAdapter_SetShareClient_KeepsExisting(t *testing.T) {
 	a.setShareClient(newPlainShareClient(t, "http://127.0.0.1:2"))
 
 	assert.Same(t, first, a.shareClient)
+}
+
+func TestStorageAdapter_StatObject_MissingStatus(t *testing.T) {
+	tests := []struct {
+		name         string
+		status       int
+		errorCode    string
+		objectName   string
+		wantNotExist bool
+	}{
+		{name: "missing file", status: http.StatusNotFound, errorCode: "ResourceNotFound", objectName: "a.txt", wantNotExist: true},
+		{name: "missing parent", status: http.StatusNotFound, errorCode: "ParentNotFound", objectName: "d/a.txt", wantNotExist: true},
+		{name: "missing directory", status: http.StatusNotFound, errorCode: "ResourceNotFound", objectName: "d/", wantNotExist: true},
+		{name: "file auth failure", status: http.StatusForbidden, errorCode: "AuthorizationFailure", objectName: "a.txt"},
+		{name: "directory auth failure", status: http.StatusForbidden, errorCode: "AuthorizationFailure", objectName: "d/"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(statusHandler(tt.status, tt.errorCode))
+			defer srv.Close()
+
+			adapter := &storageAdapter{cfg: &Config{ShareName: "testshare"}, shareClient: newPlainShareClient(t, srv.URL)}
+
+			info, err := adapter.StatObject(t.Context(), tt.objectName)
+
+			require.Error(t, err)
+			assert.Nil(t, info)
+			assert.Equal(t, tt.wantNotExist, errors.Is(err, os.ErrNotExist))
+			assert.Equal(t, tt.wantNotExist, errors.Is(err, errObjectNotFound))
+		})
+	}
 }

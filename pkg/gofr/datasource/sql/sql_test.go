@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -156,6 +157,44 @@ func TestNewSQL_DialectLogs(t *testing.T) {
 	}
 }
 
+// NewSQL opens whatever connection its config describes and ignores DB_AUTH: the
+// container decides whether to call it. dbresolver calls NewSQL for each replica with
+// the app's config, so a replica with its own user and password must still open when
+// the primary uses DB_AUTH=iam.
+func TestNewSQL_IgnoresDBAuth(t *testing.T) {
+	testCases := []struct {
+		desc      string
+		auth      string
+		legacyIAM string
+	}{
+		{desc: "iam", auth: "iam"},
+		{desc: "legacy flag", legacyIAM: "true"},
+		{desc: "unknown value", auth: "token"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			conf := map[string]string{
+				"DB_DIALECT":  sqlite,
+				"DB_NAME":     filepath.Join(t.TempDir(), "t.db"),
+				"DB_AUTH":     tc.auth,
+				"DB_IAM_AUTH": tc.legacyIAM,
+			}
+
+			var db *DB
+
+			testutil.StderrOutputForFunc(func() {
+				testutil.StdoutOutputForFunc(func() {
+					db = NewSQL(config.NewMockConfig(conf), logging.NewLogger(logging.DEBUG), newConnectorMetrics(t))
+				})
+			})
+
+			require.NotNil(t, db)
+			require.NoError(t, db.Close())
+		})
+	}
+}
+
 func TestNewSQL_GetDBDialect(t *testing.T) {
 	ctrl := gomock.NewController(t)
 
@@ -266,6 +305,40 @@ func TestSQL_ConfigCases(t *testing.T) {
 		configs := getDBConfig(mockConfig)
 
 		assert.Equal(t, expectedConfig, configs)
+	}
+}
+
+func TestGetConnDuration(t *testing.T) {
+	testCases := []struct {
+		desc     string
+		value    string
+		want     time.Duration
+		wantWarn bool
+	}{
+		{desc: "unset means no limit", value: "", want: 0},
+		{desc: "zero means no limit", value: "0", want: 0},
+		{desc: "minutes", value: "30m", want: 30 * time.Minute},
+		{desc: "padded value", value: " 1h30m ", want: 90 * time.Minute},
+		{desc: "negative is ignored", value: "-5m", want: 0, wantWarn: true},
+		{desc: "missing unit is ignored", value: "30", want: 0, wantWarn: true},
+		{desc: "garbage is ignored", value: "soon", want: 0, wantWarn: true},
+		{desc: "under one second is applied with a warning", value: "1ns", want: time.Nanosecond, wantWarn: true},
+		{desc: "one second has no warning", value: "1s", want: time.Second},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			var got time.Duration
+
+			out := testutil.StdoutOutputForFunc(func() {
+				got = getConnDuration("DB_CONN_MAX_LIFETIME",
+					config.NewMockConfig(map[string]string{"DB_CONN_MAX_LIFETIME": tc.value}),
+					logging.NewMockLogger(logging.WARN))
+			})
+
+			assert.Equal(t, tc.want, got)
+			assert.Equal(t, tc.wantWarn, strings.Contains(out, "DB_CONN_MAX_LIFETIME"))
+		})
 	}
 }
 
@@ -478,6 +551,249 @@ func TestSQL_getDBConnectionString_MySQLTLSParam(t *testing.T) {
 
 			require.NoError(t, err)
 			assert.Equal(t, tc.expOut, connString)
+		})
+	}
+}
+
+//nolint:gochecknoglobals // table kept out of the test body so the test stays within funlen.
+var postgresQuotingTestCases = []struct {
+	desc    string
+	configs *DBConfig
+	expOut  string
+}{
+	{
+		desc: "password with a space is quoted",
+		configs: &DBConfig{
+			Dialect: "postgres", HostName: "host", User: "user", Password: "p@ss w0rd",
+			Port: "3201", Database: "test", SSLMode: "disable",
+		},
+		expOut: "host=host port=3201 user=user password='p@ss w0rd' dbname=test sslmode=disable",
+	},
+	{
+		desc: "password with a tab is quoted",
+		configs: &DBConfig{
+			Dialect: "postgres", HostName: "host", User: "user", Password: "p@ss\tword",
+			Port: "3201", Database: "test", SSLMode: "disable",
+		},
+		expOut: "host=host port=3201 user=user password='p@ss\tword' dbname=test sslmode=disable",
+	},
+	{
+		desc: "password with a newline is quoted",
+		configs: &DBConfig{
+			Dialect: "postgres", HostName: "host", User: "user", Password: "p@ss\nword",
+			Port: "3201", Database: "test", SSLMode: "disable",
+		},
+		expOut: "host=host port=3201 user=user password='p@ss\nword' dbname=test sslmode=disable",
+	},
+	{
+		desc: "password with a non-breaking space is quoted",
+		configs: &DBConfig{
+			Dialect: "postgres", HostName: "host", User: "user", Password: "p@ss\u00a0word",
+			Port: "3201", Database: "test", SSLMode: "disable",
+		},
+		expOut: "host=host port=3201 user=user password='p@ss\u00a0word' dbname=test sslmode=disable",
+	},
+	{
+		desc: "password with an equals sign needs no quoting",
+		configs: &DBConfig{
+			Dialect: "postgres", HostName: "host", User: "user", Password: "p=ss=word",
+			Port: "3201", Database: "test", SSLMode: "disable",
+		},
+		expOut: "host=host port=3201 user=user password=p=ss=word dbname=test sslmode=disable",
+	},
+	{
+		desc: "password with a backslash is quoted and escaped",
+		configs: &DBConfig{
+			Dialect: "postgres", HostName: "host", User: "user", Password: `ab\cd`,
+			Port: "3201", Database: "test", SSLMode: "disable",
+		},
+		expOut: `host=host port=3201 user=user password='ab\\cd' dbname=test sslmode=disable`,
+	},
+	{
+		desc: "password with a single quote is quoted and escaped",
+		configs: &DBConfig{
+			Dialect: "postgres", HostName: "host", User: "user", Password: "a'b",
+			Port: "3201", Database: "test", SSLMode: "disable",
+		},
+		expOut: `host=host port=3201 user=user password='a\'b' dbname=test sslmode=disable`,
+	},
+	{
+		desc: "password with all three characters at once",
+		configs: &DBConfig{
+			Dialect: "postgres", HostName: "host", User: "user", Password: `p \'s w0rd`,
+			Port: "3201", Database: "test", SSLMode: "disable",
+		},
+		expOut: `host=host port=3201 user=user password='p \\\'s w0rd' dbname=test sslmode=disable`,
+	},
+	{
+		desc: "every field goes through the rule, port and sslmode included",
+		configs: &DBConfig{
+			Dialect: "cockroachdb", HostName: "db host", User: "us er", Password: "p'w",
+			Port: "26257", Database: "db name", SSLMode: "require",
+		},
+		expOut: "host='db host' port=26257 user='us er' password='p\\'w' dbname='db name' sslmode=require",
+	},
+	{
+		desc: "empty password is quoted as an empty value",
+		configs: &DBConfig{
+			Dialect: "supabase", HostName: "host", User: "user", Password: "",
+			Port: "3201", Database: "test", SSLMode: "disable",
+		},
+		expOut: "host=host port=3201 user=user password='' dbname=test sslmode=disable",
+	},
+	{
+		desc: "values without special characters are left untouched",
+		configs: &DBConfig{
+			Dialect: "postgres", HostName: "host", User: "user", Password: "p@ssw0rd",
+			Port: "3201", Database: "test", SSLMode: "disable",
+		},
+		expOut: "host=host port=3201 user=user password=p@ssw0rd dbname=test sslmode=disable",
+	},
+	{
+		desc: "password already wrapped in single quotes is left alone",
+		configs: &DBConfig{
+			Dialect: "postgres", HostName: "host", User: "user", Password: `'p@ss w0rd'`,
+			Port: "3201", Database: "test", SSLMode: "disable",
+		},
+		expOut: `host=host port=3201 user=user password='p@ss w0rd' dbname=test sslmode=disable`,
+	},
+	{
+		desc: "quoted password with an escaped quote is left alone",
+		configs: &DBConfig{
+			Dialect: "postgres", HostName: "host", User: "user", Password: `'a\'b'`,
+			Port: "3201", Database: "test", SSLMode: "disable",
+		},
+		expOut: `host=host port=3201 user=user password='a\'b' dbname=test sslmode=disable`,
+	},
+	{
+		desc: "password with a doubled backslash is left alone",
+		configs: &DBConfig{
+			Dialect: "postgres", HostName: "host", User: "user", Password: `ab\\cd`,
+			Port: "3201", Database: "test", SSLMode: "disable",
+		},
+		expOut: `host=host port=3201 user=user password=ab\\cd dbname=test sslmode=disable`,
+	},
+	{
+		desc: "password with an escaped space is left alone",
+		configs: &DBConfig{
+			Dialect: "postgres", HostName: "host", User: "user", Password: `p@ss\ w0rd`,
+			Port: "3201", Database: "test", SSLMode: "disable",
+		},
+		expOut: `host=host port=3201 user=user password=p@ss\ w0rd dbname=test sslmode=disable`,
+	},
+	{
+		desc: "unbalanced quote is not taken for a quoted value",
+		configs: &DBConfig{
+			Dialect: "postgres", HostName: "host", User: "user", Password: `'abc`,
+			Port: "3201", Database: "test", SSLMode: "disable",
+		},
+		expOut: `host=host port=3201 user=user password='\'abc' dbname=test sslmode=disable`,
+	},
+	{
+		desc: "quoted value ending in a bare backslash is escaped again",
+		configs: &DBConfig{
+			Dialect: "postgres", HostName: "host", User: "user", Password: `'abc\'`,
+			Port: "3201", Database: "test", SSLMode: "disable",
+		},
+		expOut: `host=host port=3201 user=user password='\'abc\\\'' dbname=test sslmode=disable`,
+	},
+	{
+		desc: "password with an escaped quote is left alone",
+		configs: &DBConfig{
+			Dialect: "postgres", HostName: "host", User: "user", Password: `\'abc`,
+			Port: "3201", Database: "test", SSLMode: "disable",
+		},
+		expOut: `host=host port=3201 user=user password=\'abc dbname=test sslmode=disable`,
+	},
+	{
+		desc: "password with an escaped quote inside a word is left alone",
+		configs: &DBConfig{
+			Dialect: "postgres", HostName: "host", User: "user", Password: `it\'s`,
+			Port: "3201", Database: "test", SSLMode: "disable",
+		},
+		expOut: `host=host port=3201 user=user password=it\'s dbname=test sslmode=disable`,
+	},
+	{
+		desc: "leading quote with an escaped pair is quoted, not passed through",
+		configs: &DBConfig{
+			Dialect: "postgres", HostName: "host", User: "user", Password: `'a\\b`,
+			Port: "3201", Database: "test", SSLMode: "disable",
+		},
+		expOut: `host=host port=3201 user=user password='\'a\\\\b' dbname=test sslmode=disable`,
+	},
+}
+
+func TestSQL_getDBConnectionString_PostgresQuoting(t *testing.T) {
+	for _, tc := range postgresQuotingTestCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			connString, err := getDBConnectionString(tc.configs)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.expOut, connString)
+		})
+	}
+}
+
+// TestSQL_getDBConnectionString_PostgresParsedBack runs the connection string through the
+// parser lib/pq itself uses, so the quoting is checked against something other than our own
+// expectation, and asserts the values survive the trip.
+func TestSQL_getDBConnectionString_PostgresParsedBack(t *testing.T) {
+	configs := &DBConfig{
+		Dialect: "postgres", HostName: "db host", User: "us er", Password: "p@ss w0rd\t'\\=",
+		Port: "55000", Database: "db name", SSLMode: "disable",
+	}
+
+	unquoted := fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=%s",
+		configs.HostName, configs.Port, configs.User, configs.Password, configs.Database, configs.SSLMode)
+
+	_, err := pq.NewConfig(unquoted)
+	require.Error(t, err, "a value with a space should not survive the lib/pq parser as it is")
+
+	connString, err := getDBConnectionString(configs)
+	require.NoError(t, err)
+
+	parsed, err := pq.NewConfig(connString)
+	require.NoError(t, err, "lib/pq rejected the quoted connection string: %s", connString)
+
+	assert.Equal(t, configs.HostName, parsed.Host)
+	assert.Equal(t, configs.User, parsed.User)
+	assert.Equal(t, configs.Password, parsed.Password)
+	assert.Equal(t, configs.Database, parsed.Database)
+	assert.Equal(t, configs.Port, fmt.Sprint(parsed.Port))
+	assert.Equal(t, configs.SSLMode, string(parsed.SSLMode))
+}
+
+// TestSQL_getDBConnectionString_PostgresHandEncoded checks that values already quoted or
+// escaped by hand go out untouched and lib/pq reads back what those .env files used to get.
+func TestSQL_getDBConnectionString_PostgresHandEncoded(t *testing.T) {
+	testCases := []struct {
+		desc      string
+		password  string
+		expParsed string
+	}{
+		{desc: "quoted", password: `'p@ss w0rd'`, expParsed: "p@ss w0rd"},
+		{desc: "quoted with an escaped quote", password: `'a\'b'`, expParsed: "a'b"},
+		{desc: "doubled backslash", password: `ab\\cd`, expParsed: `ab\cd`},
+		{desc: "escaped space", password: `p@ss\ w0rd`, expParsed: "p@ss w0rd"},
+		{desc: "escaped quote", password: `\'abc`, expParsed: "'abc"},
+		{desc: "escaped quote inside a word", password: `it\'s`, expParsed: "it's"},
+		{desc: "leading quote with a doubled backslash", password: `'a\\b`, expParsed: `'a\\b`},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			configs := &DBConfig{
+				Dialect: "postgres", HostName: "host", User: "user", Password: tc.password,
+				Port: "3201", Database: "test", SSLMode: "disable",
+			}
+
+			connString, err := getDBConnectionString(configs)
+			require.NoError(t, err)
+
+			parsed, err := pq.NewConfig(connString)
+			require.NoError(t, err, "lib/pq rejected the connection string: %s", connString)
+
+			assert.Equal(t, tc.expParsed, parsed.Password)
 		})
 	}
 }
@@ -1224,14 +1540,6 @@ func TestNewSQL_TLSRegistrationFailure(t *testing.T) {
 			},
 			expLogs: []string{"failed to register MySQL TLS config"},
 		},
-		{
-			desc: "empty host name is logged before tls failure",
-			configs: map[string]string{
-				"DB_DIALECT":  dialectMysql,
-				"DB_SSL_MODE": sslModeVerifyFull,
-			},
-			expLogs: []string{"connection to mysql failed: host name is empty.", "failed to register MySQL TLS config"},
-		},
 	}
 
 	for _, tc := range tests {
@@ -1249,6 +1557,41 @@ func TestNewSQL_TLSRegistrationFailure(t *testing.T) {
 			for _, l := range tc.expLogs {
 				assert.Contains(t, logs, l)
 			}
+		})
+	}
+}
+
+// TestNewSQL_EmptyHostReturnsNil pins #4576: a networked dialect with no DB_HOST must not
+// build a DSN or open a pool. Without the early return, mysql dials ':3306' on the local
+// machine and postgres resolves a host named 'port=5432', and NewSQL returns a non-nil *DB
+// whose retry loop keeps trying.
+func TestNewSQL_EmptyHostReturnsNil(t *testing.T) {
+	for _, dialect := range []string{dialectMysql, dialectPostgres, cockroachDB, supabaseDialect} {
+		t.Run(dialect, func(t *testing.T) {
+			configs := map[string]string{"DB_DIALECT": dialect, "DB_USER": "gofr", "DB_NAME": "gofr"}
+			if dialect == dialectMysql {
+				// With TLS verification on, the empty host must stop NewSQL before TLS setup runs.
+				t.Setenv("DB_TLS_CA_CERT", t.TempDir()+"/missing-ca.pem")
+
+				configs["DB_SSL_MODE"] = sslModeVerifyFull
+			}
+
+			var db *DB
+
+			var errLogs string
+
+			infoLogs := testutil.StdoutOutputForFunc(func() {
+				errLogs = testutil.StderrOutputForFunc(func() {
+					db = NewSQL(config.NewMockConfig(configs), logging.NewMockLogger(logging.DEBUG),
+						NewMockMetrics(gomock.NewController(t)))
+				})
+			})
+
+			assert.Nil(t, db)
+			assert.Contains(t, errLogs, "connection to "+dialect+" failed: host name is empty.")
+			assert.NotContains(t, errLogs, "failed to register MySQL TLS config")
+			assert.NotContains(t, infoLogs, "generating database connection string")
+			assert.NotContains(t, infoLogs, "connecting to")
 		})
 	}
 }
@@ -1402,5 +1745,41 @@ func TestRetryConnection_StopsWhileWaiting(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("retryConnection did not return after stop signal")
+	}
+}
+
+func TestFinalizeConnection_LogsPoolLimits(t *testing.T) {
+	tests := []struct {
+		desc     string
+		lifetime time.Duration
+		idleTime time.Duration
+		expLog   string
+	}{
+		{"both set", 30 * time.Minute, 5 * time.Minute,
+			"connection max lifetime 30m0s, connection max idle time 5m0s"},
+		{"neither set", 0, 0,
+			"connection max lifetime not set, connection max idle time not set"},
+		{"only idle time set", 0, time.Minute,
+			"connection max lifetime not set, connection max idle time 1m0s"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			database, mock := newPingMockDB(t)
+			mock.ExpectPing()
+
+			database.metrics = newConnectorMetrics(t)
+			database.config.connMaxLifetime = tc.lifetime
+			database.config.connMaxIdleTime = tc.idleTime
+
+			logs := testutil.StdoutOutputForFunc(func() {
+				database.logger = logging.NewMockLogger(logging.DEBUG)
+				database = finalizeConnection(database)
+			})
+
+			t.Cleanup(func() { _ = database.Close() })
+
+			assert.Contains(t, logs, tc.expLog)
+		})
 	}
 }

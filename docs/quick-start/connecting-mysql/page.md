@@ -315,6 +315,8 @@ This feature automatically routes requests to the **primary database** or **read
     -   Write operations (`POST`, `PUT`, `PATCH`, `DELETE`) → Primary
     -   Read operations (`GET`, `HEAD`, `OPTIONS`) → Replicas
 - **Route Configuration**: Force specific routes to always use the primary database for strong consistency
+- **Transactions**: `Begin` and `BeginTxContext` always run on the primary, including read-only transactions
+  (`&sql.TxOptions{ReadOnly: true}`), so a transaction always sees the latest writes
 
 ### Installation
 
@@ -445,6 +447,8 @@ DB_REPLICA_MAX_OPEN_CAP=500
 DB_REPLICA_MIN_OPEN=20
 DB_REPLICA_DEFAULT_OPEN=150
 ```
+
+Replicas use the primary's `DB_CONN_MAX_LIFETIME` and `DB_CONN_MAX_IDLE_TIME` values; there is no replica-specific override.
 
 **Benefits**
 - Performance: Offloads read traffic from the primary, reducing latency.
