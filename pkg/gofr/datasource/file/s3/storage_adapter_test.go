@@ -99,7 +99,7 @@ func newTestAdapter(srv *fakeS3) *storageAdapter {
 func writeS3Error(w http.ResponseWriter, status int, code string) {
 	w.Header().Set("Content-Type", "application/xml")
 	w.WriteHeader(status)
-	fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>%s</Code><Message>%s</Message></Error>`, code, code)
+	_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>%s</Code><Message>%s</Message></Error>`, code, code)
 }
 
 func TestStorageAdapter_Connect(t *testing.T) {
@@ -280,7 +280,7 @@ func TestStorageAdapter_NewReader(t *testing.T) {
 
 			require.NoError(t, err)
 
-			defer r.Close()
+			t.Cleanup(func() { _ = r.Close() })
 
 			b, err := io.ReadAll(r)
 			require.NoError(t, err)
@@ -354,7 +354,7 @@ func TestStorageAdapter_NewRangeReader(t *testing.T) {
 
 			require.NoError(t, err)
 
-			defer r.Close()
+			t.Cleanup(func() { _ = r.Close() })
 
 			b, err := io.ReadAll(r)
 			require.NoError(t, err)
@@ -631,6 +631,16 @@ func TestStorageAdapter_NewWriter_EmptyName(t *testing.T) {
 	_, err := w.Write([]byte("x"))
 	require.ErrorIs(t, err, errEmptyObjectName)
 	require.ErrorIs(t, w.Close(), errEmptyObjectName)
+}
+
+// A writer that cannot start exposes its error through Err, so that file.CommonFileSystem
+// can return it from Create at once (#3146), as the Azure, GCS and FTP adapters do.
+func TestStorageAdapter_NewWriter_StartErrorExposedByErr(t *testing.T) {
+	w := newTestAdapter(newFakeS3(t, func(http.ResponseWriter, *http.Request) {})).NewWriter(context.Background(), "")
+
+	ew, ok := w.(interface{ Err() error })
+	require.True(t, ok, "a writer that cannot start must implement Err() error")
+	require.ErrorIs(t, ew.Err(), errEmptyObjectName)
 }
 
 func TestStorageAdapter_NewWriterWithOptions(t *testing.T) {
