@@ -32,8 +32,9 @@ write**:
   username/password), exactly as `gofr.New()` would on its own.
 
 The value is case-insensitive. Any other value is an error, and SQL is not set up.
-`DB_IAM_AUTH=true`, the older switch, is deprecated but still turns IAM auth on;
-setting it together with `DB_AUTH=password` is an error.
+`DB_IAM_AUTH=true`, the older switch, is deprecated but still turns IAM auth on, and it
+wins over `DB_AUTH=password` or an unsupported `DB_AUTH` value so existing setups keep
+connecting; a warning is logged saying to set `DB_AUTH=iam`.
 
 Set username/password locally and `DB_AUTH=iam` on GCP; the code does not
 change. In both cases `ctx.SQL` and all of GoFr's SQL logging, metrics, health checks

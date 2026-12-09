@@ -18,8 +18,10 @@
 //     with username/password), exactly as gofr.New() would on its own.
 //
 // DB_IAM_AUTH=true, the older switch, is deprecated but still selects IAM auth.
-// DB_AUTH=password together with DB_IAM_AUTH=true is a conflict, and any other
-// DB_AUTH value is unsupported; Connect returns an error for both.
+// DB_IAM_AUTH=true wins over DB_AUTH=password or an unsupported DB_AUTH value, so
+// setups that connect today keep connecting; Connect logs a warning (through the
+// logger given to UseLogger, if any) saying to set DB_AUTH=iam. An unsupported
+// DB_AUTH value without DB_IAM_AUTH=true is an error.
 //
 // Because the mode is chosen from configuration, application code is identical in
 // both environments — there is no conditional to write:
@@ -75,7 +77,23 @@ type Config interface {
 // the result in GoFr's standard SQL datasource. Keeping this module's output a plain
 // driver.Connector is what keeps GoFr core (and every other app) free of the GCP SDK.
 type Connector struct {
-	conf Config
+	conf   Config
+	logger Logger
+}
+
+// Logger is the minimal logger cloudsql needs. It is defined locally so this module
+// never depends on GoFr core; GoFr's logger satisfies it.
+type Logger interface {
+	Warnf(format string, args ...any)
+}
+
+// UseLogger sets the logger used for warnings, keeping logger only if it implements
+// Logger. It is optional: without one, warnings are skipped. GoFr core's AddSQLDB does
+// not call it yet, so until it does, call it yourself to see the warnings.
+func (c *Connector) UseLogger(logger any) {
+	if l, ok := logger.(Logger); ok {
+		c.logger = l
+	}
 }
 
 // New returns a Cloud SQL Connector that reads its configuration (the DB_* keys)
@@ -90,18 +108,23 @@ func New(conf Config) *Connector {
 // Cloud SQL dialer (stopping its background credential refresh). When IAM auth is not
 // requested it returns a nil connector and nil cleanup, signaling App.AddSQLDB to
 // keep GoFr's standard env-configured SQL connection — so the same code and the same
-// AddSQLDB call work locally and on GCP, with only configuration changing. A DB_AUTH
-// value GoFr core would reject (unsupported, or password alongside DB_IAM_AUTH=true)
-// is returned as an error before anything else is read.
+// AddSQLDB call work locally and on GCP, with only configuration changing. An
+// unsupported DB_AUTH value is returned as an error before anything else is read,
+// unless DB_IAM_AUTH=true is set: that keeps winning (IAM is used) for backward
+// compatibility, and a warning to set DB_AUTH=iam goes to the logger, if one is set.
 //
 // Connect is one-shot per Connector. The MySQL path registers a process-global
 // dial-context under a unique name (database/sql/go-sql-driver have no unregister),
 // so a Connector should be connected once over its lifetime rather than reconnected
 // in a loop; the Postgres path registers nothing global.
 func (c *Connector) Connect() (driver.Connector, func() error, error) {
-	iam, err := authMode(c.conf)
+	iam, warning, err := authMode(c.conf)
 	if err != nil {
 		return nil, nil, err
+	}
+
+	if warning != "" && c.logger != nil {
+		c.logger.Warnf("%s", warning)
 	}
 
 	if !iam {

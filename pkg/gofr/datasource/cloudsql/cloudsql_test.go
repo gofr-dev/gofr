@@ -1,8 +1,10 @@
 package cloudsql
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"cloud.google.com/go/cloudsqlconn"
@@ -91,23 +93,26 @@ func TestAuthMode_LegacyIAMAuth(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			iam, err := authMode(fakeConfig{"DB_IAM_AUTH": tc.value})
+			iam, warning, err := authMode(fakeConfig{"DB_IAM_AUTH": tc.value})
 
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, iam)
+			assert.Empty(t, warning)
 		})
 	}
 }
 
 // TestAuthMode_DBAuth covers DB_AUTH, alone and with DB_IAM_AUTH. The rule matches
-// GoFr core's dbAuth in pkg/gofr/container/sql_auth.go, whose test table this mirrors;
-// a change to one must be made to the other.
+// GoFr core's dbAuth in pkg/gofr/container/sql_auth.go except in one deliberate
+// case: DB_IAM_AUTH=true wins over DB_AUTH=password or an unsupported value, with a
+// warning, so setups that connect today keep connecting.
 func TestAuthMode_DBAuth(t *testing.T) {
 	tests := []struct {
 		name      string
 		dbAuth    string
 		legacyIAM string
 		wantIAM   bool
+		wantWarn  bool
 		wantErr   error
 	}{
 		{name: "unset means password", wantIAM: false},
@@ -118,23 +123,36 @@ func TestAuthMode_DBAuth(t *testing.T) {
 		{name: "iam with legacy true", dbAuth: "iam", legacyIAM: "true", wantIAM: true},
 		{name: "iam with legacy false", dbAuth: "iam", legacyIAM: "false", wantIAM: true},
 		{name: "password with legacy false", dbAuth: "password", legacyIAM: "false", wantIAM: false},
-		{name: "password with legacy true conflicts", dbAuth: "password", legacyIAM: "true", wantErr: errConflictingDBAuth},
+		{name: "password with legacy true keeps IAM and warns", dbAuth: "password", legacyIAM: "true", wantIAM: true, wantWarn: true},
 		{name: "unsupported value", dbAuth: "oauth", wantErr: errUnsupportedDBAuth},
-		{name: "unsupported value with legacy true", dbAuth: "oauth", legacyIAM: "true", wantErr: errUnsupportedDBAuth},
+		{name: "unsupported value with legacy true keeps IAM and warns", dbAuth: "oauth", legacyIAM: "true", wantIAM: true, wantWarn: true},
+		{name: "unsupported value with legacy false", dbAuth: "oauth", legacyIAM: "false", wantErr: errUnsupportedDBAuth},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			iam, err := authMode(fakeConfig{"DB_AUTH": tc.dbAuth, "DB_IAM_AUTH": tc.legacyIAM})
+			iam, warning, err := authMode(fakeConfig{"DB_AUTH": tc.dbAuth, "DB_IAM_AUTH": tc.legacyIAM})
 
 			require.ErrorIs(t, err, tc.wantErr)
 			assert.Equal(t, tc.wantIAM, iam)
+			assert.Equal(t, tc.wantWarn, warning != "")
 		})
 	}
 }
 
+func TestAuthMode_WarningNamesConflict(t *testing.T) {
+	for _, dbAuth := range []string{" Password ", " OAuth "} {
+		_, warning, err := authMode(fakeConfig{"DB_AUTH": dbAuth, "DB_IAM_AUTH": "true"})
+
+		require.NoError(t, err)
+		assert.Contains(t, warning, "DB_AUTH="+strings.TrimSpace(dbAuth), "names the DB_AUTH value as written, trimmed")
+		assert.Contains(t, warning, "DB_IAM_AUTH=true")
+		assert.Contains(t, warning, "Set DB_AUTH=iam")
+	}
+}
+
 func TestAuthMode_UnsupportedNamesValue(t *testing.T) {
-	_, err := authMode(fakeConfig{"DB_AUTH": " OAuth "})
+	_, _, err := authMode(fakeConfig{"DB_AUTH": " OAuth "})
 
 	require.ErrorIs(t, err, errUnsupportedDBAuth)
 	assert.Contains(t, err.Error(), `"OAuth"`, "the error names the value as written, trimmed")
@@ -329,9 +347,15 @@ func TestConnector_Connect_IAMValidation(t *testing.T) {
 			wantErr: errMissingInstance,
 		},
 		{
-			name:    "DB_AUTH=password conflicts with DB_IAM_AUTH=true",
-			configs: fakeConfig{"DB_AUTH": "password", "DB_IAM_AUTH": "true", "DB_DIALECT": "postgres", "DB_HOST": "p:r:i"},
-			wantErr: errConflictingDBAuth,
+			// Reaching the DB_HOST check proves DB_IAM_AUTH=true wins over DB_AUTH=password.
+			name:    "DB_IAM_AUTH=true wins over DB_AUTH=password",
+			configs: fakeConfig{"DB_AUTH": "password", "DB_IAM_AUTH": "true", "DB_DIALECT": "postgres"},
+			wantErr: errMissingInstance,
+		},
+		{
+			name:    "DB_IAM_AUTH=true wins over unsupported DB_AUTH",
+			configs: fakeConfig{"DB_AUTH": "oauth", "DB_IAM_AUTH": "true", "DB_DIALECT": "postgres"},
+			wantErr: errMissingInstance,
 		},
 		{
 			name:    "unsupported DB_AUTH",
@@ -450,4 +474,54 @@ func TestConnector_Connect_IAMBuildError(t *testing.T) {
 			assert.Nil(t, cleanup)
 		})
 	}
+}
+
+// fakeLogger records Warnf calls.
+type fakeLogger struct {
+	warnings []string
+}
+
+func (l *fakeLogger) Warnf(format string, args ...any) {
+	l.warnings = append(l.warnings, fmt.Sprintf(format, args...))
+}
+
+func TestConnector_Connect_LogsConflictWarning(t *testing.T) {
+	conf := fakeConfig{"DB_AUTH": "password", "DB_IAM_AUTH": "true", "DB_DIALECT": "postgres"}
+	logger := &fakeLogger{}
+	c := New(conf)
+	c.UseLogger(logger)
+
+	_, _, err := c.Connect()
+
+	require.ErrorIs(t, err, errMissingInstance)
+	require.Len(t, logger.warnings, 1)
+	assert.Contains(t, logger.warnings[0], "DB_AUTH=password")
+	assert.Contains(t, logger.warnings[0], "Set DB_AUTH=iam")
+}
+
+func TestConnector_Connect_NoWarningWithoutConflict(t *testing.T) {
+	logger := &fakeLogger{}
+	c := New(fakeConfig{"DB_AUTH": "iam", "DB_IAM_AUTH": "true", "DB_DIALECT": "postgres"})
+	c.UseLogger(logger)
+
+	_, _, err := c.Connect()
+
+	require.ErrorIs(t, err, errMissingInstance)
+	assert.Empty(t, logger.warnings)
+}
+
+func TestConnector_Connect_ConflictWithoutLogger(t *testing.T) {
+	c := New(fakeConfig{"DB_AUTH": "password", "DB_IAM_AUTH": "true", "DB_DIALECT": "postgres"})
+
+	_, _, err := c.Connect()
+
+	require.ErrorIs(t, err, errMissingInstance, "no logger set: the warning is skipped, IAM still wins")
+}
+
+func TestConnector_UseLogger_IgnoresValueWithoutWarnf(t *testing.T) {
+	c := New(fakeConfig{})
+	c.UseLogger("not a logger")
+	c.UseLogger(nil)
+
+	assert.Nil(t, c.logger)
 }

@@ -54,8 +54,8 @@ including query logging, metrics and health checks.
 | `DB_DIALECT`          | `postgres` or `mysql`                                                |
 | `DB_NAME`             | Database name                                                        |
 | `DB_USER`             | IAM principal (SA email without `.gserviceaccount.com`), or DB user  |
-| `DB_AUTH`             | `iam` enables IAM auth; `password` or unset uses standard username/password. Case-insensitive; any other value makes `Connect` return an error |
-| `DB_IAM_AUTH`         | Deprecated: the older switch. `true` still enables IAM auth, but setting it together with `DB_AUTH=password` is an error |
+| `DB_AUTH`             | `iam` enables IAM auth; `password` or unset uses standard username/password. Case-insensitive; any other value makes `Connect` return an error, unless `DB_IAM_AUTH=true` is also set |
+| `DB_IAM_AUTH`         | Deprecated: the older switch. `true` still enables IAM auth and wins over `DB_AUTH=password` or an unsupported `DB_AUTH` value, with a warning to set `DB_AUTH=iam` |
 | `DB_PASSWORD`         | Only used for username/password auth                                  |
 | `DB_CLOUDSQL_IP_TYPE` | `PUBLIC` (default), `PRIVATE` or `PSC`                                |
 | `DB_MAX_IDLE_CONNECTION` / `DB_MAX_OPEN_CONNECTION` | Pool sizing; zero uses GoFr defaults    |
@@ -75,6 +75,10 @@ written the way libpq reads it is passed through and arrives decoded — `'x'` a
 `database/sql` `driver.Connector` that dials through the Cloud SQL connector
 (Postgres via pgx, MySQL via go-sql-driver) plus a cleanup that tears down the
 dialer's background credential refresh.
+
+Optionally call `UseLogger` on the `*Connector` with a logger that has a `Warnf` method; `Connect` then logs
+the warning for `DB_IAM_AUTH=true` combined with `DB_AUTH=password` or an unsupported value. Without a logger the
+warning is skipped. GoFr core's `AddSQLDB` does not call `UseLogger` yet.
 
 GoFr core does the wrapping: `AddSQLDB` opens the connector through GoFr's standard
 SQL datasource (`sql.NewSQLFromConnector`), so logging, metrics, health checks and
