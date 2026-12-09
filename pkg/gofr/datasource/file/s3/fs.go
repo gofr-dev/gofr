@@ -9,13 +9,16 @@ import (
 )
 
 const (
-	defaultTimeout = 10 * time.Second
-	retryInterval  = time.Minute
+	defaultTimeout       = 10 * time.Second
+	defaultRetryInterval = time.Minute
 )
 
 type fileSystem struct {
 	*file.CommonFileSystem
 	adapter *storageAdapter
+
+	// retryInterval is how often the background retry reconnects; a field so tests can shorten it.
+	retryInterval time.Duration
 }
 
 // Config represents the s3 configuration.
@@ -62,7 +65,8 @@ func New(config *Config) file.CloudFileSystem {
 			Location:     config.BucketName,
 			ProviderName: "S3", // Set provider name for observability
 		},
-		adapter: adapter,
+		adapter:       adapter,
+		retryInterval: defaultRetryInterval,
 	}
 }
 
@@ -105,7 +109,7 @@ func (f *fileSystem) startRetryConnect() {
 		return
 	}
 
-	ticker := time.NewTicker(retryInterval)
+	ticker := time.NewTicker(f.retryInterval)
 	defer ticker.Stop()
 
 	for range ticker.C {
