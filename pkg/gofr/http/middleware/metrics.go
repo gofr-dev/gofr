@@ -9,10 +9,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gorilla/mux"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
 	gofrhttp "gofr.dev/pkg/gofr/http"
+	"gofr.dev/pkg/gofr/internal/routemark"
 )
 
 type metrics interface {
@@ -286,13 +288,21 @@ func metricLabels(path, method string, status int, templated bool, limit int64) 
 // The label itself is unchanged. What is new is the second return value, which
 // decides whether the result may be used as a cache key. Every branch that falls
 // back to r.URL.Path yields a caller-controlled string: an unmatched route, a
-// static-asset extension, /static, and - crucially - the "/" template that
-// GoFr's PathPrefix("/") catch-all produces for every unmatched request. Without
+// static-asset extension, /static, a static directory served from "/", and -
+// crucially - every request GoFr's PathPrefix("/") catch-all serves. Without
 // this distinction a stream of unique unmatched paths filled the shared cache to
 // its ceiling, after which every first-seen LEGITIMATE route could never be
 // stored and rebuilt its measurement option per request forever. Memory stayed
 // bounded; the optimization silently reverted to baseline for real traffic.
+//
+// The catch-all is recognized by its registration mark, not by its template "/"
+// (gofr#4457). An application route at "/" shares that template but is a real,
+// bounded route: it is templated, so it never spends the untemplated budget and
+// is never folded into __unmatched__. Its label is still "" after the trailing
+// slash is trimmed (Test_MetricsContractTrailingSlashTrimming).
 func metricsPath(r *http.Request) (path string, templated bool) {
+	route := routemark.Matched(r)
+
 	path = gofrhttp.RouteTemplate(r)
 	templated = path != ""
 
@@ -309,11 +319,30 @@ func metricsPath(r *http.Request) (path string, templated bool) {
 		path, templated = r.URL.Path, false
 	}
 
-	if path == "/" || strings.HasPrefix(path, "/static") {
+	// A prefix route at "/" (a static directory served from the root) answers
+	// any path, so its template says nothing bounded about the request; an exact
+	// route at "/" answers only "/".
+	rootPrefix := path == "/" && !isExactPathRoute(route)
+
+	if routemark.IsCatchAll(route) || rootPrefix || strings.HasPrefix(path, "/static") {
 		path, templated = r.URL.Path, false
 	}
 
 	return strings.TrimSuffix(path, "/"), templated
+}
+
+// isExactPathRoute reports whether route matches one path exactly (Path), as
+// opposed to every path under a prefix (PathPrefix). mux anchors only an exact
+// path's regexp at the end. GetPathRegexp returns the compiled expression's
+// stored source, so this does not allocate.
+func isExactPathRoute(route *mux.Route) bool {
+	if route == nil {
+		return false
+	}
+
+	re, err := route.GetPathRegexp()
+
+	return err == nil && strings.HasSuffix(re, "$")
 }
 
 // histogramName is the request-duration histogram this middleware records.
