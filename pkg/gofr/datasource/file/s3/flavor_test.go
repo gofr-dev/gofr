@@ -52,6 +52,12 @@ func Test_resolveProfile(t *testing.T) {
 			wantEffectiveRegion: "us-west-004",
 		},
 		{
+			name:                "generic uses path-style",
+			config:              &Config{Flavor: FlavorGeneric, Region: "us-east-2"},
+			wantPathStyle:       true,
+			wantEffectiveRegion: "us-east-2",
+		},
+		{
 			name:                "unknown flavor falls back to generic",
 			config:              &Config{Flavor: Flavor("wasabi"), Region: "us-east-2"},
 			wantPathStyle:       true,

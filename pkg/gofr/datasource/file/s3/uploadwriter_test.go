@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 	"gofr.dev/pkg/gofr/datasource/file"
 )
 
@@ -194,4 +195,65 @@ func TestUploadWriter_Close(t *testing.T) {
 			assert.Equal(t, []string{"PUT"}, sequence(srv.requests()))
 		})
 	}
+}
+
+func TestUploadWriter_WriteAfterFailureReturnsStickyError(t *testing.T) {
+	srv := multipartFake(t, 1, false)
+	a := newTestAdapter(srv)
+	a.partSize = testPartSize
+
+	w := a.NewWriterWithOptions(context.Background(), "a.txt", nil)
+
+	_, firstErr := w.Write([]byte("0123"))
+	require.Error(t, firstErr)
+
+	n, err := w.Write([]byte("x"))
+
+	require.Error(t, err)
+	assert.Equal(t, firstErr, err, "a later Write repeats the failure instead of uploading")
+	assert.Zero(t, n)
+	assert.Equal(t, []string{"CREATE", "PART 1", "ABORT"}, sequence(srv.requests()))
+}
+
+func TestUploadWriter_CreateMultipartUploadFailure(t *testing.T) {
+	srv := newFakeS3(t, func(w http.ResponseWriter, _ *http.Request) {
+		writeS3Error(w, http.StatusForbidden, "AccessDenied")
+	})
+	a := newTestAdapter(srv)
+	a.partSize = testPartSize
+
+	w := a.NewWriterWithOptions(context.Background(), "a.txt", nil)
+
+	_, writeErr := w.Write([]byte("0123"))
+
+	require.ErrorContains(t, writeErr, "create multipart upload")
+	require.Error(t, w.Close())
+	// With no upload ID there is nothing to abort.
+	assert.Equal(t, []string{"CREATE"}, sequence(srv.requests()))
+}
+
+func TestUploadWriter_AbortFailureIsLogged(t *testing.T) {
+	srv := newFakeS3(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+
+		switch {
+		case q.Has("uploads"):
+			_, _ = w.Write([]byte(`<InitiateMultipartUploadResult><UploadId>u1</UploadId></InitiateMultipartUploadResult>`))
+		default:
+			writeS3Error(w, http.StatusForbidden, "AccessDenied")
+		}
+	})
+
+	logger := file.NewMockLogger(gomock.NewController(t))
+	logger.EXPECT().Debugf("failed to abort multipart upload of %q: %v", "a.txt", gomock.Any())
+
+	a := newTestAdapter(srv)
+	a.partSize = testPartSize
+	a.logger = logger
+
+	w := a.NewWriterWithOptions(context.Background(), "a.txt", nil)
+
+	_, err := w.Write([]byte("0123"))
+
+	require.ErrorContains(t, err, "upload part")
 }
