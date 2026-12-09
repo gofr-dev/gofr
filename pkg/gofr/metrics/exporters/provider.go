@@ -3,6 +3,8 @@ package exporters
 import (
 	"context"
 	"errors"
+	"os"
+	"strconv"
 	"strings"
 
 	"github.com/prometheus/otlptranslator"
@@ -50,10 +52,17 @@ func Build(ctx context.Context, cfg *Config, logger Logger) (ShutdownFunc, metri
 
 	opts := []metricSdk.Option{metricSdk.WithResource(cfg.Resource)}
 
-	// Only override when explicitly configured, so an unset METRICS_CARDINALITY_LIMIT
-	// leaves the SDK default (2000, or OTEL_GO_X_CARDINALITY_LIMIT) untouched.
-	if cfg.CardinalityLimit != nil {
+	// Only override when explicitly configured. When METRICS_CARDINALITY_LIMIT is unset,
+	// fall back to OTEL_GO_X_CARDINALITY_LIMIT: OpenTelemetry 1.48 stopped reading that
+	// variable itself, so the SDK no longer honours it. Reading it here keeps the limit
+	// users already set in effect; with neither set, the SDK default (2000) stays.
+	switch {
+	case cfg.CardinalityLimit != nil:
 		opts = append(opts, metricSdk.WithCardinalityLimit(*cfg.CardinalityLimit))
+	default:
+		if n, ok := cardinalityLimitFromEnv(logger); ok {
+			opts = append(opts, metricSdk.WithCardinalityLimit(n))
+		}
 	}
 
 	if r := prometheusReader(logger); r != nil {
@@ -76,6 +85,26 @@ func Build(ctx context.Context, cfg *Config, logger Logger) (ShutdownFunc, metri
 	}
 
 	return shutdown, meter
+}
+
+// cardinalityLimitFromEnv reads OTEL_GO_X_CARDINALITY_LIMIT, the experimental variable
+// OpenTelemetry honoured until 1.48. It returns the parsed limit and true when the
+// variable holds a valid integer. An empty value returns false so the SDK default
+// stays; an invalid value is logged and ignored.
+func cardinalityLimitFromEnv(logger Logger) (int, bool) {
+	v := strings.TrimSpace(os.Getenv("OTEL_GO_X_CARDINALITY_LIMIT"))
+	if v == "" {
+		return 0, false
+	}
+
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		logger.Warnf("ignoring invalid OTEL_GO_X_CARDINALITY_LIMIT %q: %v", v, err)
+
+		return 0, false
+	}
+
+	return n, true
 }
 
 // warnIfEnvServiceNameIgnored logs the one attribute OTEL_RESOURCE_ATTRIBUTES and
