@@ -54,7 +54,7 @@ func Build(ctx context.Context, cfg *Config, logger Logger) (ShutdownFunc, metri
 
 	// Only override when explicitly configured. When METRICS_CARDINALITY_LIMIT is unset,
 	// fall back to OTEL_GO_X_CARDINALITY_LIMIT: OpenTelemetry 1.48 stopped reading that
-	// variable itself, so the SDK no longer honours it. Reading it here keeps the limit
+	// variable itself, so the SDK no longer honors it. Reading it here keeps the limit
 	// users already set in effect; with neither set, the SDK default (2000) stays.
 	switch {
 	case cfg.CardinalityLimit != nil:
@@ -88,7 +88,7 @@ func Build(ctx context.Context, cfg *Config, logger Logger) (ShutdownFunc, metri
 }
 
 // cardinalityLimitFromEnv reads OTEL_GO_X_CARDINALITY_LIMIT, the experimental variable
-// OpenTelemetry honoured until 1.48. It returns the parsed limit and true when the
+// OpenTelemetry honored until 1.48. It returns the parsed limit and true when the
 // variable holds a valid integer. An empty value returns false so the SDK default
 // stays; an invalid value is logged and ignored.
 func cardinalityLimitFromEnv(logger Logger) (int, bool) {
