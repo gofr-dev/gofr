@@ -748,3 +748,104 @@ func TestLocalFileSystem_Open(t *testing.T) {
 	require.Same(t, ErrFileNotFound, err)
 	assert.Nil(t, f)
 }
+
+func TestLocalProvider_ConnectHealthClose(t *testing.T) {
+	p := &localProvider{}
+
+	require.NoError(t, p.Connect(t.Context()))
+	require.NoError(t, p.Health(t.Context()))
+	require.NoError(t, p.Close())
+}
+
+func TestLocalProvider_NewRangeReader_Errors(t *testing.T) {
+	dir := t.TempDir()
+	existing := filepath.Join(dir, "a.txt")
+
+	writeTestFile(t, existing, "abc")
+
+	tests := []struct {
+		desc    string
+		name    string
+		offset  int64
+		wantErr error
+	}{
+		{desc: "missing file", name: filepath.Join(dir, "missing.txt"), wantErr: os.ErrNotExist},
+		{desc: "negative offset fails to seek", name: existing, offset: -1},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			r, err := (&localProvider{}).NewRangeReader(t.Context(), tc.name, tc.offset, 1)
+
+			require.Error(t, err)
+			assert.Nil(t, r)
+
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestLocalProvider_NewWriter_CreateFailureIsExposed(t *testing.T) {
+	// A directory cannot be created as a file, so os.Create fails after the parent exists.
+	w := (&localProvider{}).NewWriter(t.Context(), t.TempDir())
+
+	fw, ok := w.(*failWriter)
+
+	require.True(t, ok)
+	require.Error(t, fw.Err())
+	require.Error(t, w.Close())
+}
+
+func TestLocalProvider_CopyObject_Errors(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.txt")
+	blocker := filepath.Join(dir, "blocker")
+
+	writeTestFile(t, src, "abc")
+	writeTestFile(t, blocker, "x")
+
+	tests := []struct {
+		desc string
+		src  string
+		dst  string
+	}{
+		{desc: "missing source", src: filepath.Join(dir, "missing.txt"), dst: filepath.Join(dir, "out.txt")},
+		{desc: "destination parent is a file", src: src, dst: filepath.Join(blocker, "out.txt")},
+		{desc: "destination is a directory", src: src, dst: dir},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			require.Error(t, (&localProvider{}).CopyObject(t.Context(), tc.src, tc.dst))
+		})
+	}
+}
+
+func TestLocalProvider_ListObjects_MissingDirectory(t *testing.T) {
+	objects, err := (&localProvider{}).ListObjects(t.Context(), filepath.Join(t.TempDir(), "missing"))
+
+	require.ErrorIs(t, err, os.ErrNotExist)
+	assert.Nil(t, objects)
+}
+
+func TestNew_ReturnsLocalFileSystem(t *testing.T) {
+	logger := NewMockLogger(gomock.NewController(t))
+
+	fs := New(logger)
+
+	require.NotNil(t, fs)
+	assert.IsType(t, NewLocalFileSystem(logger), fs)
+}
+
+func TestLocalFileSystem_Connect_MarksConnected(t *testing.T) {
+	fs, ok := NewLocalFileSystem(nil).(*localFileSystem)
+
+	require.True(t, ok)
+	require.False(t, fs.IsConnected())
+
+	fs.Connect()
+
+	assert.True(t, fs.IsConnected())
+}
