@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/XSAM/otelsql"
 	"github.com/go-sql-driver/mysql"
@@ -64,6 +65,12 @@ type DBConfig struct {
 	// connectTimeout is the connect timeout in whole seconds for the networked dialects; zero
 	// leaves the driver default (no timeout) in place. For MySQL it bounds only the TCP dial.
 	connectTimeout int
+	// connMaxLifetime is the longest a connection may be reused before it is closed
+	// (DB_CONN_MAX_LIFETIME). Zero leaves connections open indefinitely.
+	connMaxLifetime time.Duration
+	// connMaxIdleTime is the longest a connection may sit idle before it is closed
+	// (DB_CONN_MAX_IDLE_TIME). Zero never closes a connection for being idle.
+	connMaxIdleTime time.Duration
 
 	// hideArgs masks query arguments in the debug query log (DB_REDACT_ARGS=true).
 	// The zero value shows them, so a DBConfig built outside getDBConfig keeps the
@@ -78,6 +85,12 @@ const redactedPassword = "*****"
 
 // redactArgsKey names the config that, set to true, masks query arguments.
 const redactArgsKey = "DB_REDACT_ARGS"
+
+// Config keys for the connection pool's time limits.
+const (
+	connMaxLifetimeKey = "DB_CONN_MAX_LIFETIME"
+	connMaxIdleTimeKey = "DB_CONN_MAX_IDLE_TIME"
+)
 
 // String implements fmt.Stringer so that logging a DBConfig — directly or as part
 // of a larger struct, with %v or %+v — never leaks the raw password. The Password
@@ -159,6 +172,8 @@ func NewSQL(configs config.Config, logger datasource.Logger, metrics Metrics) *D
 	warnInvalidRedactArgs(configs, logger)
 
 	dbConfig.connectTimeout = getConnectTimeout(dbConfig.Dialect, configs, logger)
+	dbConfig.connMaxLifetime = getConnDuration(connMaxLifetimeKey, configs, logger)
+	dbConfig.connMaxIdleTime = getConnDuration(connMaxIdleTimeKey, configs, logger)
 
 	// if Hostname is not provided, we won't try to connect to DB
 	if dbConfig.Dialect != sqlite && dbConfig.HostName == "" {
@@ -265,6 +280,8 @@ func NewSQLFromConnector(connector driver.Connector, conf config.Config,
 	// The connector owns routing (host/port/TLS), so a port label is meaningless on
 	// this path; clear it so connection logs don't print a dangling ':' after the host.
 	dbConfig.Port = ""
+	dbConfig.connMaxLifetime = getConnDuration(connMaxLifetimeKey, conf, logger)
+	dbConfig.connMaxIdleTime = getConnDuration(connMaxIdleTimeKey, conf, logger)
 
 	database := &DB{
 		DB:         otelsql.OpenDB(connector),
@@ -284,10 +301,21 @@ func NewSQLFromConnector(connector driver.Connector, conf config.Config,
 // background retry + metrics goroutines. Shared by NewSQL and NewSQLFromDB so both
 // connection paths get identical post-open behavior.
 func finalizeConnection(database *DB) *DB {
-	// We are not setting idle connection timeout because we are checking for connection
-	// every 10 seconds which would need a connection, moreover if connection expires it is
-	// automatically closed by the database/sql package.
 	database.DB.SetMaxIdleConns(database.config.MaxIdleConn)
+
+	// Zero means no limit, which is the database/sql default. Only a positive value is applied
+	// so a *sql.DB handed to NewSQLFromDB keeps any limits its owner set on it.
+	if database.config.connMaxLifetime > 0 {
+		database.DB.SetConnMaxLifetime(database.config.connMaxLifetime)
+	}
+
+	if database.config.connMaxIdleTime > 0 {
+		database.DB.SetConnMaxIdleTime(database.config.connMaxIdleTime)
+	}
+
+	database.logger.Debugf("sql pool limits: connection max lifetime %s, connection max idle time %s",
+		poolLimitString(database.config.connMaxLifetime), poolLimitString(database.config.connMaxIdleTime))
+
 	// We are not setting max open connection because any connection which is expired,
 	// it is closed automatically.
 	database.DB.SetMaxOpenConns(database.config.MaxOpenConn)
@@ -303,6 +331,16 @@ func finalizeConnection(database *DB) *DB {
 	database.background.Go(func() { pushDBMetrics(database, database.metrics) })
 
 	return database
+}
+
+// poolLimitString renders a pool time limit for logs. Zero means the key was not set, so
+// nothing was applied and the *sql.DB keeps whatever limit its owner configured.
+func poolLimitString(d time.Duration) string {
+	if d <= 0 {
+		return "not set"
+	}
+
+	return d.String()
 }
 
 func registerOtel(dialect string, logger datasource.Logger) (string, error) {
@@ -449,6 +487,29 @@ func warnInvalidRedactArgs(configs config.Config, logger datasource.Logger) {
 	}
 }
 
+// getConnDuration reads a pool duration setting (DB_CONN_MAX_LIFETIME or DB_CONN_MAX_IDLE_TIME) written
+// as a Go duration such as "30m". Unset or 0 means no limit, as before the keys existed; a negative or
+// unparsable value is logged and ignored.
+func getConnDuration(key string, configs config.Config, logger datasource.Logger) time.Duration {
+	raw := strings.TrimSpace(configs.Get(key))
+	if raw == "" {
+		return 0
+	}
+
+	d, err := time.ParseDuration(raw)
+	if err != nil || d < 0 {
+		logger.Warnf("invalid %s %q, expected a non-negative duration such as 30m; connections have no such limit", key, raw)
+
+		return 0
+	}
+
+	if d < time.Second && d > 0 {
+		logger.Warnf("%s %q is under 1s, so connections are closed almost immediately and every query may open a new one", key, raw)
+	}
+
+	return d
+}
+
 // getConnectTimeout reads DB_CONNECT_TIMEOUT (whole seconds) for a networked dialect. Unset or 0
 // means no timeout, as before the key existed; a negative or non-numeric value is logged and
 // ignored. SQLite does not dial, so the key is not read for it. For PostgreSQL, Supabase and
@@ -500,7 +561,9 @@ func getDBConnectionString(dbConfig *DBConfig) (string, error) {
 		return connStr, nil
 	case dialectPostgres, supabaseDialect, cockroachDB:
 		connStr := fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=%s",
-			dbConfig.HostName, dbConfig.Port, dbConfig.User, dbConfig.Password, dbConfig.Database, dbConfig.SSLMode)
+			quotePGValue(dbConfig.HostName), quotePGValue(dbConfig.Port), quotePGValue(dbConfig.User),
+			quotePGValue(dbConfig.Password), quotePGValue(dbConfig.Database),
+			quotePGValue(dbConfig.SSLMode))
 
 		if dbConfig.connectTimeout > 0 {
 			connStr = fmt.Sprintf("%s connect_timeout=%d", connStr, dbConfig.connectTimeout)
@@ -514,6 +577,99 @@ func getDBConnectionString(dbConfig *DBConfig) (string, error) {
 	default:
 		return "", errUnsupportedDialect
 	}
+}
+
+// quotePGValue renders a value for a libpq key/value connection string. lib/pq ends an
+// unquoted value at the first unicode space and reads a backslash as an escape, so a value
+// holding either of those, or a single quote, is single quoted with backslashes and quotes
+// escaped. A value libpq already reads back as written is left alone, so .env files quoted
+// by hand keep connecting. An empty value is quoted too, matching the copy in
+// cloudsql/settings.go, which cannot be shared: that datasource is its own module.
+func quotePGValue(value string) string {
+	if isQuotedPGValue(value) || isEscapedPGValue(value) {
+		return value
+	}
+
+	if value != "" && !strings.ContainsAny(value, "'\\") && !strings.ContainsFunc(value, unicode.IsSpace) {
+		return value
+	}
+
+	var b strings.Builder
+
+	b.WriteByte('\'')
+
+	for _, r := range value {
+		if r == '\\' || r == '\'' {
+			b.WriteByte('\\')
+		}
+
+		b.WriteRune(r)
+	}
+
+	b.WriteByte('\'')
+
+	return b.String()
+}
+
+// isQuotedPGValue reports whether value is already one complete single quoted libpq token:
+// wrapped in single quotes, with every quote and backslash inside escaped. libpq reads such
+// a token back as the value it was, so quoting it again would add the quotes to the value.
+func isQuotedPGValue(value string) bool {
+	if len(value) < 2 || value[0] != '\'' || value[len(value)-1] != '\'' {
+		return false
+	}
+
+	escaped := false
+
+	for _, r := range value[1 : len(value)-1] {
+		if escaped {
+			escaped = false
+
+			continue
+		}
+
+		switch r {
+		case '\\':
+			escaped = true
+		case '\'':
+			return false
+		}
+	}
+
+	return !escaped
+}
+
+// isEscapedPGValue reports whether value already escapes a space, a quote or a backslash by
+// hand, the way `p@ss\ w0rd`, `it\'s` and `ab\\cd` were written before this fix. A bare `ab\cd`
+// has no pair, so it is still quoted, and a value starting with a quote is left to
+// isQuotedPGValue, which decides those.
+func isEscapedPGValue(value string) bool {
+	if strings.HasPrefix(value, "'") {
+		return false
+	}
+
+	escaped, skipping := false, false
+
+	for _, r := range value {
+		if skipping {
+			skipping = false
+
+			if r == '\\' || r == '\'' || unicode.IsSpace(r) {
+				escaped = true
+			}
+
+			continue
+		}
+
+		switch {
+		case r == '\\':
+			skipping = true
+		case unicode.IsSpace(r):
+			return false
+		}
+	}
+
+	return escaped && !skipping
 }
 
 func pushDBMetrics(database *DB, metrics Metrics) {

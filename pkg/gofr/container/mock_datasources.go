@@ -353,6 +353,20 @@ func (mr *MockRedisMockRecorder) ACLGenPass(ctx, bit any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ACLGenPass", reflect.TypeOf((*MockRedis)(nil).ACLGenPass), ctx, bit)
 }
 
+// ACLGetUser mocks base method.
+func (m *MockRedis) ACLGetUser(ctx context.Context, username string) *redis.ACLUserCmd {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ACLGetUser", ctx, username)
+	ret0, _ := ret[0].(*redis.ACLUserCmd)
+	return ret0
+}
+
+// ACLGetUser indicates an expected call of ACLGetUser.
+func (mr *MockRedisMockRecorder) ACLGetUser(ctx, username any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ACLGetUser", reflect.TypeOf((*MockRedis)(nil).ACLGetUser), ctx, username)
+}
+
 // ACLList mocks base method.
 func (m *MockRedis) ACLList(ctx context.Context) *redis.StringSliceCmd {
 	m.ctrl.T.Helper()
@@ -1268,6 +1282,34 @@ func (mr *MockRedisMockRecorder) BZMPop(ctx, timeout, order, count any, keys ...
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BZMPop", reflect.TypeOf((*MockRedis)(nil).BZMPop), varargs...)
 }
 
+// BZMove mocks base method.
+func (m *MockRedis) BZMove(ctx context.Context, source, destination, end string, timeout time.Duration) *redis.ZSliceCmd {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "BZMove", ctx, source, destination, end, timeout)
+	ret0, _ := ret[0].(*redis.ZSliceCmd)
+	return ret0
+}
+
+// BZMove indicates an expected call of BZMove.
+func (mr *MockRedisMockRecorder) BZMove(ctx, source, destination, end, timeout any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BZMove", reflect.TypeOf((*MockRedis)(nil).BZMove), ctx, source, destination, end, timeout)
+}
+
+// BZMoveCount mocks base method.
+func (m *MockRedis) BZMoveCount(ctx context.Context, source, destination, end string, timeout time.Duration, count int64) *redis.ZSliceCmd {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "BZMoveCount", ctx, source, destination, end, timeout, count)
+	ret0, _ := ret[0].(*redis.ZSliceCmd)
+	return ret0
+}
+
+// BZMoveCount indicates an expected call of BZMoveCount.
+func (mr *MockRedisMockRecorder) BZMoveCount(ctx, source, destination, end, timeout, count any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BZMoveCount", reflect.TypeOf((*MockRedis)(nil).BZMoveCount), ctx, source, destination, end, timeout, count)
+}
+
 // BZPopMax mocks base method.
 func (m *MockRedis) BZPopMax(ctx context.Context, timeout time.Duration, keys ...string) *redis.ZWithKeyCmd {
 	m.ctrl.T.Helper()
@@ -1566,6 +1608,90 @@ func (mr *MockRedisMockRecorder) BitPosSpan(ctx, key, bit, start, end, span any)
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BitPosSpan", reflect.TypeOf((*MockRedis)(nil).BitPosSpan), ctx, key, bit, start, end, span)
 }
 
+// BitRangeIntArray mocks base method.
+func (m *MockRedis) BitRangeIntArray(ctx context.Context, key string, start, end int64) *redis.IntSliceCmd {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "BitRangeIntArray", ctx, key, start, end)
+	ret0, _ := ret[0].(*redis.IntSliceCmd)
+	return ret0
+}
+
+// BitRangeIntArray indicates an expected call of BitRangeIntArray.
+func (mr *MockRedisMockRecorder) BitRangeIntArray(ctx, key, start, end any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BitRangeIntArray", reflect.TypeOf((*MockRedis)(nil).BitRangeIntArray), ctx, key, start, end)
+}
+
+// BitRangeIntArrayWithOptions mocks base method.
+func (m *MockRedis) BitRangeIntArrayWithOptions(ctx context.Context, key string, start, end int64, opts *redis.BitRangeIntArrayOptions) *redis.IntSliceCmd {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "BitRangeIntArrayWithOptions", ctx, key, start, end, opts)
+	ret0, _ := ret[0].(*redis.IntSliceCmd)
+	return ret0
+}
+
+// BitRangeIntArrayWithOptions indicates an expected call of BitRangeIntArrayWithOptions.
+func (mr *MockRedisMockRecorder) BitRangeIntArrayWithOptions(ctx, key, start, end, opts any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BitRangeIntArrayWithOptions", reflect.TypeOf((*MockRedis)(nil).BitRangeIntArrayWithOptions), ctx, key, start, end, opts)
+}
+
+// BlessClear mocks base method.
+func (m *MockRedis) BlessClear(ctx context.Context, key string, flag redis.BlessFlag) *redis.IntCmd {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "BlessClear", ctx, key, flag)
+	ret0, _ := ret[0].(*redis.IntCmd)
+	return ret0
+}
+
+// BlessClear indicates an expected call of BlessClear.
+func (mr *MockRedisMockRecorder) BlessClear(ctx, key, flag any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BlessClear", reflect.TypeOf((*MockRedis)(nil).BlessClear), ctx, key, flag)
+}
+
+// BlessGet mocks base method.
+func (m *MockRedis) BlessGet(ctx context.Context, key string) *redis.StringSliceCmd {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "BlessGet", ctx, key)
+	ret0, _ := ret[0].(*redis.StringSliceCmd)
+	return ret0
+}
+
+// BlessGet indicates an expected call of BlessGet.
+func (mr *MockRedisMockRecorder) BlessGet(ctx, key any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BlessGet", reflect.TypeOf((*MockRedis)(nil).BlessGet), ctx, key)
+}
+
+// BlessScan mocks base method.
+func (m *MockRedis) BlessScan(ctx context.Context, cursor uint64, flag redis.BlessFlag, count int64) *redis.ScanCmd {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "BlessScan", ctx, cursor, flag, count)
+	ret0, _ := ret[0].(*redis.ScanCmd)
+	return ret0
+}
+
+// BlessScan indicates an expected call of BlessScan.
+func (mr *MockRedisMockRecorder) BlessScan(ctx, cursor, flag, count any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BlessScan", reflect.TypeOf((*MockRedis)(nil).BlessScan), ctx, cursor, flag, count)
+}
+
+// BlessSet mocks base method.
+func (m *MockRedis) BlessSet(ctx context.Context, key string, flag redis.BlessFlag) *redis.IntCmd {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "BlessSet", ctx, key, flag)
+	ret0, _ := ret[0].(*redis.IntCmd)
+	return ret0
+}
+
+// BlessSet indicates an expected call of BlessSet.
+func (mr *MockRedisMockRecorder) BlessSet(ctx, key, flag any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BlessSet", reflect.TypeOf((*MockRedis)(nil).BlessSet), ctx, key, flag)
+}
+
 // CFAdd mocks base method.
 func (m *MockRedis) CFAdd(ctx context.Context, key string, element any) *redis.BoolCmd {
 	m.ctrl.T.Helper()
@@ -1592,6 +1718,20 @@ func (m *MockRedis) CFAddNX(ctx context.Context, key string, element any) *redis
 func (mr *MockRedisMockRecorder) CFAddNX(ctx, key, element any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CFAddNX", reflect.TypeOf((*MockRedis)(nil).CFAddNX), ctx, key, element)
+}
+
+// CFCompact mocks base method.
+func (m *MockRedis) CFCompact(ctx context.Context, key string) *redis.StatusCmd {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CFCompact", ctx, key)
+	ret0, _ := ret[0].(*redis.StatusCmd)
+	return ret0
+}
+
+// CFCompact indicates an expected call of CFCompact.
+func (mr *MockRedisMockRecorder) CFCompact(ctx, key any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CFCompact", reflect.TypeOf((*MockRedis)(nil).CFCompact), ctx, key)
 }
 
 // CFCount mocks base method.
@@ -1852,6 +1992,20 @@ func (mr *MockRedisMockRecorder) CMSInitByDim(ctx, key, width, height any) *gomo
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CMSInitByDim", reflect.TypeOf((*MockRedis)(nil).CMSInitByDim), ctx, key, width, height)
 }
 
+// CMSInitByDimCellSize mocks base method.
+func (m *MockRedis) CMSInitByDimCellSize(ctx context.Context, key string, width, depth, cellSize int64) *redis.StatusCmd {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CMSInitByDimCellSize", ctx, key, width, depth, cellSize)
+	ret0, _ := ret[0].(*redis.StatusCmd)
+	return ret0
+}
+
+// CMSInitByDimCellSize indicates an expected call of CMSInitByDimCellSize.
+func (mr *MockRedisMockRecorder) CMSInitByDimCellSize(ctx, key, width, depth, cellSize any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CMSInitByDimCellSize", reflect.TypeOf((*MockRedis)(nil).CMSInitByDimCellSize), ctx, key, width, depth, cellSize)
+}
+
 // CMSInitByProb mocks base method.
 func (m *MockRedis) CMSInitByProb(ctx context.Context, key string, errorRate, probability float64) *redis.StatusCmd {
 	m.ctrl.T.Helper()
@@ -1864,6 +2018,20 @@ func (m *MockRedis) CMSInitByProb(ctx context.Context, key string, errorRate, pr
 func (mr *MockRedisMockRecorder) CMSInitByProb(ctx, key, errorRate, probability any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CMSInitByProb", reflect.TypeOf((*MockRedis)(nil).CMSInitByProb), ctx, key, errorRate, probability)
+}
+
+// CMSInitByProbCellSize mocks base method.
+func (m *MockRedis) CMSInitByProbCellSize(ctx context.Context, key string, errorRate, probability float64, cellSize int64) *redis.StatusCmd {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CMSInitByProbCellSize", ctx, key, errorRate, probability, cellSize)
+	ret0, _ := ret[0].(*redis.StatusCmd)
+	return ret0
+}
+
+// CMSInitByProbCellSize indicates an expected call of CMSInitByProbCellSize.
+func (mr *MockRedisMockRecorder) CMSInitByProbCellSize(ctx, key, errorRate, probability, cellSize any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CMSInitByProbCellSize", reflect.TypeOf((*MockRedis)(nil).CMSInitByProbCellSize), ctx, key, errorRate, probability, cellSize)
 }
 
 // CMSMerge mocks base method.
@@ -2449,6 +2617,34 @@ func (m *MockRedis) ClusterSlaves(ctx context.Context, nodeID string) *redis.Str
 func (mr *MockRedisMockRecorder) ClusterSlaves(ctx, nodeID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClusterSlaves", reflect.TypeOf((*MockRedis)(nil).ClusterSlaves), ctx, nodeID)
+}
+
+// ClusterSlotStats mocks base method.
+func (m *MockRedis) ClusterSlotStats(ctx context.Context, startSlot, endSlot int) *redis.ClusterSlotStatsCmd {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClusterSlotStats", ctx, startSlot, endSlot)
+	ret0, _ := ret[0].(*redis.ClusterSlotStatsCmd)
+	return ret0
+}
+
+// ClusterSlotStats indicates an expected call of ClusterSlotStats.
+func (mr *MockRedisMockRecorder) ClusterSlotStats(ctx, startSlot, endSlot any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClusterSlotStats", reflect.TypeOf((*MockRedis)(nil).ClusterSlotStats), ctx, startSlot, endSlot)
+}
+
+// ClusterSlotStatsOrderBy mocks base method.
+func (m *MockRedis) ClusterSlotStatsOrderBy(ctx context.Context, a *redis.ClusterSlotStatsOrderByArgs) *redis.ClusterSlotStatsCmd {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClusterSlotStatsOrderBy", ctx, a)
+	ret0, _ := ret[0].(*redis.ClusterSlotStatsCmd)
+	return ret0
+}
+
+// ClusterSlotStatsOrderBy indicates an expected call of ClusterSlotStatsOrderBy.
+func (mr *MockRedisMockRecorder) ClusterSlotStatsOrderBy(ctx, a any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClusterSlotStatsOrderBy", reflect.TypeOf((*MockRedis)(nil).ClusterSlotStatsOrderBy), ctx, a)
 }
 
 // ClusterSlots mocks base method.
@@ -6152,6 +6348,44 @@ func (mr *MockRedisMockRecorder) SAdd(ctx, key any, members ...any) *gomock.Call
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SAdd", reflect.TypeOf((*MockRedis)(nil).SAdd), varargs...)
 }
 
+// SAddEX mocks base method.
+func (m *MockRedis) SAddEX(ctx context.Context, key string, members ...string) *redis.IntCmd {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx, key}
+	for _, a := range members {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "SAddEX", varargs...)
+	ret0, _ := ret[0].(*redis.IntCmd)
+	return ret0
+}
+
+// SAddEX indicates an expected call of SAddEX.
+func (mr *MockRedisMockRecorder) SAddEX(ctx, key any, members ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx, key}, members...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SAddEX", reflect.TypeOf((*MockRedis)(nil).SAddEX), varargs...)
+}
+
+// SAddEXWithArgs mocks base method.
+func (m *MockRedis) SAddEXWithArgs(ctx context.Context, key string, options *redis.SAddEXOptions, members ...string) *redis.IntCmd {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx, key, options}
+	for _, a := range members {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "SAddEXWithArgs", varargs...)
+	ret0, _ := ret[0].(*redis.IntCmd)
+	return ret0
+}
+
+// SAddEXWithArgs indicates an expected call of SAddEXWithArgs.
+func (mr *MockRedisMockRecorder) SAddEXWithArgs(ctx, key, options any, members ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx, key, options}, members...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SAddEXWithArgs", reflect.TypeOf((*MockRedis)(nil).SAddEXWithArgs), varargs...)
+}
+
 // SCard mocks base method.
 func (m *MockRedis) SCard(ctx context.Context, key string) *redis.IntCmd {
 	m.ctrl.T.Helper()
@@ -6221,6 +6455,101 @@ func (mr *MockRedisMockRecorder) SDiffStore(ctx, destination any, keys ...any) *
 	mr.mock.ctrl.T.Helper()
 	varargs := append([]any{ctx, destination}, keys...)
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SDiffStore", reflect.TypeOf((*MockRedis)(nil).SDiffStore), varargs...)
+}
+
+// SExpire mocks base method.
+func (m *MockRedis) SExpire(ctx context.Context, key string, expiration time.Duration, members ...string) *redis.IntSliceCmd {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx, key, expiration}
+	for _, a := range members {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "SExpire", varargs...)
+	ret0, _ := ret[0].(*redis.IntSliceCmd)
+	return ret0
+}
+
+// SExpire indicates an expected call of SExpire.
+func (mr *MockRedisMockRecorder) SExpire(ctx, key, expiration any, members ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx, key, expiration}, members...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SExpire", reflect.TypeOf((*MockRedis)(nil).SExpire), varargs...)
+}
+
+// SExpireAt mocks base method.
+func (m *MockRedis) SExpireAt(ctx context.Context, key string, tm time.Time, members ...string) *redis.IntSliceCmd {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx, key, tm}
+	for _, a := range members {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "SExpireAt", varargs...)
+	ret0, _ := ret[0].(*redis.IntSliceCmd)
+	return ret0
+}
+
+// SExpireAt indicates an expected call of SExpireAt.
+func (mr *MockRedisMockRecorder) SExpireAt(ctx, key, tm any, members ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx, key, tm}, members...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SExpireAt", reflect.TypeOf((*MockRedis)(nil).SExpireAt), varargs...)
+}
+
+// SExpireAtWithArgs mocks base method.
+func (m *MockRedis) SExpireAtWithArgs(ctx context.Context, key string, tm time.Time, condition redis.SExpireCondition, members ...string) *redis.IntSliceCmd {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx, key, tm, condition}
+	for _, a := range members {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "SExpireAtWithArgs", varargs...)
+	ret0, _ := ret[0].(*redis.IntSliceCmd)
+	return ret0
+}
+
+// SExpireAtWithArgs indicates an expected call of SExpireAtWithArgs.
+func (mr *MockRedisMockRecorder) SExpireAtWithArgs(ctx, key, tm, condition any, members ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx, key, tm, condition}, members...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SExpireAtWithArgs", reflect.TypeOf((*MockRedis)(nil).SExpireAtWithArgs), varargs...)
+}
+
+// SExpireTime mocks base method.
+func (m *MockRedis) SExpireTime(ctx context.Context, key string, members ...string) *redis.IntSliceCmd {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx, key}
+	for _, a := range members {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "SExpireTime", varargs...)
+	ret0, _ := ret[0].(*redis.IntSliceCmd)
+	return ret0
+}
+
+// SExpireTime indicates an expected call of SExpireTime.
+func (mr *MockRedisMockRecorder) SExpireTime(ctx, key any, members ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx, key}, members...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SExpireTime", reflect.TypeOf((*MockRedis)(nil).SExpireTime), varargs...)
+}
+
+// SExpireWithArgs mocks base method.
+func (m *MockRedis) SExpireWithArgs(ctx context.Context, key string, expiration time.Duration, condition redis.SExpireCondition, members ...string) *redis.IntSliceCmd {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx, key, expiration, condition}
+	for _, a := range members {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "SExpireWithArgs", varargs...)
+	ret0, _ := ret[0].(*redis.IntSliceCmd)
+	return ret0
+}
+
+// SExpireWithArgs indicates an expected call of SExpireWithArgs.
+func (mr *MockRedisMockRecorder) SExpireWithArgs(ctx, key, expiration, condition any, members ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx, key, expiration, condition}, members...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SExpireWithArgs", reflect.TypeOf((*MockRedis)(nil).SExpireWithArgs), varargs...)
 }
 
 // SInter mocks base method.
@@ -6355,6 +6684,139 @@ func (mr *MockRedisMockRecorder) SMove(ctx, source, destination, member any) *go
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SMove", reflect.TypeOf((*MockRedis)(nil).SMove), ctx, source, destination, member)
 }
 
+// SPExpire mocks base method.
+func (m *MockRedis) SPExpire(ctx context.Context, key string, expiration time.Duration, members ...string) *redis.IntSliceCmd {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx, key, expiration}
+	for _, a := range members {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "SPExpire", varargs...)
+	ret0, _ := ret[0].(*redis.IntSliceCmd)
+	return ret0
+}
+
+// SPExpire indicates an expected call of SPExpire.
+func (mr *MockRedisMockRecorder) SPExpire(ctx, key, expiration any, members ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx, key, expiration}, members...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SPExpire", reflect.TypeOf((*MockRedis)(nil).SPExpire), varargs...)
+}
+
+// SPExpireAt mocks base method.
+func (m *MockRedis) SPExpireAt(ctx context.Context, key string, tm time.Time, members ...string) *redis.IntSliceCmd {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx, key, tm}
+	for _, a := range members {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "SPExpireAt", varargs...)
+	ret0, _ := ret[0].(*redis.IntSliceCmd)
+	return ret0
+}
+
+// SPExpireAt indicates an expected call of SPExpireAt.
+func (mr *MockRedisMockRecorder) SPExpireAt(ctx, key, tm any, members ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx, key, tm}, members...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SPExpireAt", reflect.TypeOf((*MockRedis)(nil).SPExpireAt), varargs...)
+}
+
+// SPExpireAtWithArgs mocks base method.
+func (m *MockRedis) SPExpireAtWithArgs(ctx context.Context, key string, tm time.Time, condition redis.SExpireCondition, members ...string) *redis.IntSliceCmd {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx, key, tm, condition}
+	for _, a := range members {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "SPExpireAtWithArgs", varargs...)
+	ret0, _ := ret[0].(*redis.IntSliceCmd)
+	return ret0
+}
+
+// SPExpireAtWithArgs indicates an expected call of SPExpireAtWithArgs.
+func (mr *MockRedisMockRecorder) SPExpireAtWithArgs(ctx, key, tm, condition any, members ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx, key, tm, condition}, members...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SPExpireAtWithArgs", reflect.TypeOf((*MockRedis)(nil).SPExpireAtWithArgs), varargs...)
+}
+
+// SPExpireTime mocks base method.
+func (m *MockRedis) SPExpireTime(ctx context.Context, key string, members ...string) *redis.IntSliceCmd {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx, key}
+	for _, a := range members {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "SPExpireTime", varargs...)
+	ret0, _ := ret[0].(*redis.IntSliceCmd)
+	return ret0
+}
+
+// SPExpireTime indicates an expected call of SPExpireTime.
+func (mr *MockRedisMockRecorder) SPExpireTime(ctx, key any, members ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx, key}, members...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SPExpireTime", reflect.TypeOf((*MockRedis)(nil).SPExpireTime), varargs...)
+}
+
+// SPExpireWithArgs mocks base method.
+func (m *MockRedis) SPExpireWithArgs(ctx context.Context, key string, expiration time.Duration, condition redis.SExpireCondition, members ...string) *redis.IntSliceCmd {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx, key, expiration, condition}
+	for _, a := range members {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "SPExpireWithArgs", varargs...)
+	ret0, _ := ret[0].(*redis.IntSliceCmd)
+	return ret0
+}
+
+// SPExpireWithArgs indicates an expected call of SPExpireWithArgs.
+func (mr *MockRedisMockRecorder) SPExpireWithArgs(ctx, key, expiration, condition any, members ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx, key, expiration, condition}, members...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SPExpireWithArgs", reflect.TypeOf((*MockRedis)(nil).SPExpireWithArgs), varargs...)
+}
+
+// SPTTL mocks base method.
+func (m *MockRedis) SPTTL(ctx context.Context, key string, members ...string) *redis.IntSliceCmd {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx, key}
+	for _, a := range members {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "SPTTL", varargs...)
+	ret0, _ := ret[0].(*redis.IntSliceCmd)
+	return ret0
+}
+
+// SPTTL indicates an expected call of SPTTL.
+func (mr *MockRedisMockRecorder) SPTTL(ctx, key any, members ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx, key}, members...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SPTTL", reflect.TypeOf((*MockRedis)(nil).SPTTL), varargs...)
+}
+
+// SPersist mocks base method.
+func (m *MockRedis) SPersist(ctx context.Context, key string, members ...string) *redis.IntSliceCmd {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx, key}
+	for _, a := range members {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "SPersist", varargs...)
+	ret0, _ := ret[0].(*redis.IntSliceCmd)
+	return ret0
+}
+
+// SPersist indicates an expected call of SPersist.
+func (mr *MockRedisMockRecorder) SPersist(ctx, key any, members ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx, key}, members...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SPersist", reflect.TypeOf((*MockRedis)(nil).SPersist), varargs...)
+}
+
 // SPop mocks base method.
 func (m *MockRedis) SPop(ctx context.Context, key string) *redis.StringCmd {
 	m.ctrl.T.Helper()
@@ -6456,6 +6918,25 @@ func (m *MockRedis) SScan(ctx context.Context, key string, cursor uint64, match 
 func (mr *MockRedisMockRecorder) SScan(ctx, key, cursor, match, count any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SScan", reflect.TypeOf((*MockRedis)(nil).SScan), ctx, key, cursor, match, count)
+}
+
+// STTL mocks base method.
+func (m *MockRedis) STTL(ctx context.Context, key string, members ...string) *redis.IntSliceCmd {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx, key}
+	for _, a := range members {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "STTL", varargs...)
+	ret0, _ := ret[0].(*redis.IntSliceCmd)
+	return ret0
+}
+
+// STTL indicates an expected call of STTL.
+func (mr *MockRedisMockRecorder) STTL(ctx, key any, members ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx, key}, members...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "STTL", reflect.TypeOf((*MockRedis)(nil).STTL), varargs...)
 }
 
 // SUnion mocks base method.
@@ -7359,31 +7840,31 @@ func (mr *MockRedisMockRecorder) TSCreateWithArgs(ctx, key, options any) *gomock
 }
 
 // TSDecrBy mocks base method.
-func (m *MockRedis) TSDecrBy(ctx context.Context, Key string, timestamp float64) *redis.IntCmd {
+func (m *MockRedis) TSDecrBy(ctx context.Context, Key string, value float64) *redis.IntCmd {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "TSDecrBy", ctx, Key, timestamp)
+	ret := m.ctrl.Call(m, "TSDecrBy", ctx, Key, value)
 	ret0, _ := ret[0].(*redis.IntCmd)
 	return ret0
 }
 
 // TSDecrBy indicates an expected call of TSDecrBy.
-func (mr *MockRedisMockRecorder) TSDecrBy(ctx, Key, timestamp any) *gomock.Call {
+func (mr *MockRedisMockRecorder) TSDecrBy(ctx, Key, value any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TSDecrBy", reflect.TypeOf((*MockRedis)(nil).TSDecrBy), ctx, Key, timestamp)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TSDecrBy", reflect.TypeOf((*MockRedis)(nil).TSDecrBy), ctx, Key, value)
 }
 
 // TSDecrByWithArgs mocks base method.
-func (m *MockRedis) TSDecrByWithArgs(ctx context.Context, key string, timestamp float64, options *redis.TSIncrDecrOptions) *redis.IntCmd {
+func (m *MockRedis) TSDecrByWithArgs(ctx context.Context, key string, value float64, options *redis.TSIncrDecrOptions) *redis.IntCmd {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "TSDecrByWithArgs", ctx, key, timestamp, options)
+	ret := m.ctrl.Call(m, "TSDecrByWithArgs", ctx, key, value, options)
 	ret0, _ := ret[0].(*redis.IntCmd)
 	return ret0
 }
 
 // TSDecrByWithArgs indicates an expected call of TSDecrByWithArgs.
-func (mr *MockRedisMockRecorder) TSDecrByWithArgs(ctx, key, timestamp, options any) *gomock.Call {
+func (mr *MockRedisMockRecorder) TSDecrByWithArgs(ctx, key, value, options any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TSDecrByWithArgs", reflect.TypeOf((*MockRedis)(nil).TSDecrByWithArgs), ctx, key, timestamp, options)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TSDecrByWithArgs", reflect.TypeOf((*MockRedis)(nil).TSDecrByWithArgs), ctx, key, value, options)
 }
 
 // TSDel mocks base method.
@@ -7443,31 +7924,31 @@ func (mr *MockRedisMockRecorder) TSGetWithArgs(ctx, key, options any) *gomock.Ca
 }
 
 // TSIncrBy mocks base method.
-func (m *MockRedis) TSIncrBy(ctx context.Context, Key string, timestamp float64) *redis.IntCmd {
+func (m *MockRedis) TSIncrBy(ctx context.Context, Key string, value float64) *redis.IntCmd {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "TSIncrBy", ctx, Key, timestamp)
+	ret := m.ctrl.Call(m, "TSIncrBy", ctx, Key, value)
 	ret0, _ := ret[0].(*redis.IntCmd)
 	return ret0
 }
 
 // TSIncrBy indicates an expected call of TSIncrBy.
-func (mr *MockRedisMockRecorder) TSIncrBy(ctx, Key, timestamp any) *gomock.Call {
+func (mr *MockRedisMockRecorder) TSIncrBy(ctx, Key, value any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TSIncrBy", reflect.TypeOf((*MockRedis)(nil).TSIncrBy), ctx, Key, timestamp)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TSIncrBy", reflect.TypeOf((*MockRedis)(nil).TSIncrBy), ctx, Key, value)
 }
 
 // TSIncrByWithArgs mocks base method.
-func (m *MockRedis) TSIncrByWithArgs(ctx context.Context, key string, timestamp float64, options *redis.TSIncrDecrOptions) *redis.IntCmd {
+func (m *MockRedis) TSIncrByWithArgs(ctx context.Context, key string, value float64, options *redis.TSIncrDecrOptions) *redis.IntCmd {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "TSIncrByWithArgs", ctx, key, timestamp, options)
+	ret := m.ctrl.Call(m, "TSIncrByWithArgs", ctx, key, value, options)
 	ret0, _ := ret[0].(*redis.IntCmd)
 	return ret0
 }
 
 // TSIncrByWithArgs indicates an expected call of TSIncrByWithArgs.
-func (mr *MockRedisMockRecorder) TSIncrByWithArgs(ctx, key, timestamp, options any) *gomock.Call {
+func (mr *MockRedisMockRecorder) TSIncrByWithArgs(ctx, key, value, options any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TSIncrByWithArgs", reflect.TypeOf((*MockRedis)(nil).TSIncrByWithArgs), ctx, key, timestamp, options)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TSIncrByWithArgs", reflect.TypeOf((*MockRedis)(nil).TSIncrByWithArgs), ctx, key, value, options)
 }
 
 // TSInfo mocks base method.
@@ -9259,6 +9740,100 @@ func (mr *MockRedisMockRecorder) ZMScore(ctx, key any, members ...any) *gomock.C
 	mr.mock.ctrl.T.Helper()
 	varargs := append([]any{ctx, key}, members...)
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ZMScore", reflect.TypeOf((*MockRedis)(nil).ZMScore), varargs...)
+}
+
+// ZMove mocks base method.
+func (m *MockRedis) ZMove(ctx context.Context, source, destination, end string) *redis.ZSliceCmd {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ZMove", ctx, source, destination, end)
+	ret0, _ := ret[0].(*redis.ZSliceCmd)
+	return ret0
+}
+
+// ZMove indicates an expected call of ZMove.
+func (mr *MockRedisMockRecorder) ZMove(ctx, source, destination, end any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ZMove", reflect.TypeOf((*MockRedis)(nil).ZMove), ctx, source, destination, end)
+}
+
+// ZMoveByScore mocks base method.
+func (m *MockRedis) ZMoveByScore(ctx context.Context, source, destination, min, max string) *redis.ZSliceCmd {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ZMoveByScore", ctx, source, destination, min, max)
+	ret0, _ := ret[0].(*redis.ZSliceCmd)
+	return ret0
+}
+
+// ZMoveByScore indicates an expected call of ZMoveByScore.
+func (mr *MockRedisMockRecorder) ZMoveByScore(ctx, source, destination, min, max any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ZMoveByScore", reflect.TypeOf((*MockRedis)(nil).ZMoveByScore), ctx, source, destination, min, max)
+}
+
+// ZMoveByScoreCount mocks base method.
+func (m *MockRedis) ZMoveByScoreCount(ctx context.Context, source, destination, min, max string, count int64) *redis.ZSliceCmd {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ZMoveByScoreCount", ctx, source, destination, min, max, count)
+	ret0, _ := ret[0].(*redis.ZSliceCmd)
+	return ret0
+}
+
+// ZMoveByScoreCount indicates an expected call of ZMoveByScoreCount.
+func (mr *MockRedisMockRecorder) ZMoveByScoreCount(ctx, source, destination, min, max, count any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ZMoveByScoreCount", reflect.TypeOf((*MockRedis)(nil).ZMoveByScoreCount), ctx, source, destination, min, max, count)
+}
+
+// ZMoveCount mocks base method.
+func (m *MockRedis) ZMoveCount(ctx context.Context, source, destination, end string, count int64) *redis.ZSliceCmd {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ZMoveCount", ctx, source, destination, end, count)
+	ret0, _ := ret[0].(*redis.ZSliceCmd)
+	return ret0
+}
+
+// ZMoveCount indicates an expected call of ZMoveCount.
+func (mr *MockRedisMockRecorder) ZMoveCount(ctx, source, destination, end, count any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ZMoveCount", reflect.TypeOf((*MockRedis)(nil).ZMoveCount), ctx, source, destination, end, count)
+}
+
+// ZMoveMember mocks base method.
+func (m *MockRedis) ZMoveMember(ctx context.Context, source, destination string, members ...string) *redis.ZSliceCmd {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx, source, destination}
+	for _, a := range members {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "ZMoveMember", varargs...)
+	ret0, _ := ret[0].(*redis.ZSliceCmd)
+	return ret0
+}
+
+// ZMoveMember indicates an expected call of ZMoveMember.
+func (mr *MockRedisMockRecorder) ZMoveMember(ctx, source, destination any, members ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx, source, destination}, members...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ZMoveMember", reflect.TypeOf((*MockRedis)(nil).ZMoveMember), varargs...)
+}
+
+// ZMoveMemberWithArgs mocks base method.
+func (m *MockRedis) ZMoveMemberWithArgs(ctx context.Context, source, destination string, condition redis.ZMoveMemberCondition, members ...string) *redis.ZSliceCmd {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx, source, destination, condition}
+	for _, a := range members {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "ZMoveMemberWithArgs", varargs...)
+	ret0, _ := ret[0].(*redis.ZSliceCmd)
+	return ret0
+}
+
+// ZMoveMemberWithArgs indicates an expected call of ZMoveMemberWithArgs.
+func (mr *MockRedisMockRecorder) ZMoveMemberWithArgs(ctx, source, destination, condition any, members ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx, source, destination, condition}, members...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ZMoveMemberWithArgs", reflect.TypeOf((*MockRedis)(nil).ZMoveMemberWithArgs), varargs...)
 }
 
 // ZPopMax mocks base method.

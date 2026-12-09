@@ -10,6 +10,7 @@ import (
 
 	"gofr.dev/pkg/gofr/config"
 	"gofr.dev/pkg/gofr/datasource/pubsub/google"
+	"gofr.dev/pkg/gofr/datasource/pubsub/kafka"
 	"gofr.dev/pkg/gofr/datasource/pubsub/mqtt"
 	"gofr.dev/pkg/gofr/logging"
 )
@@ -142,4 +143,64 @@ func TestContainer_mqttConfigFromEnv_Defaults(t *testing.T) {
 	assert.Equal(t, 0, cfg.Port)
 	assert.Equal(t, byte(1), cfg.QoS)
 	assert.Equal(t, 30*time.Second, cfg.KeepAlive)
+}
+
+func TestContainer_kafkaConfigFromEnv(t *testing.T) {
+	tests := []struct {
+		desc         string
+		configs      map[string]string
+		expOffSet    int
+		expBatchSize int
+		expBytes     int
+		expTimeout   int
+	}{
+		{
+			desc:         "unset values use the defaults",
+			configs:      map[string]string{},
+			expOffSet:    -1,
+			expBatchSize: kafka.DefaultBatchSize,
+			expBytes:     kafka.DefaultBatchBytes,
+			expTimeout:   kafka.DefaultBatchTimeout,
+		},
+		{
+			desc: "valid values pass through",
+			configs: map[string]string{
+				"PUBSUB_OFFSET":       "0",
+				"KAFKA_BATCH_SIZE":    "5",
+				"KAFKA_BATCH_BYTES":   "2048",
+				"KAFKA_BATCH_TIMEOUT": "250",
+			},
+			expOffSet:    0,
+			expBatchSize: 5,
+			expBytes:     2048,
+			expTimeout:   250,
+		},
+		{
+			desc: "invalid values fall back to the documented defaults",
+			configs: map[string]string{
+				"PUBSUB_OFFSET":       "latest",
+				"KAFKA_BATCH_SIZE":    "many",
+				"KAFKA_BATCH_BYTES":   "1MB",
+				"KAFKA_BATCH_TIMEOUT": "1s",
+			},
+			expOffSet:    -1,
+			expBatchSize: kafka.DefaultBatchSize,
+			expBytes:     kafka.DefaultBatchBytes,
+			expTimeout:   kafka.DefaultBatchTimeout,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			c := &Container{Logger: logging.NewMockLogger(logging.ERROR)}
+			tc.configs["PUBSUB_BROKER"] = "localhost:9092"
+
+			got := c.kafkaConfigFromEnv(config.NewMockConfig(tc.configs))
+
+			assert.Equal(t, tc.expOffSet, got.OffSet)
+			assert.Equal(t, tc.expBatchSize, got.BatchSize)
+			assert.Equal(t, tc.expBytes, got.BatchBytes)
+			assert.Equal(t, tc.expTimeout, got.BatchTimeout)
+		})
+	}
 }
