@@ -3,12 +3,14 @@ package s3
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +19,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gofr.dev/pkg/gofr/datasource/file"
@@ -814,4 +817,78 @@ func Test_applyClientOptions_Endpoint(t *testing.T) {
 			assert.Equal(t, tt.endpoint, *o.BaseEndpoint)
 		})
 	}
+}
+
+var errCredentials = errors.New("no credentials")
+
+func Test_isNotFound(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "NoSuchKey", err: &smithy.GenericAPIError{Code: "NoSuchKey"}, want: true},
+		{name: "NotFound", err: &smithy.GenericAPIError{Code: "NotFound"}, want: true},
+		{name: "NoSuchBucket is a missing bucket, not a missing object", err: &smithy.GenericAPIError{Code: "NoSuchBucket"}},
+		{name: "other API error", err: &smithy.GenericAPIError{Code: "AccessDenied"}},
+		{name: "not an API error", err: errCredentials},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, isNotFound(tt.err))
+		})
+	}
+}
+
+func TestStorageAdapter_Connect_ConfigLoadError(t *testing.T) {
+	// An unreadable CA bundle makes the SDK reject its default config.
+	t.Setenv("AWS_CA_BUNDLE", filepath.Join(t.TempDir(), "missing.pem"))
+
+	a := &storageAdapter{cfg: &Config{BucketName: testBucket, Region: "us-east-1", AccessKeyID: "AKID", SecretAccessKey: "secret"}}
+
+	err := a.Connect(context.Background())
+
+	require.ErrorContains(t, err, "failed to load AWS configuration")
+
+	_, readErr := a.NewReader(context.Background(), "a")
+	require.ErrorIs(t, readErr, errS3ClientNotInitialized)
+}
+
+func TestStorageAdapter_NewRangeReader_Preconditions(t *testing.T) {
+	tests := []struct {
+		name    string
+		object  string
+		wantErr error
+	}{
+		{name: "empty name", object: "", wantErr: errEmptyObjectName},
+		{name: "not connected", object: "a", wantErr: errS3ClientNotInitialized},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := &storageAdapter{cfg: &Config{BucketName: testBucket}}
+
+			_, err := a.NewRangeReader(context.Background(), tt.object, 0, 1)
+
+			require.ErrorIs(t, err, tt.wantErr)
+		})
+	}
+}
+
+func TestStorageAdapter_SignedURL_PresignError(t *testing.T) {
+	c := s3.New(s3.Options{
+		Region:       "us-east-1",
+		BaseEndpoint: aws.String("http://s3.example.com"),
+		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+			return aws.Credentials{}, errCredentials
+		}),
+	})
+	a := &storageAdapter{cfg: &Config{BucketName: testBucket}, client: c, presigner: s3.NewPresignClient(c)}
+
+	got, err := a.SignedURL(context.Background(), "a", time.Hour, nil)
+
+	require.ErrorIs(t, err, errCredentials)
+	require.ErrorContains(t, err, "failed to generate signed URL")
+	assert.Empty(t, got)
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 	"gofr.dev/pkg/gofr/datasource/file"
 )
 
@@ -671,3 +672,119 @@ func TestFileSystem_ReadAt_Parallel(t *testing.T) {
 }
 
 var errWrongBytes = errors.New("wrong bytes")
+
+const (
+	testRetryInterval = 5 * time.Millisecond
+	testRetryWait     = 5 * time.Second
+)
+
+var errRetryConnect = errors.New("bucket unreachable")
+
+// newRetryFS returns a file system over a mock provider whose retry ticks every testRetryInterval.
+func newRetryFS(ctrl *gomock.Controller) (*fileSystem, *file.MockLogger, *file.MockStorageProvider) {
+	logger := file.NewMockLogger(ctrl)
+	provider := file.NewMockStorageProvider(ctrl)
+
+	// ObserveOperation reports every connect attempt at debug level.
+	logger.EXPECT().Debug(gomock.Any()).AnyTimes()
+	logger.EXPECT().Infof("connected to %s", "test-bucket").AnyTimes()
+
+	return &fileSystem{
+		CommonFileSystem: &file.CommonFileSystem{Provider: provider, Location: "test-bucket", Logger: logger},
+		retryInterval:    testRetryInterval,
+	}, logger, provider
+}
+
+// runRetry starts startRetryConnect and returns a channel closed once it returns.
+func runRetry(fs *fileSystem) <-chan struct{} {
+	done := make(chan struct{})
+
+	go func() {
+		fs.startRetryConnect()
+		close(done)
+	}()
+
+	return done
+}
+
+func waitClosed(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+
+	select {
+	case <-ch:
+	case <-time.After(testRetryWait):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
+func TestFileSystem_startRetryConnect_Restored(t *testing.T) {
+	tests := []struct {
+		name         string
+		failedTicks  int
+		wantRetryLog int
+	}{
+		{name: "first retry succeeds", failedTicks: 0, wantRetryLog: 0},
+		{name: "retry fails and is logged before a later one succeeds", failedTicks: 2, wantRetryLog: 2},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fs, logger, provider := newRetryFS(gomock.NewController(t))
+
+			attempts := 0
+
+			provider.EXPECT().Connect(gomock.Any()).DoAndReturn(func(any) error {
+				attempts++
+
+				if attempts <= tt.failedTicks {
+					return errRetryConnect
+				}
+
+				return nil
+			}).Times(tt.failedTicks + 1)
+
+			logger.EXPECT().Debugf("S3 retry failed, will try again: %v", errRetryConnect).Times(tt.wantRetryLog)
+			logger.EXPECT().Infof("S3 connection restored to bucket %s", "test-bucket")
+
+			waitClosed(t, runRetry(fs), "the retry loop to restore the connection")
+
+			assert.True(t, fs.IsConnected())
+		})
+	}
+}
+
+func TestFileSystem_startRetryConnect_StopsAtTick(t *testing.T) {
+	tests := []struct {
+		name string
+		// stop runs inside the first failed connect attempt, so the loop sees it at the next tick.
+		stop func(fs *fileSystem)
+	}{
+		{name: "retry disabled", stop: func(fs *fileSystem) { fs.SetDisableRetry(true) }},
+		{name: "connected elsewhere", stop: func(fs *fileSystem) { fs.SetConnected(true) }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fs, logger, provider := newRetryFS(gomock.NewController(t))
+
+			// Exactly one attempt: the second tick must return before connecting.
+			provider.EXPECT().Connect(gomock.Any()).DoAndReturn(func(any) error {
+				tt.stop(fs)
+
+				return errRetryConnect
+			}).Times(1)
+
+			logger.EXPECT().Debugf("S3 retry failed, will try again: %v", errRetryConnect).Times(1)
+
+			waitClosed(t, runRetry(fs), "the retry loop to stop")
+		})
+	}
+}
+
+func TestNew_DefaultRetryInterval(t *testing.T) {
+	fs, ok := New(&Config{}).(*fileSystem)
+
+	require.True(t, ok)
+	assert.Equal(t, defaultRetryInterval, fs.retryInterval)
+	assert.Equal(t, time.Minute, defaultRetryInterval)
+}
