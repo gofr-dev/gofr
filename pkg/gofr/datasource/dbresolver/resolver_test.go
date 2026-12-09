@@ -394,6 +394,83 @@ func TestResolver_Begin_GoesToPrimary(t *testing.T) {
 	assert.Equal(t, expectedTx, tx)
 }
 
+type txCtxKey struct{}
+
+// beginTxContextDB is a primary that, like *gofrSQL.DB from gofr.dev v1.65.0, has BeginTxContext.
+// The generated MockDB lacks the method because container.DB does not declare it yet.
+type beginTxContextDB struct {
+	*MockDB
+
+	calls   int
+	gotCtx  context.Context
+	gotOpts *sql.TxOptions
+	tx      *gofrSQL.Tx
+}
+
+func (d *beginTxContextDB) BeginTxContext(ctx context.Context, opts *sql.TxOptions) (*gofrSQL.Tx, error) {
+	d.calls++
+	d.gotCtx = ctx
+	d.gotOpts = opts
+
+	// database/sql refuses to begin on a canceled context; mirror that.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	return d.tx, nil
+}
+
+func TestResolver_BeginTxContext_GoesToPrimary(t *testing.T) {
+	mocks := setupMocks(t)
+	defer mocks.Ctrl.Finish()
+
+	primary := &beginTxContextDB{MockDB: mocks.Primary, tx: &gofrSQL.Tx{}}
+	mocks.Resolver.primary = primary
+
+	// A GET request would send plain reads to a replica; a transaction must still go to the primary.
+	ctx := context.WithValue(WithHTTPMethod(t.Context(), "GET"), txCtxKey{}, "request")
+	opts := &sql.TxOptions{ReadOnly: true}
+
+	tx, err := mocks.Resolver.BeginTxContext(ctx, opts)
+
+	require.NoError(t, err)
+	assert.Same(t, primary.tx, tx)
+	assert.Equal(t, 1, primary.calls)
+	assert.Equal(t, "request", primary.gotCtx.Value(txCtxKey{}), "primary must receive the caller's context")
+	assert.Same(t, opts, primary.gotOpts)
+	assert.Equal(t, uint64(1), mocks.Resolver.stats.totalQueries.Load())
+}
+
+func TestResolver_BeginTxContext_CanceledContextReachesPrimary(t *testing.T) {
+	mocks := setupMocks(t)
+	defer mocks.Ctrl.Finish()
+
+	primary := &beginTxContextDB{MockDB: mocks.Primary, tx: &gofrSQL.Tx{}}
+	mocks.Resolver.primary = primary
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	tx, err := mocks.Resolver.BeginTxContext(ctx, nil)
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Nil(t, tx)
+	assert.Equal(t, 1, primary.calls)
+	require.ErrorIs(t, primary.gotCtx.Err(), context.Canceled)
+}
+
+func TestResolver_BeginTxContext_PrimaryWithoutMethod(t *testing.T) {
+	mocks := setupMocks(t)
+	defer mocks.Ctrl.Finish()
+
+	// mocks.Primary is a plain container.DB without BeginTxContext, like *gofrSQL.DB before v1.65.0.
+	tx, err := mocks.Resolver.BeginTxContext(t.Context(), nil)
+
+	require.ErrorIs(t, err, errBeginTxContextUnsupported)
+	assert.Nil(t, tx)
+	assert.Equal(t, uint64(0), mocks.Resolver.stats.totalQueries.Load())
+}
+
 func TestResolver_Dialect(t *testing.T) {
 	mocks := setupMocks(t)
 	defer mocks.Ctrl.Finish()
