@@ -572,29 +572,31 @@ func TestLoggerLogEnabledFollowsChangeLevel(t *testing.T) {
 // for field, tag for tag. Redeclared rather than imported so the logging
 // package keeps no dependency on the HTTP middleware.
 type logCharRequestLog struct {
-	TraceID      string `json:"trace_id,omitempty"`
-	SpanID       string `json:"span_id,omitempty"`
-	StartTime    string `json:"start_time,omitempty"`
-	ResponseTime int64  `json:"response_time,omitempty"`
-	Method       string `json:"method,omitempty"`
-	UserAgent    string `json:"user_agent,omitempty"`
-	IP           string `json:"ip,omitempty"`
-	URI          string `json:"uri,omitempty"`
-	Response     int    `json:"response,omitempty"`
+	TraceID          string `json:"trace_id,omitempty"`
+	SpanID           string `json:"span_id,omitempty"`
+	StartTime        string `json:"start_time,omitempty"`
+	ResponseTime     int64  `json:"response_time,omitempty"`
+	ResponseTimeUnit string `json:"response_time_unit,omitempty"`
+	Method           string `json:"method,omitempty"`
+	UserAgent        string `json:"user_agent,omitempty"`
+	IP               string `json:"ip,omitempty"`
+	URI              string `json:"uri,omitempty"`
+	Response         int    `json:"response,omitempty"`
 }
 
 // logCharSampleRequestLog is a fully populated access-log payload.
 func logCharSampleRequestLog() *logCharRequestLog {
 	return &logCharRequestLog{
-		TraceID:      "e1f2d3c4b5a6978877665544332211ff",
-		SpanID:       "0011223344556677",
-		StartTime:    "2024-03-01T12:34:56.789-05:00",
-		ResponseTime: 1234,
-		Method:       "GET",
-		UserAgent:    "curl/8.4.0",
-		IP:           "192.0.2.10",
-		URI:          "/api/v1/users?q=1",
-		Response:     200,
+		TraceID:          "e1f2d3c4b5a6978877665544332211ff",
+		SpanID:           "0011223344556677",
+		StartTime:        "2024-03-01T12:34:56.789-05:00",
+		ResponseTime:     1234,
+		ResponseTimeUnit: "µs",
+		Method:           "GET",
+		UserAgent:        "curl/8.4.0",
+		IP:               "192.0.2.10",
+		URI:              "/api/v1/users?q=1",
+		Response:         200,
 	}
 }
 
@@ -625,7 +627,7 @@ func logCharNormalize(line string) string {
 func Test_LogWireFormat_RequestLogEnvelopeExact(t *testing.T) {
 	const want = `{"level":"INFO","time":"<TIME>","message":{` +
 		`"trace_id":"e1f2d3c4b5a6978877665544332211ff","span_id":"0011223344556677",` +
-		`"start_time":"2024-03-01T12:34:56.789-05:00","response_time":1234,"method":"GET",` +
+		`"start_time":"2024-03-01T12:34:56.789-05:00","response_time":1234,"response_time_unit":"µs","method":"GET",` +
 		`"user_agent":"curl/8.4.0","ip":"192.0.2.10","uri":"/api/v1/users?q=1","response":200},` +
 		`"gofrVersion":"<VERSION>"}` + "\n"
 
@@ -641,7 +643,7 @@ func Test_LogWireFormat_RequestLogEnvelopeExact(t *testing.T) {
 func Test_LogWireFormat_ErrorEnvelopeExact(t *testing.T) {
 	const want = `{"level":"ERROR","time":"<TIME>","message":{` +
 		`"trace_id":"e1f2d3c4b5a6978877665544332211ff","span_id":"0011223344556677",` +
-		`"start_time":"2024-03-01T12:34:56.789-05:00","response_time":1234,"method":"GET",` +
+		`"start_time":"2024-03-01T12:34:56.789-05:00","response_time":1234,"response_time_unit":"µs","method":"GET",` +
 		`"user_agent":"curl/8.4.0","ip":"192.0.2.10","uri":"/api/v1/users?q=1","response":500},` +
 		`"gofrVersion":"<VERSION>"}` + "\n"
 

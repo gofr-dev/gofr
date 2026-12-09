@@ -222,7 +222,7 @@ func newLogSink(l logger) *logSink {
 	return s
 }
 
-// Logging is a middleware which logs response status and time in milliseconds along with other data.
+// Logging is a middleware which logs response status and time in microseconds along with other data.
 //
 // The StatusResponseWriter wrapper allocated per request is pooled in a
 // closure-owned sync.Pool — the pool is constructed once per Logging()
