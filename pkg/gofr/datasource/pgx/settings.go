@@ -169,7 +169,7 @@ func connectTimeout(conf Config) int {
 }
 
 // dsn renders the libpq keyword/value connection string pgx parses. Every value is
-// quoted with quotePGValue, so a value containing a space or quote stays one token
+// quoted with quotePGValue, so a value containing whitespace or a quote stays one token
 // and cannot add another keyword.
 func (s *settings) dsn() string {
 	var b strings.Builder
@@ -197,12 +197,17 @@ func (s *settings) dsn() string {
 	return b.String()
 }
 
-// quotePGValue renders a libpq connection-string value. Values without a space,
-// single quote or backslash are returned as-is, keeping the common case readable.
-// Anything else, including the empty string, is single-quoted with backslash
-// escaping. It is the same rule as in gofr.dev/pkg/gofr/datasource/cloudsql.
+// pgSeparators are the characters libpq and pgx split keyword/value pairs on
+// (pgconn's asciiSpace), not only the space. An unquoted value containing any of
+// them ends there, and the rest is parsed as further keywords.
+const pgSeparators = " \t\n\v\f\r"
+
+// quotePGValue renders a libpq connection-string value. Values without a
+// separator (pgSeparators), single quote or backslash are returned as-is, keeping
+// the common case readable. Anything else, including the empty string, is
+// single-quoted with backslash escaping.
 func quotePGValue(v string) string {
-	if v != "" && !strings.ContainsAny(v, " '\\") {
+	if v != "" && !strings.ContainsAny(v, pgSeparators+`'\`) {
 		return v
 	}
 

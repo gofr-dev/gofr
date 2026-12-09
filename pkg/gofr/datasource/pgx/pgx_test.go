@@ -3,8 +3,10 @@ package pgx
 import (
 	"database/sql/driver"
 	"errors"
+	"strconv"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -92,6 +94,40 @@ func TestSettings_DSN(t *testing.T) {
 			assert.Equal(t, tc.want, s.dsn())
 		})
 	}
+}
+
+// TestSettings_DSN_QuotesEveryLibpqSeparator covers the characters, besides the
+// space, that pgx's keyword/value parser splits on (pgconn asciiSpace: tab, LF,
+// VT, FF, CR). Left unquoted, a password such as "x<TAB>sslmode=disable" is
+// read as a password "x" plus an sslmode the operator did not set.
+func TestSettings_DSN_QuotesEveryLibpqSeparator(t *testing.T) {
+	for _, sep := range []string{"\t", "\n", "\v", "\f", "\r"} {
+		password := "x" + sep + "sslmode=verify-full"
+
+		t.Run(strconv.Quote(sep), func(t *testing.T) {
+			s, err := parseSettings(baseConfig(map[string]string{"DB_PASSWORD": password, "DB_SSL_MODE": "disable"}))
+			require.NoError(t, err)
+
+			assert.Contains(t, s.dsn(), "password='"+password+"'")
+
+			cfg, err := pgx.ParseConfig(s.dsn())
+			require.NoError(t, err)
+
+			assert.Equal(t, password, cfg.Password, "the whole value is the password")
+			assert.Nil(t, cfg.TLSConfig, "sslmode=disable from DB_SSL_MODE still holds")
+		})
+	}
+}
+
+// TestMaskedParseError_FallsBackWhenMaskedParseSucceeds pins the branch where
+// the original parse failed but the re-parse with a placeholder password does
+// not, so the masked error cannot be reproduced. A generic error is returned
+// then, never the original one, which would carry the password.
+func TestMaskedParseError_FallsBackWhenMaskedParseSucceeds(t *testing.T) {
+	s, err := parseSettings(baseConfig(nil))
+	require.NoError(t, err)
+
+	assert.ErrorIs(t, maskedParseError(&s), errInvalidConfig)
 }
 
 func TestSettings_ConnectTimeout(t *testing.T) {
