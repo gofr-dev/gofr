@@ -448,7 +448,7 @@ func TestFileSystem_Read(t *testing.T) {
 			f, err := fs.Open("dir/a.txt")
 			require.NoError(t, err)
 
-			defer f.Close()
+			t.Cleanup(func() { _ = f.Close() })
 
 			buf := make([]byte, tt.bufLen)
 			n, err := f.Read(buf)
@@ -635,7 +635,7 @@ func TestFileSystem_ReadAt_Parallel(t *testing.T) {
 	f, err := fs.Open("big.bin")
 	require.NoError(t, err)
 
-	defer f.Close()
+	t.Cleanup(func() { _ = f.Close() })
 
 	var wg sync.WaitGroup
 

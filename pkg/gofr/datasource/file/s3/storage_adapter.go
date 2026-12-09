@@ -475,3 +475,6 @@ type failWriter struct {
 func (fw *failWriter) Write([]byte) (int, error) { return 0, fw.err }
 
 func (fw *failWriter) Close() error { return fw.err }
+
+// Err returns the error, so that file.CommonFileSystem returns it from Create at once.
+func (fw *failWriter) Err() error { return fw.err }
