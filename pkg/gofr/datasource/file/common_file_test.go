@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -790,4 +791,14 @@ func TestCommonFile_ReadAtWhileClosing(t *testing.T) {
 		require.NoError(t, readErrs[i])
 		assert.Equal(t, "2345", reads[i])
 	}
+}
+
+func TestReadUntilDone_FinalBytesWithEOFIsNotAnError(t *testing.T) {
+	p := make([]byte, 3)
+
+	n, err := readUntilDone(iotest.DataErrReader(strings.NewReader("abc")), p)
+
+	require.NoError(t, err)
+	assert.Equal(t, 3, n)
+	assert.Equal(t, "abc", string(p))
 }
