@@ -1496,14 +1496,14 @@ func TestClient_Query_WithoutMaxWait_ReturnsMessages(t *testing.T) {
 
 	require.True(t, ns.ReadyForConnections(10*time.Second), "NATS server not ready")
 
-	defer ns.Shutdown()
+	defer func() { ns.Shutdown(); ns.WaitForShutdown() }()
 
 	metrics := NewMockMetrics(gomock.NewController(t))
 	metrics.EXPECT().IncrementCounter(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 	client := New(&Config{
 		Server:   ns.ClientURL(),
-		Stream:   StreamConfig{Stream: "orders", Subjects: []string{"orders.*"}},
+		Stream:   StreamConfig{Stream: "orders", Subjects: []string{"orders"}},
 		Consumer: "c1",
 	}, logging.NewMockLogger(logging.FATAL))
 	client.UseMetrics(metrics)
@@ -1512,10 +1512,10 @@ func TestClient_Query_WithoutMaxWait_ReturnsMessages(t *testing.T) {
 
 	defer client.Client.Close(t.Context())
 
-	require.NoError(t, client.Client.CreateStream(t.Context(), &StreamConfig{Stream: "orders", Subjects: []string{"orders.*"}}))
-	require.NoError(t, client.Publish(t.Context(), "orders.new", []byte("x")))
+	require.NoError(t, client.Client.CreateStream(t.Context(), &StreamConfig{Stream: "orders", Subjects: []string{"orders"}}))
+	require.NoError(t, client.Publish(t.Context(), "orders", []byte("x")))
 
-	got, err := client.Query(t.Context(), "orders.new", 2*time.Second, 1)
+	got, err := client.Query(t.Context(), "orders", 2*time.Second, 1)
 
 	require.NoError(t, err)
 	assert.Contains(t, string(got), "x")
