@@ -13,6 +13,8 @@ To connect to `Solr` DB, you need to provide the following environment variables
 - `HOST`: The hostname or IP address of your Solr DB server.
 - `PORT`: The port number.
 
+The Solr health check is reported under the `solr` key of the health map, and an unreachable Solr makes the app report `DEGRADED`. The `solr` entry is the raw `/admin/info/system` response (`null` when Solr is unreachable), not a `DOWN`/`UP` status, so a Solr that answers with a JSON error body still counts as healthy until the driver is fixed.
+
 ## Setup
 GoFr supports injecting Solr database that supports the following interface. Any driver that implements the interface can be added
 using `app.AddSolr()` method, and user's can use Solr DB across application with `gofr.Context`.

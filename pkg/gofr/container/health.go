@@ -28,6 +28,10 @@ const (
 	oracleKey        = "oracle"
 	couchbaseKey     = "couchbase"
 	influxKey        = "influx"
+	solrKey          = "solr"
+	scyllaDBKey      = "scylladb"
+	surrealDBKey     = "surrealdb"
+	arangoDBKey      = "arangodb"
 )
 
 // aggregateKeyCount is how many keys appHealth adds on top of the per-backend ones: name and
@@ -246,6 +250,10 @@ func (c *Container) checkExternalDatasources(ctx context.Context, collector *hea
 		oracleKey:        c.Oracle,
 		couchbaseKey:     c.Couchbase,
 		influxKey:        c.InfluxDB,
+		solrKey:          c.Solr,
+		scyllaDBKey:      c.ScyllaDB,
+		surrealDBKey:     c.SurrealDB,
+		arangoDBKey:      c.ArangoDB,
 	}
 
 	for name, ds := range datasources {
