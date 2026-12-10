@@ -5,6 +5,7 @@ package kafka
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -113,6 +114,9 @@ func New(conf *Config, logger pubsub.Logger, metrics Metrics) *kafkaClient { //n
 		metrics: metrics,
 		closed:  make(chan struct{}),
 	}
+
+	normalizeStartOffset(&client.config, logger)
+
 	ctx := context.Background()
 
 	err = client.initialize(ctx)
@@ -202,6 +206,41 @@ func (k *kafkaClient) Query(ctx context.Context, query string, args ...any) ([]b
 	return k.readMessages(readCtx, reader, limit)
 }
 
+// readerFor returns the reader for the topic, building it if missing. The reader map
+// is locked so only one subscriber builds a reader at a time.
+func (k *kafkaClient) readerFor(topic string) (Reader, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	if k.reader == nil {
+		k.reader = make(map[string]Reader)
+	}
+
+	if k.reader[topic] == nil {
+		r, err := k.newReaderSafe(topic)
+		if err != nil {
+			return nil, err
+		}
+
+		k.reader[topic] = r
+	}
+
+	return k.reader[topic], nil
+}
+
+// newReaderSafe builds a reader and turns a kafka-go config panic into an error, so a bad
+// config cannot crash the subscriber goroutine or leave the reader map locked.
+func (k *kafkaClient) newReaderSafe(topic string) (r Reader, err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			r = nil
+			err = fmt.Errorf("%w: %v", errInvalidReaderConfig, rec)
+		}
+	}()
+
+	return k.getNewReader(topic), nil
+}
+
 func (k *kafkaClient) Subscribe(ctx context.Context, topic string) (*pubsub.Message, error) {
 	if !k.ensureConnected(ctx) {
 		time.Sleep(defaultRetryTimeout)
@@ -220,21 +259,12 @@ func (k *kafkaClient) Subscribe(ctx context.Context, topic string) (*pubsub.Mess
 
 	k.metrics.IncrementCounter(ctx, "app_pubsub_subscribe_total_count", "topic", topic, "consumer_group", k.config.ConsumerGroupID)
 
-	var reader Reader
-	// Lock the reader map to ensure only one subscriber access the reader at a time
-	k.mu.Lock()
+	reader, err := k.readerFor(topic)
+	if err != nil {
+		k.logger.Errorf("failed to create kafka reader for topic %s: %v", topic, err)
 
-	if k.reader == nil {
-		k.reader = make(map[string]Reader)
+		return nil, err
 	}
-
-	if k.reader[topic] == nil {
-		k.reader[topic] = k.getNewReader(topic)
-	}
-
-	reader = k.reader[topic]
-	// Release the lock on the reader map after update
-	k.mu.Unlock()
 
 	start := time.Now()
 
