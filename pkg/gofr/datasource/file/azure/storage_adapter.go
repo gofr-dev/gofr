@@ -33,6 +33,7 @@ var (
 	errFailedToGetProperties     = errors.New("failed to get properties")
 	errFailedToDeleteObject      = errors.New("failed to delete object")
 	errFailedToCopyObject        = errors.New("failed to copy object")
+	errSourceTruncated           = errors.New("source download ended early")
 	errFailedToListObjects       = errors.New("failed to list objects")
 	errFailedToListDirectory     = errors.New("failed to list directory")
 	errWriterAlreadyClosed       = errors.New("writer already closed")
@@ -539,7 +540,7 @@ func (s *storageAdapter) CopyObject(ctx context.Context, src, dst string) error 
 	// Copy content type if available, then upload the content to the destination
 	err = s.copyContentType(ctx, dstClient, srcProps)
 	if err == nil {
-		err = s.uploadToDestination(ctx, dstClient, downloadResp.Body, src, dst)
+		err = s.uploadToDestination(ctx, dstClient, downloadResp.Body, srcProps, src, dst)
 	}
 
 	if err != nil {
@@ -649,15 +650,42 @@ func (*storageAdapter) copyContentType(ctx context.Context, dstClient *azfile.Cl
 
 // uploadToDestination uploads the content to the destination file.
 // The body is streamed in ranges of at most azfile.MaxUpdateRangeBytes, the most one Put Range accepts.
-func (*storageAdapter) uploadToDestination(ctx context.Context, dstClient *azfile.Client, body io.Reader, src, dst string) error {
-	err := dstClient.UploadStream(ctx, body, &azfile.UploadStreamOptions{
+// The SDK treats io.ErrUnexpectedEOF as a normal end of stream, so a download cut short would look like
+// a success; the bytes are counted and compared with the source size instead.
+func (*storageAdapter) uploadToDestination(ctx context.Context, dstClient *azfile.Client, body io.Reader,
+	srcProps *azfile.GetPropertiesResponse, src, dst string) error {
+	counter := &countingReader{r: body}
+
+	err := dstClient.UploadStream(ctx, counter, &azfile.UploadStreamOptions{
 		ChunkSize: azfile.MaxUpdateRangeBytes,
 	})
 	if err != nil {
 		return fmt.Errorf("%w from %q to %q: %w", errFailedToCopyObject, src, dst, err)
 	}
 
+	if srcProps.ContentLength != nil && counter.n != *srcProps.ContentLength {
+		return fmt.Errorf("%w from %q to %q: %w: read %d of %d bytes",
+			errFailedToCopyObject, src, dst, errSourceTruncated, counter.n, *srcProps.ContentLength)
+	}
+
 	return nil
+}
+
+// countingReader counts the bytes read and keeps a premature end of body from looking like a clean EOF.
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		err = fmt.Errorf("%w: %w", errSourceTruncated, err)
+	}
+
+	return n, err
 }
 
 // normalizePrefix normalizes the prefix for listing operations.

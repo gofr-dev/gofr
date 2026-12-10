@@ -36,6 +36,7 @@ type fakeShare struct {
 	failCreates int  // answer 403 to this many file Create requests
 	failProps   bool // answer 403 to Set Properties requests that only set headers
 	failDelete  bool // answer 403 to Delete requests
+	cutGetAfter int  // when positive, a download declares the full length but closes after this many bytes
 }
 
 func newFakeShareWithState(t *testing.T, files map[string][]byte) (*storageAdapter, *fakeShare) {
@@ -147,6 +148,14 @@ func (f *fakeShare) serveGet(w http.ResponseWriter, name string) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.WriteHeader(http.StatusOK)
+
+	if f.cutGetAfter > 0 && f.cutGetAfter < len(data) {
+		// Returning with fewer bytes than declared makes the server close the connection.
+		_, _ = w.Write(data[:f.cutGetAfter])
+
+		return
+	}
+
 	_, _ = w.Write(data)
 }
 
@@ -459,4 +468,35 @@ func TestFileSystem_Rename_CopyFails_KeepsSource(t *testing.T) {
 
 	_, ok = fake.file("new.bin")
 	assert.False(t, ok)
+}
+
+func TestStorageAdapter_CopyObject_SourceCutShort_FailsAndRemovesDestination(t *testing.T) {
+	data := payload(9 * 1024 * 1024)
+	adapter, fake := newFakeShareWithState(t, map[string][]byte{"src.bin": data})
+	fake.cutGetAfter = 5 * 1024 * 1024
+
+	err := adapter.CopyObject(context.Background(), "src.bin", "dst.bin")
+
+	require.ErrorIs(t, err, errFailedToCopyObject)
+	assert.Equal(t, []string{"dst.bin"}, fake.deletedPaths())
+
+	_, ok := fake.file("dst.bin")
+	assert.False(t, ok, "a destination with a zero-filled tail must be removed")
+}
+
+func TestFileSystem_Rename_SourceCutShort_KeepsSource(t *testing.T) {
+	adapter, fake := newFakeShareWithState(t, map[string][]byte{"old.bin": payload(9 * 1024 * 1024)})
+	fake.cutGetAfter = 5 * 1024 * 1024
+
+	fs := &azureFileSystem{
+		CommonFileSystem: &file.CommonFileSystem{Provider: adapter, Location: "testshare", ProviderName: "Azure"},
+	}
+
+	require.ErrorIs(t, fs.Rename("old.bin", "new.bin"), errFailedToCopyObject)
+
+	_, ok := fake.file("old.bin")
+	assert.True(t, ok, "the original must be kept when the download is cut short")
+
+	_, ok = fake.file("new.bin")
+	assert.False(t, ok, "no partial copy may be left behind")
 }
