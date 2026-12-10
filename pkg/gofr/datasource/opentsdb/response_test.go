@@ -92,6 +92,83 @@ func TestSendRequest_Errors(t *testing.T) {
 	}
 }
 
+func TestSendRequest_StatusErrors(t *testing.T) {
+	tests := []struct {
+		desc       string
+		ctx        context.Context
+		parsedResp response
+		mockCall   func(m *MockhttpClient)
+		expErrMsg  string
+		expErrIs   error
+	}{
+		{
+			desc:       "server error status with JSON error body",
+			ctx:        t.Context(),
+			parsedResp: &PutResponse{},
+			mockCall: func(m *MockhttpClient) {
+				m.EXPECT().Do(gomock.Any()).Return(&http.Response{
+					StatusCode: http.StatusInternalServerError,
+					Body:       io.NopCloser(strings.NewReader(`{"error":{"code":500,"message":"Unable to write to HBase"}}`)),
+				}, nil)
+			},
+			expErrMsg: "status code: 500",
+			expErrIs:  errResp,
+		},
+		{
+			desc:       "service unavailable with non-JSON body",
+			ctx:        t.Context(),
+			parsedResp: &AggregatorsResponse{},
+			mockCall: func(m *MockhttpClient) {
+				m.EXPECT().Do(gomock.Any()).Return(&http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Body:       io.NopCloser(strings.NewReader(`<html>Service Unavailable</html>`)),
+				}, nil)
+			},
+			expErrMsg: "status code: 503",
+			expErrIs:  errResp,
+		},
+		{
+			desc:       "client error status with non-JSON body",
+			ctx:        t.Context(),
+			parsedResp: &PutResponse{},
+			mockCall: func(m *MockhttpClient) {
+				m.EXPECT().Do(gomock.Any()).Return(&http.Response{
+					StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(`Bad Request`)),
+				}, nil)
+			},
+			expErrMsg: "status code: 400",
+			expErrIs:  errResp,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			client, mockHTTP := setOpenTSDBTest(t)
+			tc.mockCall(mockHTTP)
+
+			err := client.sendRequest(tc.ctx, http.MethodGet, "http://localhost:4242/api", "", tc.parsedResp)
+
+			require.ErrorContains(t, err, tc.expErrMsg)
+			require.ErrorIs(t, err, tc.expErrIs)
+		})
+	}
+}
+
+func TestSendRequest_ServerErrorMessage(t *testing.T) {
+	client, mockHTTP := setOpenTSDBTest(t)
+
+	mockHTTP.EXPECT().Do(gomock.Any()).Return(&http.Response{
+		StatusCode: http.StatusInternalServerError,
+		Body:       io.NopCloser(strings.NewReader(`{"error":{"code":500,"message":"Unable to write to HBase"}}`)),
+	}, nil)
+
+	err := client.sendRequest(t.Context(), http.MethodPost, "http://localhost:4242/api", "", &PutResponse{})
+
+	require.ErrorIs(t, err, errResp)
+	require.ErrorContains(t, err, "status code: 500")
+	require.ErrorContains(t, err, "Unable to write to HBase")
+}
+
 func TestIsValidOperateMethod(t *testing.T) {
 	tests := []struct {
 		desc   string

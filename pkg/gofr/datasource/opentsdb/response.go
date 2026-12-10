@@ -241,26 +241,50 @@ func (c *Client) sendRequest(ctx context.Context, method, url, reqBodyCnt string
 		return errReading
 	}
 
+	parseErr := c.parseResponseBody(jsonBytes, parsedResp, method, url)
+
+	// The status wins over the parse result: a 4xx or 5xx reply is a failure whatever its body looks like.
+	if resp.StatusCode >= http.StatusBadRequest {
+		return statusError(resp.StatusCode, jsonBytes)
+	}
+
+	return parseErr
+}
+
+// parseResponseBody decodes body into parsedResp, through its custom parser when it has one.
+func (c *Client) parseResponseBody(body []byte, parsedResp response, method, url string) error {
 	parser := parsedResp.getCustomParser(c.logger)
 	if parser == nil {
 		// Use the default JSON unmarshaller if no custom parser is provided.
-		if err = json.Unmarshal(jsonBytes, parsedResp); err != nil {
-			errUnmarshalling := fmt.Errorf("failed to unmarshal response body for %s %s: %w", method, url, err)
+		if err := json.Unmarshal(body, parsedResp); err != nil {
+			return fmt.Errorf("failed to unmarshal response body for %s %s: %w", method, url, err)
+		}
 
-			return errUnmarshalling
-		}
-	} else {
-		// Use the custom parser if available.
-		if err := parser(jsonBytes); err != nil {
-			return fmt.Errorf("failed to parse response body through custom parser %s %s: %w", method, url, err)
-		}
+		return nil
 	}
 
-	if resp.StatusCode >= 400 && resp.StatusCode < 500 {
-		return fmt.Errorf("%w, status code: %d", errResp, resp.StatusCode)
+	// Use the custom parser if available.
+	if err := parser(body); err != nil {
+		return fmt.Errorf("failed to parse response body through custom parser %s %s: %w", method, url, err)
 	}
 
 	return nil
+}
+
+// statusError builds the error for a 4xx or 5xx reply, adding the server's message
+// when the body is OpenTSDB's {"error":{"message":...}} envelope.
+func statusError(code int, body []byte) error {
+	var envelope struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+
+	if err := json.Unmarshal(body, &envelope); err == nil && envelope.Error.Message != "" {
+		return fmt.Errorf("%w, status code: %d: %s", errResp, code, envelope.Error.Message)
+	}
+
+	return fmt.Errorf("%w, status code: %d", errResp, code)
 }
 
 func (c *Client) version(ctx context.Context, verResp *VersionResponse) error {
