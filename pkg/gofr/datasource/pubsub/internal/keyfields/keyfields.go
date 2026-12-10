@@ -2,7 +2,9 @@
 package keyfields
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"strings"
 )
 
@@ -33,15 +35,14 @@ func (f Fields) Key(topic string, payload []byte, logger interface{ Debugf(strin
 		return nil
 	}
 
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(payload, &object); err != nil {
+	raw, err := findField(payload, field)
+	if err != nil {
 		logger.Debugf("pubsub key unavailable for topic %q: payload is not a JSON object", topic)
 
 		return nil
 	}
 
-	raw, found := object[field]
-	if !found || string(raw) == "null" {
+	if raw == nil || string(raw) == "null" {
 		logger.Debugf("pubsub key unavailable for topic %q: field %q is missing or null", topic, field)
 
 		return nil
@@ -54,6 +55,40 @@ func (f Fields) Key(topic string, payload []byte, logger interface{ Debugf(strin
 	logger.Debugf("pubsub key unavailable for topic %q: field %q must be a non-empty string or scalar", topic, field)
 
 	return nil
+}
+
+func findField(payload []byte, field string) (json.RawMessage, error) {
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+
+	start, err := decoder.Token()
+	if err != nil {
+		return nil, err
+	}
+
+	if start != json.Delim('{') {
+		return nil, errors.New("expected JSON object")
+	}
+
+	var raw json.RawMessage
+
+	for decoder.More() {
+		name, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+
+		if err := decoder.Decode(&raw); err != nil {
+			return nil, err
+		}
+
+		if name == field {
+			return raw, nil
+		}
+	}
+
+	_, err = decoder.Token()
+
+	return nil, err
 }
 
 func scalarKey(raw json.RawMessage) []byte {

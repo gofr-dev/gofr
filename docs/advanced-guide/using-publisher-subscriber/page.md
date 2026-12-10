@@ -849,8 +849,11 @@ GoFr extracts `order-123` as the partition key. Mappings are comma-separated
 `topic:field` pairs with optional surrounding whitespace; the last mapping for
 a topic wins, and malformed mappings are ignored. Fields must be top-level JSON
 strings, numbers, or booleans. Missing, null, empty-string, object, or array
-values and non-JSON payloads fall back to an unkeyed record with a debug log;
-key extraction never fails publication or logs payload/key values.
+values and JSON errors encountered while looking for the field fall back to an
+unkeyed record with a debug log. GoFr stops at the first matching field and does
+not validate the rest of the payload. Put the key field early in large payloads
+to reduce parsing work. Key extraction never fails publication or logs
+payload/key values.
 
 Kafka receives the extracted value as `kafka.Message.Key`. Its writer uses the
 `Hash` balancer only when a valid key mapping is configured. This uses FNV-1a

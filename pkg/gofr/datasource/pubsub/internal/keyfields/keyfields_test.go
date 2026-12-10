@@ -1,6 +1,8 @@
 package keyfields
 
 import (
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -18,6 +20,9 @@ func TestConfiguredKey(t *testing.T) {
 	}{
 		{"string", `{"id":"abc"}`, "abc"},
 		{"escaped string", `{"id":"a\u0062c"}`, "abc"},
+		{"top-level only", `{"nested":{"id":"wrong"},"\u0069d":"right"}`, "right"},
+		{"first match wins", `{"id":"first","id":"second"}`, "first"},
+		{"malformed before match", `{"other":,"id":"abc"}`, ""},
 		{"number", `{"id":1234567890123456789}`, "1234567890123456789"},
 		{"boolean", `{"id":false}`, "false"},
 		{"missing", `{}`, ""},
@@ -41,6 +46,23 @@ func TestConfiguredKey(t *testing.T) {
 			} else {
 				assert.Equal(t, tt.expected, string(key))
 				assert.Zero(t, logger.calls)
+			}
+		})
+	}
+}
+
+func BenchmarkConfiguredKey(b *testing.B) {
+	fields := Parse("orders:id")
+	logger := &debugLogger{}
+
+	for _, size := range []int{230, 16 * 1024} {
+		payload := []byte(`{"id":"abc","data":"` + strings.Repeat("x", size) + `"}`)
+
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			b.ReportAllocs()
+
+			for b.Loop() {
+				fields.Key("orders", payload, logger)
 			}
 		})
 	}
