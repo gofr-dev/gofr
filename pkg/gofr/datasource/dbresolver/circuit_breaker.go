@@ -57,11 +57,14 @@ func (cb *circuitBreaker) allowRequest() bool {
 		return false
 	}
 
-	// Try to transition from open to half-open
-	openState := circuitStateOpen
+	// Try to transition from open to half-open. atomic.Pointer.CompareAndSwap
+	// compares addresses, not the values they point to, so it must be given the
+	// pointer loaded above: a fresh &circuitStateOpen never matches, and the
+	// breaker would stay open forever (#4726). If another goroutine changed the
+	// state since the Load, the swap fails and this request is not let through.
 	halfOpenState := circuitStateHalfOpen
 
-	return cb.state.CompareAndSwap(&openState, &halfOpenState)
+	return cb.state.CompareAndSwap(state, &halfOpenState)
 }
 
 func (cb *circuitBreaker) recordSuccess() {
