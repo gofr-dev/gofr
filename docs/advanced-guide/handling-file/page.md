@@ -89,7 +89,7 @@ func main() {
 
 The SSH client refuses to connect without a `HostKeyCallBack`. Use `ssh.InsecureIgnoreHostKey()` from `golang.org/x/crypto/ssh` only for local testing, never in production.
 
-If the connection fails (server unreachable, credentials or host key rejected), GoFr logs the error and every file call on the SFTP store returns an error saying the SFTP client is not connected. The SFTP store does not reconnect yet, so restart the application once the server is reachable.
+If the connection fails (server unreachable, credentials or host key rejected), GoFr logs the error and every file call on the SFTP store (except ChDir, which is never supported) returns an error saying the SFTP client is not connected. The SFTP store does not reconnect yet, so restart the application once the server is reachable.
 
 ### AWS S3 Bucket as File-Store
 

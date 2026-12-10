@@ -20,7 +20,7 @@ const (
 var errChDirNotSupported = errors.New("changing directory is not supported for SFTP")
 
 // errSFTPClientNotConnected is returned by file operations when Connect failed or was never called.
-var errSFTPClientNotConnected = errors.New("SFTP client is not connected; check the Connect error in the logs")
+var errSFTPClientNotConnected = errors.New("SFTP client is not connected; Connect failed or was not called")
 
 type FileSystem struct {
 	logger  Logger
