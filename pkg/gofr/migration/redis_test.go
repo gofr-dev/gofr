@@ -387,6 +387,7 @@ func TestRedisMigrator_CommitMigration_CommandFailsInsideExec_NotRecorded(t *tes
 	// the failed migration is not skipped on the next start
 	base := NewMockmigrator(ctrl)
 	base.EXPECT().getAppliedMigrations(c).Return(map[int64]struct{}{}, nil)
+	mockLogger.EXPECT().Debugf("Redis applied migrations fetched: %v", gomock.Any())
 
 	applied, err := redisMigrator{Redis: c.Redis, migrator: base}.getAppliedMigrations(c)
 	require.NoError(t, err)
