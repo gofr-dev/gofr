@@ -541,7 +541,9 @@ err := ctx.File.Remove("my_dir")
 The `RemoveAll` command deletes all subdirectories as well. If you delete the current working directory, such as "../currentDir", the working directory is left as it is, so change to an existing directory before you use relative paths again.
 
 > Note: In S3, RemoveAll only supports deleting directories and will return an error if a file path (as indicated by a file extension) is provided for S3.
-> GCS and Azure File Storage handle both files and directories.
+> GCS, Azure File Storage and FTP handle both files and directories.
+>
+> On FTP, `RemoveAll` deletes the files and subdirectories under the path and then the directory itself, without changing the connection's working directory. `RemoveAll` on the store root (`""`, `"."` or `"/"`) empties `RemoteDir` but keeps it. A path that leads outside `RemoteDir` (`..`) returns an error.
 
 ```go
 err := ctx.File.RemoveAll("my_dir/my_text")
