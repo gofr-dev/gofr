@@ -7,7 +7,8 @@ import (
 	"time"
 
 	influxdb "github.com/influxdata/influxdb-client-go/v2"
-	"go.opencensus.io/trace"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Config holds the configuration for connecting to InfluxDB.
@@ -434,12 +435,12 @@ func (c *Client) Connect() {
 	c.logger.Logf("connected to influxdb at : %v", c.config.URL)
 }
 
-func (c *Client) addTrace(ctx context.Context, method, query string) (context.Context, *trace.Span) {
+func (c *Client) addTrace(ctx context.Context, method, query string) (context.Context, trace.Span) {
 	if c.tracer != nil {
-		ctxWithSpan, span := trace.StartSpan(ctx, "influxdb-"+method)
+		ctxWithSpan, span := c.tracer.Start(ctx, "influxdb-"+method)
 
 		if query != "" {
-			span.AddAttributes(trace.StringAttribute("influxdb.query", query))
+			span.SetAttributes(attribute.String("influxdb.query", query))
 		}
 
 		return ctxWithSpan, span
@@ -449,7 +450,7 @@ func (c *Client) addTrace(ctx context.Context, method, query string) (context.Co
 }
 
 // sendOperationStats logs duration, ends span, records histogram.
-func (c *Client) sendOperationStats(start time.Time, methodType, query string, span *trace.Span, args ...any) {
+func (c *Client) sendOperationStats(start time.Time, methodType, query string, span trace.Span, args ...any) {
 	durationMS := time.Since(start).Milliseconds()
 
 	c.logger.Debug(&QueryLog{
