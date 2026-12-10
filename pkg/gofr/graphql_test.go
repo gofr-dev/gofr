@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/graphql-go/graphql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -401,6 +402,44 @@ func TestGraphQL_OperationName(t *testing.T) {
 	assert.Equal(t, "valB", result.Data.B)
 }
 
+func TestGraphQL_InvalidRequestIsNotExecuted(t *testing.T) {
+	tmpDir := setupSchema(t, `type Query { a: String }`)
+	t.Chdir(tmpDir)
+
+	calls := 0
+
+	app := New()
+	app.GraphQLQuery("a", func(_ *Context) (any, error) {
+		calls++
+
+		return "valA", nil
+	})
+
+	// a is registered, but the unknown argument fails validation, so nothing must run.
+	reqBody := `{"query": "query Q { a(x: 1) }", "operationName": "Q"}`
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/graphql", bytes.NewBufferString(reqBody))
+	req.Header.Set("Content-Type", "application/json")
+
+	require.NoError(t, app.graphqlManager.buildSchema())
+
+	resp := httptest.NewRecorder()
+	gqlManager(t, app).Handle(resp, req)
+
+	var result struct {
+		Data   map[string]any `json:"data"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+
+	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &result))
+
+	assert.Zero(t, calls, "the resolver must not run for an invalid request")
+	assert.Nil(t, result.Data)
+	require.Len(t, result.Errors, 1)
+	assert.Contains(t, result.Errors[0].Message, `Unknown argument "x"`)
+}
+
 func TestGraphQL_Variables(t *testing.T) {
 	tmpDir := setupSchema(t, `type Query { user(id: Int): User } type User { id: Int }`)
 	t.Chdir(tmpDir)
@@ -589,4 +628,75 @@ func TestApp_setupGraphQL_MissingSchema(t *testing.T) {
 	}
 
 	a.setupGraphQL()
+}
+
+func Test_parseOperation(t *testing.T) {
+	user := graphql.NewObject(graphql.ObjectConfig{Name: "User", Fields: graphql.Fields{"id": &graphql.Field{Type: graphql.Int}}})
+
+	schema, err := graphql.NewSchema(graphql.SchemaConfig{
+		Query: graphql.NewObject(graphql.ObjectConfig{Name: "Query", Fields: graphql.Fields{
+			"user":  &graphql.Field{Type: user, Args: graphql.FieldConfigArgument{"id": &graphql.ArgumentConfig{Type: graphql.Int}}},
+			"hello": &graphql.Field{Type: graphql.String},
+		}}),
+		Mutation: graphql.NewObject(graphql.ObjectConfig{Name: "Mutation", Fields: graphql.Fields{
+			"createUser": &graphql.Field{Type: user},
+		}}),
+	})
+	require.NoError(t, err)
+
+	m := &graphQLManager{
+		schema:    schema,
+		queries:   map[string]Handler{"user": nil, "hello": nil},
+		mutations: map[string]Handler{"createUser": nil},
+	}
+
+	tests := []struct {
+		desc          string
+		query         string
+		operationName string
+		expName       string
+		expType       string
+	}{
+		{desc: "syntax error", query: "{ user(id: 1 { id } ", operationName: "EVIL_LABEL",
+			expName: "unknown", expType: "query"},
+		{desc: "empty document", query: "", operationName: "", expName: "unknown", expType: "query"},
+		{desc: "name of an operation the document does not have", query: "query GetUser { user { id } }",
+			operationName: "TotallyBogus", expName: "unknown", expType: "query"},
+		{desc: "name of an operation in the document", query: "query GetUser { user { id } }",
+			operationName: "GetUser", expName: "GetUser", expType: "query"},
+		{desc: "named mutation in a document with several operations",
+			query:         "query GetUser { user { id } } mutation AddUser { createUser { id } }",
+			operationName: "AddUser", expName: "AddUser", expType: "mutation"},
+		{desc: "several operations and no name", query: "query A { user { id } } query B { user { id } }",
+			operationName: "", expName: "unknown", expType: "query"},
+		{desc: "unnamed query on a registered field", query: "{ user { id } }", expName: "user", expType: "query"},
+		{desc: "named query sent without operationName", query: "query GetUser { user { id } }",
+			expName: "user", expType: "query"},
+		{desc: "unnamed query on a field that is not registered", query: "{ randomField123 { id } }",
+			expName: "unknown", expType: "query"},
+		{desc: "unnamed mutation on a registered field", query: "mutation { createUser { id } }",
+			expName: "createUser", expType: "mutation"},
+		{desc: "mutation on a query field", query: "mutation { user { id } }", expName: "unknown", expType: "mutation"},
+		{desc: "introspection", query: "{ __schema { types { name } } }", expName: "__schema", expType: "query"},
+		{desc: "fragment as the first selection", query: "{ ...F } fragment F on Query { user { id } }",
+			expName: "unknown", expType: "query"},
+		{desc: "valid named operation keeps the client's name", query: "query ANY_NAME { hello }",
+			operationName: "ANY_NAME", expName: "ANY_NAME", expType: "query"},
+		{desc: "named operation on an unknown field", query: "query NAMED_BOGUS_1 { randomField123 }",
+			operationName: "NAMED_BOGUS_1", expName: "unknown", expType: "query"},
+		{desc: "named operation with an unknown argument", query: "query NAMED_BOGUS_2 { hello(x: 1) }",
+			operationName: "NAMED_BOGUS_2", expName: "unknown", expType: "query"},
+		{desc: "named mutation on a query field", query: "mutation NAMED_BOGUS_3 { hello }",
+			operationName: "NAMED_BOGUS_3", expName: "unknown", expType: "mutation"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			doc, valid, _ := m.parseAndValidate(tc.query)
+			name, opType := m.parseOperation(doc, valid, tc.operationName)
+
+			assert.Equal(t, tc.expName, name)
+			assert.Equal(t, tc.expType, opType)
+		})
+	}
 }
