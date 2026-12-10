@@ -40,8 +40,8 @@ func errLine(msg string) string {
 }
 
 // Test_LogWireFormat_ErrorArgIsText pins that an error argument is written as
-// its Error() text. Old code stored the error as-is (logger.go:97/99) and
-// encodeJSON (logger.go:121) wrote errors without exported fields as {}.
+// its Error() text. Old code stored the error as-is (in logEntry and logf) and
+// encodeJSON wrote errors without exported fields as {}.
 func Test_LogWireFormat_ErrorArgIsText(t *testing.T) {
 	tests := []struct {
 		name string
@@ -67,7 +67,7 @@ func Test_LogWireFormat_ErrorArgIsText(t *testing.T) {
 	}
 }
 
-// Old code: the ContextLogger path copies args (logger.go:413-434) but still
+// Old code: the ContextLogger path copies args (extractTraceIDAndFilterArgs) but still
 // stores the error, which encodes as {}.
 func TestContextLogger_ErrorArgIsText(t *testing.T) {
 	buf := &bytes.Buffer{}
@@ -80,7 +80,7 @@ func TestContextLogger_ErrorArgIsText(t *testing.T) {
 	assert.Contains(t, out, `"trace_id":"0102030405060708090a0b0c0d0e0f10"`)
 }
 
-// Old code: logEntry (logger.go:219) stores the error, written as {}.
+// Old code: logEntry stores the error, written as {}.
 func TestErrorEntry_ErrorIsText(t *testing.T) {
 	buf := &bytes.Buffer{}
 
@@ -90,7 +90,7 @@ func TestErrorEntry_ErrorIsText(t *testing.T) {
 }
 
 // Guards the no-marker fast path, where the filtered args ARE the caller's
-// variadic slice (logger.go:409-410): the fix must not write into it.
+// variadic slice (extractTraceIDAndFilterArgs): the fix must not write into it.
 func TestLogger_ErrorArgDoesNotMutateCallerSlice(t *testing.T) {
 	args := []any{"x", errDiskFull}
 
@@ -108,4 +108,25 @@ func TestPrettyPrint_ErrorArgUnchanged(t *testing.T) {
 	l.Error("x", errDiskFull)
 
 	assert.Contains(t, buf.String(), "[x disk full]")
+}
+
+// panicErr panics in Error(), like datasource.ErrorDB{} with an empty Message.
+type panicErr struct{ inner error }
+
+func (e panicErr) Error() string { return e.inner.Error() }
+
+// Old code wrote {} for it; a bare err.Error() would panic inside the logger.
+// fmt.Sprint recovers, as terminal output does.
+func TestLogger_PanickingErrorDoesNotPanic(t *testing.T) {
+	buf := &bytes.Buffer{}
+
+	require.NotPanics(t, func() { newBufLogger(buf).Error(panicErr{}) })
+	assert.Contains(t, buf.String(), "PANIC")
+}
+
+// A multi-argument message with no error is returned as-is, without allocating.
+func TestJSONMessage_NoErrorDoesNotAllocate(t *testing.T) {
+	msg := any([]any{"a", 1})
+
+	assert.Zero(t, testing.AllocsPerRun(100, func() { _ = jsonMessage(msg) }))
 }

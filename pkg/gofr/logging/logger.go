@@ -148,7 +148,9 @@ func errorText(v any) (string, bool) {
 		return "", false
 	}
 
-	return err.Error(), true
+	// fmt.Sprint recovers a panic in Error() (e.g. an error with a nil field),
+	// exactly as terminal output does.
+	return fmt.Sprint(err), true
 }
 
 // jsonMessage replaces error values in msg with their text. A []any is cloned
@@ -178,6 +180,10 @@ func jsonMessage(msg any) any {
 		}
 
 		items[i] = text
+	}
+
+	if !cloned {
+		return msg
 	}
 
 	return items
