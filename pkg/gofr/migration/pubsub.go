@@ -47,7 +47,7 @@ func (pm pubsubMigrator) getAppliedMigrations(c *container.Container) (map[int64
 	return pm.migrator.getAppliedMigrations(c)
 }
 
-func (pm pubsubMigrator) beginTransaction(c *container.Container) transactionData {
+func (pm pubsubMigrator) beginTransaction(c *container.Container) (transactionData, error) {
 	return pm.migrator.beginTransaction(c)
 }
 

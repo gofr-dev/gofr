@@ -300,13 +300,16 @@ func TestBeginTransactionSuccess(t *testing.T) {
 		migrator: mockMigrator,
 	}
 
-	data := migrator.beginTransaction(mockContainer)
+	data, err := migrator.beginTransaction(mockContainer)
+	require.NoError(t, err)
 
 	require.NotNil(t, data.SQLTx.Tx, "TestBeginTransaction: SQLTX.tx should not be nil")
 }
 
 var (
-	errBeginTx = errors.New("failed to begin transaction")
+	errBeginTx        = errors.New("failed to begin transaction")
+	errInnerBegin     = errors.New("inner begin failed")
+	errRollbackFailed = errors.New("rollback failed")
 )
 
 func TestBeginTransactionDBError(t *testing.T) {
@@ -323,9 +326,49 @@ func TestBeginTransactionDBError(t *testing.T) {
 		migrator: mockMigrator,
 	}
 
-	data := migrator.beginTransaction(mockContainer)
+	data, err := migrator.beginTransaction(mockContainer)
 
+	require.ErrorIs(t, err, errBeginTx)
 	require.Nil(t, data.SQLTx, "TestBeginTransaction: beginTransaction should not return a transaction on DB error")
+}
+
+func TestSQLBeginTransaction_InnerErrorRollsBackSQLTx(t *testing.T) {
+	errInner := errInnerBegin
+	errRollback := errRollbackFailed
+
+	tests := []struct {
+		name        string
+		rollbackErr error
+	}{
+		{name: "rollback succeeds"},
+		{name: "rollback fails, original error is still returned", rollbackErr: errRollback},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			mockMigrator := NewMockmigrator(ctrl)
+			mockContainer, mocks := container.NewMockContainer(t)
+
+			mocks.SQL.ExpectBegin()
+
+			if tc.rollbackErr != nil {
+				mocks.SQL.ExpectRollback().WillReturnError(tc.rollbackErr)
+			} else {
+				mocks.SQL.ExpectRollback()
+			}
+
+			mockMigrator.EXPECT().beginTransaction(mockContainer).Return(transactionData{}, errInner)
+
+			migrator := sqlMigrator{SQL: mockContainer.SQL, migrator: mockMigrator}
+
+			data, err := migrator.beginTransaction(mockContainer)
+
+			require.ErrorIs(t, err, errInner)
+			assert.Nil(t, data.SQLTx)
+			require.NoError(t, mocks.SQL.ExpectationsWereMet())
+		})
+	}
 }
 
 func TestRollbackNoTransaction(t *testing.T) {
@@ -437,11 +480,12 @@ func TestBeginTransaction_ReplaceSQLTx(t *testing.T) {
 
 	mockMigrator.EXPECT().beginTransaction(mockContainer).Return(transactionData{
 		MigrationNumber: 123,
-	})
+	}, nil)
 
 	migrator := sqlMigrator{SQL: mockContainer.SQL, migrator: mockMigrator}
 
-	data := migrator.beginTransaction(mockContainer)
+	data, err := migrator.beginTransaction(mockContainer)
+	require.NoError(t, err)
 
 	require.NotNil(t, data.SQLTx, "SQLTx should not be nil")
 	require.Equal(t, int64(123), data.MigrationNumber, "Expected migration number from embedded migrator")
