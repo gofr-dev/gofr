@@ -404,12 +404,17 @@ func (r *Resolver) QueryRowContext(ctx context.Context, query string, args ...an
 	if useReplica && len(r.replicas) > 0 {
 		wrapper := r.selectHealthyReplica()
 		if wrapper != nil {
-			r.stats.replicaReads.Add(1)
-			wrapper.breaker.recordSuccess()
+			row := wrapper.db.QueryRowContext(tracedCtx, query, args...)
+			if row.Err() == nil {
+				r.stats.replicaReads.Add(1)
+				wrapper.breaker.recordSuccess()
 
-			r.recordStats(start, "query-row", "replica", span, true, &wrapper.index)
+				r.recordStats(start, "query-row", "replica", span, true, &wrapper.index)
 
-			return wrapper.db.QueryRowContext(tracedCtx, query, args...)
+				return row
+			}
+
+			return r.queryRowAfterReplicaFailure(tracedCtx, span, start, wrapper, row, query, args...)
 		}
 
 		r.stats.replicaFailures.Add(1)
@@ -420,6 +425,35 @@ func (r *Resolver) QueryRowContext(ctx context.Context, query string, args ...an
 	r.recordStats(start, "query-row", "primary", span, false, nil)
 
 	return r.primary.QueryRowContext(tracedCtx, query, args...)
+}
+
+// queryRowAfterReplicaFailure records the failed replica read and, with read fallback enabled, retries it on the primary.
+func (r *Resolver) queryRowAfterReplicaFailure(ctx context.Context, span trace.Span, start time.Time,
+	wrapper *replicaWrapper, failed *sql.Row, query string, args ...any) *sql.Row {
+	wrapper.breaker.recordFailure()
+	r.stats.replicaFailures.Add(1)
+
+	if r.logger != nil {
+		r.logger.Errorf("Replica #%d failed, circuit breaker triggered: %v", wrapper.index+1, failed.Err())
+	}
+
+	if !r.readFallback {
+		r.recordStats(start, "query-row", "replica-failed", span, true, nil)
+
+		return failed
+	}
+
+	r.stats.primaryFallbacks.Add(1)
+	r.stats.primaryReads.Add(1)
+
+	if r.logger != nil {
+		r.logger.Warn("Falling back to primary for read operation")
+	}
+
+	row := r.primary.QueryRowContext(ctx, query, args...)
+	r.recordStats(start, "query-row", "primary-fallback", span, true, nil)
+
+	return row
 }
 
 // Exec always routes to primary (write operation).
@@ -454,8 +488,8 @@ func (r *Resolver) Select(ctx context.Context, data any, query string, args ...a
 		wrapper := r.selectHealthyReplica()
 
 		if wrapper != nil {
+			// Select reports no error, so the outcome of the read is unknown and the breaker is left untouched.
 			r.stats.replicaReads.Add(1)
-			wrapper.breaker.recordSuccess()
 			wrapper.db.Select(tracedCtx, data, query, args...)
 
 			r.recordStats(start, "select", "replica", span, true, &wrapper.index)
