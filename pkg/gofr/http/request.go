@@ -163,6 +163,18 @@ func (r *Request) PathParam(key string) string {
 	return r.pathParams[key]
 }
 
+// Header returns the first value of the request header with the given key, or an empty string if it is absent.
+// The key is matched case-insensitively. It is exported so that gofr.Context can reach it through an optional
+// interface, without adding a method to the gofr.Request interface.
+func (r *Request) Header(key string) string {
+	return r.req.Header.Get(key)
+}
+
+// Cookie returns the request cookie with the given name, or http.ErrNoCookie if it was not sent.
+func (r *Request) Cookie(name string) (*http.Cookie, error) {
+	return r.req.Cookie(name)
+}
+
 // Bind parses the request body and binds it to the provided interface. The
 // media type → binder dispatch is bindersByMediaType, the same map
 // isBindableMediaType reads — the two paths share one source, not two

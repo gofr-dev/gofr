@@ -125,6 +125,37 @@ type authInfo struct {
 	apiKey   string
 }
 
+// headerReader and cookieReader are optional interfaces: gofr.Request itself is left unchanged, so existing
+// Request implementations and user mocks keep compiling. The HTTP request implements both.
+type headerReader interface {
+	Header(key string) string
+}
+
+type cookieReader interface {
+	Cookie(name string) (*http.Cookie, error)
+}
+
+// Header returns the first value of the request header with the given key (matched case-insensitively), or an
+// empty string if it is absent. It returns an empty string when the request does not carry headers, such as CLI,
+// cron, pub/sub, GraphQL and WebSocket handlers.
+func (c *Context) Header(key string) string {
+	if r, ok := c.Request.(headerReader); ok {
+		return r.Header(key)
+	}
+
+	return ""
+}
+
+// Cookie returns the request cookie with the given name. It returns http.ErrNoCookie when the cookie was not sent
+// or when the request does not carry cookies, such as CLI, cron, pub/sub, GraphQL and WebSocket handlers.
+func (c *Context) Cookie(name string) (*http.Cookie, error) {
+	if r, ok := c.Request.(cookieReader); ok {
+		return r.Cookie(name)
+	}
+
+	return nil, http.ErrNoCookie
+}
+
 // GetAuthInfo is a method on context, to access different methods to retrieve authentication info.
 //
 // GetAuthInfo().GetClaims() : retrieves the jwt claims.
