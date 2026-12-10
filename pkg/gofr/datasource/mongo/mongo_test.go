@@ -146,6 +146,13 @@ func TestGenerateMongoURI(t *testing.T) {
 			expectedHost:  "",
 			expectedError: "missing required field in config: database is empty",
 		},
+		{
+			name:          "Predefined SRV URI",
+			config:        Config{URI: "mongodb+srv://admin:password@cluster0.example.mongodb.net/mydb"},
+			expectedURI:   "mongodb+srv://admin:password@cluster0.example.mongodb.net/mydb",
+			expectedHost:  "cluster0.example.mongodb.net",
+			expectedError: "",
+		},
 	}
 
 	for _, test := range tests {
@@ -201,6 +208,18 @@ func TestGetDBHost(t *testing.T) {
 			uri:         "mongodb:/username:password@hostname:27017/database?authSource=admin",
 			expected:    "",
 			expectedErr: "failed to parse host from MongoDB URI",
+		},
+		{
+			name:        "Valid SRV URI",
+			uri:         "mongodb+srv://username:password@cluster0.example.mongodb.net/database?retryWrites=true&w=majority",
+			expected:    "cluster0.example.mongodb.net",
+			expectedErr: "",
+		},
+		{
+			name:        "Unsupported scheme",
+			uri:         "http://hostname:27017/database",
+			expected:    "",
+			expectedErr: "incorrect URI for MongoDB",
 		},
 	}
 

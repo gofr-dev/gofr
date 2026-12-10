@@ -38,7 +38,8 @@ type Config struct {
 	Password string
 	Port     int
 	Database string
-	// Deprecated Provide Host User Password Port Instead and driver will generate the URI
+	// Deprecated Provide Host User Password Port Instead and driver will generate the URI.
+	// URI accepts mongodb:// and mongodb+srv:// and is the way to reach SRV clusters such as MongoDB Atlas.
 	URI               string
 	ConnectionTimeout time.Duration
 }
@@ -46,6 +47,9 @@ type Config struct {
 const (
 	defaultTimeout = 5 * time.Second
 	statusDown     = "DOWN"
+
+	schemeMongoDB    = "mongodb"
+	schemeMongoDBSRV = "mongodb+srv"
 )
 
 var (
@@ -118,7 +122,7 @@ func (c *Client) Connect() {
 	// Only the host is stored, never the full URI, as it may contain credentials.
 	c.uri = host
 
-	c.logger.Debugf("connecting to MongoDB at %v to database %v", c.config.Host, c.config.Database)
+	c.logger.Debugf("connecting to MongoDB at %v to database %v", host, c.config.Database)
 
 	ctx, cancel := context.WithTimeout(context.Background(), c.connectionTimeout())
 	defer cancel()
@@ -204,7 +208,7 @@ func getDBHost(uri string) (host string, err error) {
 		return "", err
 	}
 
-	if parsedURL.Scheme != "mongodb" {
+	if parsedURL.Scheme != schemeMongoDB && parsedURL.Scheme != schemeMongoDBSRV {
 		return "", errIncorrectURI
 	}
 
