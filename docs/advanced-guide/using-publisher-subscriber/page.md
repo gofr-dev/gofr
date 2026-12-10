@@ -255,9 +255,29 @@ MQTT_PROTOCOL=tcp              // protocol for connecting to broker can be tcp, 
 MQTT_MESSAGE_ORDER=true  // config to maintain/retain message publish order, by default this is false
 MQTT_USER=username       // authentication username
 MQTT_PASSWORD=password   // authentication password 
+MQTT_QOS=1               // quality of service: 0 (default), 1 or 2
+MQTT_CLEAN_SESSION=false // use a persistent session, by default this is true
+MQTT_CLIENT_ID=orders-1  // fixed client-id, required when MQTT_CLEAN_SESSION=false
 ```
+
 > **Note** : If `MQTT_HOST` config is not provided, the application will connect to a public broker
 > {% new-tab-link title="EMQX Broker" href="https://www.emqx.com/en/mqtt/public-mqtt5-broker" /%}
+> and `MQTT_CLEAN_SESSION` and `MQTT_CLIENT_ID` are ignored.
+
+#### Delivery guarantees
+
+- By default (`MQTT_CLEAN_SESSION=true`) a QoS 1 or 2 message is acked to the broker as soon as it arrives, before your handler runs.
+  A handler error or a crash does not lead to redelivery, so delivery is at most once from the handler's point of view.
+- With `MQTT_CLEAN_SESSION=false`, a fixed `MQTT_CLIENT_ID` and `MQTT_QOS=1` or `2`, GoFr uses a persistent session and acks a message only after the handler returns nil.
+  Unacked messages are redelivered when the client reconnects, including after the app restarts: GoFr holds a redelivered message until the topic is subscribed.
+  MQTT 3.1.1 has no negative ack, so a failed message is retried on the next reconnect, not immediately.
+  With `MQTT_QOS=0` (the default) the broker neither queues nor redelivers messages, so a persistent session has no effect and GoFr logs a warning.
+- `MQTT_CLIENT_ID` must be unique per running instance, because two instances with the same ID disconnect each other.
+  If `MQTT_CLEAN_SESSION=false` is set without `MQTT_CLIENT_ID`, GoFr logs an error and keeps a clean session.
+- The broker queues messages for the session while the app is down.
+- Repeated handler failures keep messages in flight until the next reconnect, and can stall delivery once the broker's in-flight limit is reached.
+  Acks can go out in a different order than the messages arrived, and duplicates are possible.
+- Messages already received for a topic when `Unsubscribe` is called are not acked, so the broker sends them again on the next reconnect, and GoFr holds them until the topic is subscribed again.
 
 > **Note**: `Unsubscribe(topic)` on the MQTT client makes a `Subscribe` call waiting on that topic return `nil, nil`.
 > It does not stop a handler registered with `app.Subscribe`, because the next `Subscribe` call from its subscriber loop subscribes to the topic again.
@@ -722,7 +742,7 @@ func (ctx *gofr.Context) error
 `Subscribe` method of GoFr App will continuously read a message from the configured `PUBSUB_BACKEND` which
 can be `KAFKA`, `GOOGLE`, `MQTT`, `NATS`, `REDIS`, or `AZURE_EVENTHUB`. For external providers like NATS JetStream, Azure Event Hubs, and Amazon SQS, use `app.AddPubSub()` instead. These can be configured in the configs folder under `.env`
 
-> The returned error determines which messages are to be committed and which ones are to be consumed again.
+> The returned error determines which messages are to be committed and which ones are to be consumed again. For MQTT this holds only with a persistent session (`MQTT_CLEAN_SESSION=false`), see [MQTT delivery guarantees](#delivery-guarantees).
 
 ```go
 // First argument is the `topic name` followed by a handler which would process the 

@@ -2,12 +2,31 @@ package mqtt
 
 import (
 	"testing"
+
+	"github.com/stretchr/testify/assert"
 )
 
-func TestMessage(_ *testing.T) {
-	m := message{msg: mockMessage{}}
+// ackCountingMessage counts Ack calls on the wrapped mockMessage.
+type ackCountingMessage struct {
+	mockMessage
+	acks *int
+}
+
+func (a ackCountingMessage) Ack() {
+	*a.acks++
+}
+
+func newAckCountingMessage(acks *int) ackCountingMessage {
+	return ackCountingMessage{mockMessage: mockMessage{topic: "test/topic", payload: "p", qos: 1}, acks: acks}
+}
+
+func TestMessage_CommitAcks(t *testing.T) {
+	acks := 0
+	m := message{msg: newAckCountingMessage(&acks)}
 
 	m.Commit()
+
+	assert.Equal(t, 1, acks)
 }
 
 type mockMessage struct {

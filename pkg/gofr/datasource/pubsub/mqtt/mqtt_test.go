@@ -101,6 +101,166 @@ func TestMQTT_getMQTTClientOptions(t *testing.T) {
 	assert.Equal(t, conf.Order, options.Order)
 }
 
+func TestMQTT_getMQTTClientOptions_PersistentSession(t *testing.T) {
+	options := getMQTTClientOptions(&Config{
+		Protocol: "tcp", Hostname: "localhost", Port: 1883,
+		PersistentSession: true, FixedClientID: "orders-1", ClientID: "ignored",
+	})
+
+	assert.True(t, options.AutoAckDisabled)
+	assert.False(t, options.CleanSession)
+	assert.Equal(t, "orders-1", options.ClientID)
+}
+
+func TestMQTT_getMQTTClientOptions_DefaultsUnchanged(t *testing.T) {
+	options := getMQTTClientOptions(&Config{Protocol: "tcp", Hostname: "localhost", Port: 1883, ClientID: "test"})
+
+	assert.False(t, options.AutoAckDisabled)
+	assert.True(t, options.CleanSession)
+	assert.Regexp(t, `^[0-9a-f-]{36}-test$`, options.ClientID)
+}
+
+func TestMQTT_getMQTTClientOptions_PersistentWithoutClientID(t *testing.T) {
+	options := getMQTTClientOptions(&Config{Protocol: "tcp", Hostname: "localhost", Port: 1883, PersistentSession: true})
+
+	assert.False(t, options.AutoAckDisabled)
+	assert.True(t, options.CleanSession)
+}
+
+func TestMQTT_New_PersistentWithoutClientIDLogsError(t *testing.T) {
+	out := testutil.StderrOutputForFunc(func() {
+		New(&Config{Protocol: "tcp", Hostname: "localhost", Port: 1, PersistentSession: true, KeepAlive: time.Second},
+			logging.NewMockLogger(logging.ERROR), nil)
+	})
+
+	assert.Contains(t, out, "a persistent MQTT session needs a fixed client ID")
+}
+
+func TestMQTT_New_PersistentWithQoS0LogsWarning(t *testing.T) {
+	out := testutil.StderrOutputForFunc(func() {
+		New(&Config{Protocol: "tcp", Hostname: "localhost", Port: 1, PersistentSession: true, FixedClientID: "orders-1",
+			KeepAlive: time.Second}, logging.NewMockLogger(logging.WARN), nil)
+	})
+
+	assert.Contains(t, out, "a persistent MQTT session has no effect with QoS 0")
+}
+
+// A persistent session receives queued messages right after the connect, before Subscribe adds a route,
+// so the client needs a default handler from the start. On the old code none was set (mqtt.go New) and
+// paho dropped such a message without acking it.
+func TestMQTT_New_PersistentSetsDefaultPublishHandler(t *testing.T) {
+	m := New(&Config{Protocol: "tcp", Hostname: "localhost", Port: 1, PersistentSession: true, FixedClientID: "orders-1",
+		QoS: 1, KeepAlive: time.Second}, logging.NewMockLogger(logging.FATAL), nil)
+
+	require.NotNil(t, m.pending)
+}
+
+func TestMQTT_New_CleanSessionHasNoPendingStore(t *testing.T) {
+	m := New(&Config{Protocol: "tcp", Hostname: "localhost", Port: 1, KeepAlive: time.Second},
+		logging.NewMockLogger(logging.FATAL), nil)
+
+	assert.Nil(t, m.pending)
+}
+
+func TestMQTT_SubscribeReturnsMessageDeliveredBeforeSubscribe(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockClient := NewMockClient(ctrl)
+	mockToken := NewMockToken(ctrl)
+	mockLogger := NewMockLogger(ctrl)
+	mockMetrics := NewMockMetrics(ctrl)
+
+	pending := newPendingMessages(mockLogger.Warnf)
+	acks := 0
+
+	// the broker resends the unacked message before any route exists
+	pending.handler(nil, ackCountingMessage{mockMessage: mockMessage{topic: "orders/new", payload: "M", qos: 1}, acks: &acks})
+	pending.handler(nil, mockMessage{topic: "other", payload: "x", qos: 1})
+
+	mockClient.EXPECT().IsConnected().Return(true)
+	mockClient.EXPECT().Subscribe("orders/#", byte(1), gomock.Any()).Return(mockToken)
+	mockToken.EXPECT().Wait().Return(true)
+	mockToken.EXPECT().Error().Return(nil).AnyTimes()
+	mockMetrics.EXPECT().IncrementCounter(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+	mockLogger.EXPECT().Debug(gomock.Any()).AnyTimes()
+
+	m := &MQTT{Client: mockClient, config: &Config{QoS: 1}, logger: mockLogger, metrics: mockMetrics,
+		subscriptions: make(map[string]subscription), mu: new(sync.RWMutex), pending: pending}
+
+	msg, err := m.Subscribe(t.Context(), "orders/#")
+
+	require.NoError(t, err)
+	require.NotNil(t, msg)
+	assert.Equal(t, "M", string(msg.Value))
+	assert.Equal(t, 0, acks, "the message is acked by Commit, not by Subscribe")
+	assert.Len(t, pending.msgs, 1, "a message for another topic stays held")
+}
+
+func TestTopicMatches(t *testing.T) {
+	tests := []struct {
+		filter, topic string
+		want          bool
+	}{
+		{"a/b", "a/b", true},
+		{"a/b", "a/c", false},
+		{"a/+", "a/b", true},
+		{"a/+", "a/b/c", false},
+		{"a/#", "a/b/c", true},
+		{"#", "a/b", true},
+		{"a/b/c", "a/b", false},
+	}
+
+	for _, tc := range tests {
+		assert.Equal(t, tc.want, topicMatches(tc.filter, tc.topic), "%s vs %s", tc.filter, tc.topic)
+	}
+}
+
+func TestPendingMessages_CapsHeldMessages(t *testing.T) {
+	warned := 0
+	p := newPendingMessages(func(string, ...any) { warned++ })
+
+	for range maxPendingMessages + 1 {
+		p.handler(nil, mockMessage{topic: "t"})
+	}
+
+	assert.Len(t, p.msgs, maxPendingMessages)
+	assert.Equal(t, 1, warned)
+}
+
+func TestMQTT_createQueryMessageHandler_Acks(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mq := &MQTT{logger: NewMockLogger(ctrl)}
+	acks := 0
+
+	mq.createQueryMessageHandler(t.Context(), make(chan *pubsub.Message, 1), "t")(nil, newAckCountingMessage(&acks))
+
+	assert.Equal(t, 1, acks)
+}
+
+func Test_getHandler_AcksOnlyOnSuccess(t *testing.T) {
+	tests := []struct {
+		desc string
+		err  error
+		acks int
+	}{
+		{"handler succeeds", nil, 1},
+		{"handler fails", errTest, 0},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			acks := 0
+
+			getHandler(func(*pubsub.Message) error { return tc.err })(nil, newAckCountingMessage(&acks))
+
+			assert.Equal(t, tc.acks, acks)
+		})
+	}
+}
+
 func TestMQTT_Ping(t *testing.T) {
 	ctrl, mq, mockClient, _, _ := getMockMQTT(t, nil)
 	defer ctrl.Finish()
@@ -699,7 +859,7 @@ func getMockMQTT(t *testing.T, conf *Config) (*gomock.Controller, *MQTT, *MockCl
 	mockLogger := logging.NewMockLogger(logging.DEBUG)
 	mockMetrics := NewMockMetrics(ctrl)
 
-	mq := &MQTT{mockClient, mockLogger, mockMetrics, conf, make(map[string]subscription), &sync.RWMutex{}}
+	mq := &MQTT{mockClient, mockLogger, mockMetrics, conf, make(map[string]subscription), &sync.RWMutex{}, nil}
 
 	return ctrl, mq, mockClient, mockMetrics, mockToken
 }

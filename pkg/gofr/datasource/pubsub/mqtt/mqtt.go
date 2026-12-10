@@ -54,6 +54,9 @@ type MQTT struct {
 	config        *Config
 	subscriptions map[string]subscription
 	mu            *sync.RWMutex
+
+	// pending is set only with a persistent session, see pendingMessages.
+	pending *pendingMessages
 }
 
 type Config struct {
@@ -68,6 +71,13 @@ type Config struct {
 	RetrieveRetained bool
 	KeepAlive        time.Duration
 	CloseTimeout     time.Duration
+
+	// PersistentSession turns paho's auto-ack off and uses a persistent session, so a message is acked
+	// only in Commit and the broker redelivers unacked ones on reconnect. It needs FixedClientID.
+	PersistentSession bool
+	// FixedClientID is used as the client ID as is, instead of a random one. A persistent session
+	// needs it, because the broker keys the session by client ID.
+	FixedClientID string
 }
 
 // subscription is what Subscribe keeps per topic. Unsubscribe closes done, never msgs: paho can
@@ -81,7 +91,15 @@ type subscription struct {
 // New establishes a connection to MQTT Broker using the configs and return pubsub.MqttPublisherSubscriber
 // with more MQTT focused functionalities related to subscribing(push), unsubscribing and disconnecting from broker.
 func New(config *Config, logger Logger, metrics Metrics) *MQTT {
+	if config.PersistentSession && config.FixedClientID == "" {
+		logger.Errorf("a persistent MQTT session needs a fixed client ID (MQTT_CLIENT_ID); using a clean session")
+	}
+
 	if config.Hostname == "" {
+		if config.PersistentSession || config.FixedClientID != "" {
+			logger.Warnf("no MQTT host is set, so the public broker is used and the persistent session and fixed client ID are ignored")
+		}
+
 		return getDefaultClient(config, logger, metrics)
 	}
 
@@ -89,7 +107,20 @@ func New(config *Config, logger Logger, metrics Metrics) *MQTT {
 	subs := make(map[string]subscription)
 	mu := new(sync.RWMutex)
 
-	logger.Debugf("connecting to MQTT at '%v:%v' with clientID '%v'", config.Hostname, config.Port, config.ClientID)
+	var pending *pendingMessages
+
+	if options.AutoAckDisabled {
+		if config.QoS == 0 {
+			logger.Warnf("a persistent MQTT session has no effect with QoS 0, " +
+				"the broker keeps and redelivers only QoS 1 and 2 messages; set MQTT_QOS")
+		}
+
+		// The broker may send queued messages right after the connect, before Subscribe adds a route.
+		pending = newPendingMessages(logger.Warnf)
+		options.SetDefaultPublishHandler(pending.handler)
+	}
+
+	logger.Debugf("connecting to MQTT at '%v:%v' with clientID '%v'", config.Hostname, config.Port, options.ClientID)
 
 	options.SetOnConnectHandler(createReconnectHandler(mu, config, subs, logger))
 	options.SetConnectionLostHandler(createConnectionLostHandler(logger))
@@ -105,7 +136,8 @@ func New(config *Config, logger Logger, metrics Metrics) *MQTT {
 		logger.Infof("connected to MQTT at '%v:%v' with clientID '%v'", config.Hostname, config.Port, options.ClientID)
 	}
 
-	return &MQTT{Client: client, config: config, logger: logger, subscriptions: subs, mu: mu, metrics: metrics}
+	return &MQTT{Client: client, config: config, logger: logger, subscriptions: subs, mu: mu, metrics: metrics,
+		pending: pending}
 }
 
 // Subscribe returns the next message on the topic, subscribing to it on the broker on the first call.
@@ -137,6 +169,7 @@ func (m *MQTT) Subscribe(ctx context.Context, topic string) (*pubsub.Message, er
 		}
 
 		m.subscriptions[topic] = subs
+		m.replayPending(topic, subs)
 	}
 
 	m.mu.Unlock()
@@ -166,6 +199,25 @@ func (m *MQTT) Subscribe(ctx context.Context, topic string) (*pubsub.Message, er
 	case <-ctx.Done():
 		return nil, nil
 	}
+}
+
+// replayPending hands the messages that arrived before this subscription existed to its handler.
+// It runs in a goroutine, as the message buffer is smaller than what may be waiting.
+func (m *MQTT) replayPending(topic string, subs subscription) {
+	if m.pending == nil {
+		return
+	}
+
+	held := m.pending.take(topic)
+	if len(held) == 0 {
+		return
+	}
+
+	go func() {
+		for _, msg := range held {
+			subs.handler(m.Client, msg)
+		}
+	}()
 }
 
 // Query retrieves messages from a topic, waiting up to a specified duration and message limit.
