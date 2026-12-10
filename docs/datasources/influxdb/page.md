@@ -41,6 +41,10 @@ Import the gofr's external driver for influxdb:
 go get gofr.dev/pkg/gofr/datasource/influxdb@latest
 ```
 
+## Observability
+
+When you register the client with `app.AddInfluxDB`, GoFr wires logs, the `app_influxdb_stats` histogram and OpenTelemetry tracing. Each call creates a span named `influxdb-<operation>` (for example `influxdb-write-point` or `influxdb-query`), and `Query` spans carry the Flux text in the `influxdb.query` attribute.
+
 ## Example
 ```go
 package main

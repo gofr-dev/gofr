@@ -18,8 +18,11 @@ import (
 	"github.com/influxdata/influxdb-client-go/v2/domain"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.opencensus.io/trace"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 )
 
 var (
@@ -620,9 +623,12 @@ type fakeWriteAPIBlocking struct {
 	api.WriteAPIBlocking
 	err    error
 	points []*write.Point
+	ctx    context.Context
 }
 
-func (f *fakeWriteAPIBlocking) WritePoint(_ context.Context, point ...*write.Point) error {
+func (f *fakeWriteAPIBlocking) WritePoint(ctx context.Context, point ...*write.Point) error {
+	f.ctx = ctx
+
 	f.points = append(f.points, point...)
 
 	return f.err
@@ -720,13 +726,27 @@ func Test_BucketErrors(t *testing.T) {
 	}
 }
 
+// newRecordingTracer returns an OpenTelemetry tracer that records every span in memory.
+func newRecordingTracer(t *testing.T) (*tracetest.SpanRecorder, trace.Tracer) {
+	t.Helper()
+
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+
+	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+
+	return recorder, provider.Tracer("gofr-influxdb")
+}
+
 func Test_UseTracer(t *testing.T) {
+	_, otelTracer := newRecordingTracer(t)
+
 	tests := []struct {
 		desc      string
 		tracer    any
 		expTracer trace.Tracer
 	}{
-		{desc: "opencensus tracer is set", tracer: trace.DefaultTracer, expTracer: trace.DefaultTracer},
+		{desc: "opentelemetry tracer is set", tracer: otelTracer, expTracer: otelTracer},
 		{desc: "unsupported tracer is ignored", tracer: "invalid", expTracer: nil},
 	}
 
@@ -741,6 +761,29 @@ func Test_UseTracer(t *testing.T) {
 	}
 }
 
+func Test_WritePoint_RecordsSpan(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	recorder, tracer := newRecordingTracer(t)
+
+	client := setupDB(t, ctrl)
+	client.UseTracer(tracer)
+
+	mockClient := client.influx.client.(*Mockclient)
+	writer := &fakeWriteAPIBlocking{}
+
+	mockClient.EXPECT().WriteAPIBlocking("org", "bucket").Return(writer)
+
+	err := client.WritePoint(t.Context(), "org", "bucket", "cpu",
+		map[string]string{"host": "a"}, map[string]any{"usage": 1.5}, time.Unix(10, 0))
+
+	require.NoError(t, err)
+
+	spans := recorder.Ended()
+	require.Len(t, spans, 1)
+	assert.Equal(t, "influxdb-write-point", spans[0].Name())
+	assert.Equal(t, spans[0].SpanContext().SpanID(), trace.SpanFromContext(writer.ctx).SpanContext().SpanID())
+}
+
 func Test_QueryWithTracer(t *testing.T) {
 	ctrl := gomock.NewController(t)
 
@@ -748,15 +791,19 @@ func Test_QueryWithTracer(t *testing.T) {
 		desc   string
 		query  string
 		expErr error
+		expKV  []attribute.KeyValue
 	}{
-		{desc: "query with span attributes", query: "from(bucket: \"b\")", expErr: errFailedQuery},
-		{desc: "empty query uses method type", query: "", expErr: errFailedQuery},
+		{desc: "query with span attributes", query: "from(bucket: \"b\")", expErr: errFailedQuery,
+			expKV: []attribute.KeyValue{attribute.String("influxdb.query", "from(bucket: \"b\")")}},
+		{desc: "empty query has no query attribute", query: "", expErr: errFailedQuery},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.desc, func(t *testing.T) {
+			recorder, tracer := newRecordingTracer(t)
+
 			client := setupDB(t, ctrl)
-			client.UseTracer(trace.DefaultTracer)
+			client.UseTracer(tracer)
 
 			mockClient := client.influx.client.(*Mockclient)
 			mockQueryAPI := NewMockquery(ctrl)
@@ -768,8 +815,28 @@ func Test_QueryWithTracer(t *testing.T) {
 
 			require.ErrorIs(t, err, tc.expErr)
 			assert.Nil(t, res)
+
+			spans := recorder.Ended()
+			require.Len(t, spans, 1)
+			assert.Equal(t, "influxdb-query", spans[0].Name())
+			assert.ElementsMatch(t, tc.expKV, spans[0].Attributes())
 		})
 	}
+}
+
+func Test_Operations_NoTracer(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	client := setupDB(t, ctrl)
+	client.tracer = nil
+
+	mockClient := client.influx.client.(*Mockclient)
+	mockClient.EXPECT().Ping(gomock.Any()).Return(true, nil)
+
+	ok, err := client.Ping(t.Context())
+
+	require.NoError(t, err)
+	assert.True(t, ok)
 }
 
 func Test_GetOperationType(t *testing.T) {
