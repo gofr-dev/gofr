@@ -444,10 +444,11 @@ func TestGoogleClient_Subscribe_ClientNil_ReturnsErrorAfterWait(t *testing.T) {
 
 	const wait = 100 * time.Millisecond
 
+	start := time.Now()
+
 	ctx, cancel := context.WithTimeout(t.Context(), wait)
 	defer cancel()
 
-	start := time.Now()
 	msg, err := g.Subscribe(ctx, "test-topic")
 	elapsed := time.Since(start)
 
@@ -500,9 +501,15 @@ func TestGoogleClient_ClientAccess_ConcurrentWithConnect(t *testing.T) {
 
 	defer client.Close()
 
+	ctrl := gomock.NewController(t)
+	mockMetrics := NewMockMetrics(ctrl)
+
+	mockMetrics.EXPECT().IncrementCounter(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+
 	g := &googleClient{
 		logger:      logging.NewMockLogger(logging.DEBUG),
 		Config:      Config{ProjectID: "test", SubscriptionName: "sub"},
+		metrics:     mockMetrics,
 		receiveChan: make(map[string]chan *pubsub.Message),
 		subStarted:  make(map[string]struct{}),
 	}
