@@ -23,6 +23,7 @@ func TestConfiguredKey(t *testing.T) {
 		{"top-level only", `{"nested":{"id":"wrong"},"\u0069d":"right"}`, "right"},
 		{"first match wins", `{"id":"first","id":"second"}`, "first"},
 		{"malformed before match", `{"other":,"id":"abc"}`, ""},
+		{"stops before malformed remainder", `{"id":"abc","data":`, "abc"},
 		{"number", `{"id":1234567890123456789}`, "1234567890123456789"},
 		{"boolean", `{"id":false}`, "false"},
 		{"missing", `{}`, ""},
