@@ -23,15 +23,20 @@ actually use Cloud SQL. Once added, it behaves like any other GoFr SQL connectio
 
 ## The same code locally and on GCP
 
-A single configuration switch, `DB_IAM_AUTH`, selects the connection mode, so your
+A single configuration switch, `DB_AUTH`, selects the connection mode, so your
 application code is identical in both environments — there is **no conditional to
 write**:
 
-- `DB_IAM_AUTH=true` → connect through the Cloud SQL connector using IAM auth.
-- otherwise → use GoFr's standard SQL datasource (host/port with username/password),
-  exactly as `gofr.New()` would on its own.
+- `DB_AUTH=iam` → connect through the Cloud SQL connector using IAM auth.
+- `DB_AUTH=password`, or unset → use GoFr's standard SQL datasource (host/port with
+  username/password), exactly as `gofr.New()` would on its own.
 
-Set username/password locally and `DB_IAM_AUTH=true` on GCP; the code does not
+The value is case-insensitive. Any other value is an error, and SQL is not set up.
+`DB_IAM_AUTH=true`, the older switch, is deprecated but still turns IAM auth on, and it
+wins over `DB_AUTH=password` or an unsupported `DB_AUTH` value so existing setups keep
+connecting; a warning is logged saying to set `DB_AUTH=iam`.
+
+Set username/password locally and `DB_AUTH=iam` on GCP; the code does not
 change. In both cases `ctx.SQL` and all of GoFr's SQL logging, metrics, health checks
 and transactions behave identically.
 
@@ -43,8 +48,9 @@ and transactions behave identically.
 | `DB_DIALECT`          | `postgres` or `mysql`                                                 |
 | `DB_NAME`             | Database name                                                        |
 | `DB_USER`             | IAM principal — a user email, or a service-account email with the `.gserviceaccount.com` suffix removed (e.g. `app-sa@my-proj.iam`) |
-| `DB_IAM_AUTH`         | `true` enables IAM auth; otherwise standard username/password is used |
-| `DB_PASSWORD`         | Only used when `DB_IAM_AUTH` is not `true`                            |
+| `DB_AUTH`             | `iam` enables IAM auth; `password` or unset uses standard username/password |
+| `DB_IAM_AUTH`         | Deprecated: the older switch. `true` still enables IAM auth            |
+| `DB_PASSWORD`         | Only used for username/password auth                                  |
 | `DB_CLOUDSQL_IP_TYPE` | `PUBLIC` (default), `PRIVATE` or `PSC`                                |
 
 ## Setup
@@ -76,7 +82,7 @@ type customer struct {
 func main() {
 	app := gofr.New()
 
-	// One call handles both environments. With DB_IAM_AUTH=true it connects to
+	// One call handles both environments. With DB_AUTH=iam it connects to
 	// Cloud SQL using IAM auth; otherwise it uses a standard username/password
 	// connection. The code is identical either way — only configuration changes.
 	app.AddSQLDB(cloudsql.New(app.Config))

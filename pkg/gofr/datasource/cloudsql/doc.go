@@ -18,7 +18,10 @@ package cloudsql
 // database, (2) a cleanup run on Close to tear down anything database/sql does not
 // own (e.g. a background token/credential refresher), and (3) an error. Returning a
 // nil connector with a nil error means "no managed auth requested" — App.AddSQLDB
-// then keeps GoFr's standard env-configured username/password connection. That is
+// then keeps GoFr's standard env-configured username/password connection. Managed
+// auth is requested with DB_AUTH=iam, the key GoFr core reads too, so a provider
+// resolves DB_AUTH with the same rule as core (this module: authMode in settings.go)
+// and returns an error for any value core rejects. That is
 // what lets the SAME app.AddSQLDB(provider.New(app.Config)) call work locally and in
 // the cloud with only configuration changing; the developer never branches.
 //
