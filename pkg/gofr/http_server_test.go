@@ -661,20 +661,27 @@ func TestHTTPServer_run_DoesNotServe(t *testing.T) {
 }
 
 func TestHTTPServer_run_IncompleteTLSConfigPublishesNothing(t *testing.T) {
-	for _, s := range []*httpServer{
-		{certFile: "cert.pem"},
-		{keyFile: "key.pem"},
-	} {
-		s.router = gofrHTTP.NewRouter()
-		s.ws = websocket.New()
-		s.port = testutil.GetFreePort(t)
+	tests := []struct {
+		desc string
+		srv  *httpServer
+	}{
+		{desc: "only cert", srv: &httpServer{certFile: "cert.pem"}},
+		{desc: "only key", srv: &httpServer{keyFile: "key.pem"}},
+	}
 
-		logger := container.NewMockLogger(gomock.NewController(t))
-		logger.EXPECT().Error(gomock.Any())
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			s := tc.srv
+			s.router = gofrHTTP.NewRouter()
+			s.ws = websocket.New()
 
-		s.run(&container.Container{Logger: logger})
+			logger := container.NewMockLogger(gomock.NewController(t))
+			logger.EXPECT().Error(gomock.Any())
 
-		assert.Nil(t, s.srv)
+			s.run(&container.Container{Logger: logger})
+
+			assert.Nil(t, s.srv)
+		})
 	}
 }
 
