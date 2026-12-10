@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/segmentio/kafka-go"
@@ -208,7 +209,10 @@ func setupDialer(conf *Config) (*kafka.Dialer, error) {
 		DualStack: true,
 	}
 
-	if conf.SecurityProtocol == protocolSASL || conf.SecurityProtocol == protocolSASLSSL {
+	// The validators match the protocol case-insensitively, so the dialer must too.
+	protocol := strings.ToUpper(conf.SecurityProtocol)
+
+	if protocol == protocolSASL || protocol == protocolSASLSSL {
 		mechanism, err := getSASLMechanism(conf.SASLMechanism, conf.SASLUser, conf.SASLPassword)
 		if err != nil {
 			return nil, err
@@ -217,7 +221,7 @@ func setupDialer(conf *Config) (*kafka.Dialer, error) {
 		dialer.SASLMechanism = mechanism
 	}
 
-	if conf.SecurityProtocol == protocolSSL || conf.SecurityProtocol == protocolSASLSSL {
+	if protocol == protocolSSL || protocol == protocolSASLSSL {
 		tlsConfig, err := createTLSConfig(&conf.TLS)
 		if err != nil {
 			return nil, err

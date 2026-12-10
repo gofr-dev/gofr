@@ -63,6 +63,39 @@ func TestSetupDialer(t *testing.T) {
 			expTLS:  true,
 		},
 		{
+			desc:    "lowercase sasl_plaintext",
+			config:  Config{SecurityProtocol: "sasl_plaintext", SASLMechanism: "PLAIN", SASLUser: "u", SASLPassword: "p"},
+			expSASL: true,
+		},
+		{
+			desc:   "lowercase ssl",
+			config: Config{SecurityProtocol: "ssl", TLS: TLSConfig{InsecureSkipVerify: true}},
+			expTLS: true,
+		},
+		{
+			desc: "lowercase sasl_ssl",
+			config: Config{SecurityProtocol: "sasl_ssl", SASLMechanism: "PLAIN", SASLUser: "u", SASLPassword: "p",
+				TLS: TLSConfig{InsecureSkipVerify: true}},
+			expSASL: true,
+			expTLS:  true,
+		},
+		{
+			desc: "mixed-case Sasl_Ssl",
+			config: Config{SecurityProtocol: "Sasl_Ssl", SASLMechanism: "PLAIN", SASLUser: "u", SASLPassword: "p",
+				TLS: TLSConfig{InsecureSkipVerify: true}},
+			expSASL: true,
+			expTLS:  true,
+		},
+		{
+			desc:   "lowercase sasl_plaintext with unsupported mechanism",
+			config: Config{SecurityProtocol: "sasl_plaintext", SASLMechanism: "UNKNOWN"},
+			expErr: errUnsupportedSASLMechanism,
+		},
+		{
+			desc:   "lowercase plaintext",
+			config: Config{SecurityProtocol: "plaintext"},
+		},
+		{
 			desc:   "SSL with unreadable CA file",
 			config: Config{SecurityProtocol: protocolSSL, TLS: TLSConfig{CACertFile: missingCA}},
 			expErr: errCACertFileRead,
@@ -77,6 +110,43 @@ func TestSetupDialer(t *testing.T) {
 			assert.Equal(t, tc.expErr == nil, dialer != nil)
 			assert.Equal(t, tc.expSASL, dialer != nil && dialer.SASLMechanism != nil)
 			assert.Equal(t, tc.expTLS, dialer != nil && dialer.TLS != nil)
+		})
+	}
+}
+
+// Anything validateConfigs accepts must be applied by setupDialer, whatever the casing of the protocol.
+func TestValidateConfigs_LowercaseProtocolAppliesSASLAndTLS(t *testing.T) {
+	tests := []struct {
+		protocol string
+		expSASL  bool
+		expTLS   bool
+	}{
+		{protocol: "sasl_plaintext", expSASL: true},
+		{protocol: "ssl", expTLS: true},
+		{protocol: "sasl_ssl", expSASL: true, expTLS: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.protocol, func(t *testing.T) {
+			conf := Config{
+				Brokers:          []string{"localhost:9092"},
+				BatchSize:        1,
+				BatchBytes:       1,
+				BatchTimeout:     1,
+				SecurityProtocol: tc.protocol,
+				SASLMechanism:    "PLAIN",
+				SASLUser:         "u",
+				SASLPassword:     "p",
+				TLS:              TLSConfig{InsecureSkipVerify: true},
+			}
+
+			require.NoError(t, validateConfigs(&conf))
+
+			dialer, err := setupDialer(&conf)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.expSASL, dialer.SASLMechanism != nil)
+			assert.Equal(t, tc.expTLS, dialer.TLS != nil)
 		})
 	}
 }

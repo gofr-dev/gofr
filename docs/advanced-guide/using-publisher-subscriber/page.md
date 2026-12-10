@@ -109,7 +109,7 @@ that are specific for the type of message broker user wants to use.
 ---
 
 - `KAFKA_SECURITY_PROTOCOL`
-- Security protocol used to communicate with Kafka (e.g., PLAINTEXT, SSL, SASL_PLAINTEXT, SASL_SSL).
+- Security protocol used to communicate with Kafka (PLAINTEXT, SSL, SASL_PLAINTEXT or SASL_SSL, case-insensitive).
 - `-`
 - `PLAINTEXT`
 - `SASL_SSL`
