@@ -325,6 +325,11 @@ func (fw *failWriter) Close() error {
 	return fw.err
 }
 
+// Err returns the error, so that file.CommonFileSystem returns it from Create at once.
+func (fw *failWriter) Err() error {
+	return fw.err
+}
+
 // DeleteObject deletes the object with the given name.
 func (s *storageAdapter) DeleteObject(_ context.Context, name string) error {
 	if name == "" {
