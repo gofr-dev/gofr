@@ -24,6 +24,7 @@ If the custom handlers ain't implemented on the struct, GoFr provides default ha
 
 `{primary_key}` is the snake_case name of the struct's first field, for example `id` for `ID` and `book_id` for `BookID`.
 GET and DELETE return `404 Not Found` when no row matches.
+If reading the rows fails part way (for example a dropped connection or a statement timeout), `GET /entity` returns `500 Internal Server Error` instead of a partial list.
 
 > [!NOTE]
 > The registered routes will have the same name as the given struct, but if we want to change route name, we can implement `RestPath` method in the struct:
