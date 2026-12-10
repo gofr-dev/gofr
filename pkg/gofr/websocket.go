@@ -146,8 +146,11 @@ func handleWebSocketError(ctx *Context, msg string, err error) bool {
 
 	// Check if the error is a WebSocket close error or if the underlying TCP connection is closed.
 	// This prevents unnecessary retries and avoids an infinite loop of read/write operations on the WebSocket.
+	// ErrReadLimit is terminal too: gorilla has already closed the connection with code 1009, and reading a
+	// failed connection again only repeats the error until gorilla panics (gofr#4767).
 	return gWebsocket.IsCloseError(err, gWebsocket.CloseNormalClosure, gWebsocket.CloseGoingAway,
 		gWebsocket.CloseAbnormalClosure) || errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, gWebsocket.ErrReadLimit) ||
 		strings.Contains(err.Error(), "broken pipe") ||
 		strings.Contains(err.Error(), "connection reset by peer")
 }

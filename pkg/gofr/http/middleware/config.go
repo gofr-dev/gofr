@@ -23,6 +23,9 @@ const (
 // Metrics configuration keys.
 const keyMetricsUnmatchedLimit = "METRICS_UNMATCHED_LIMIT"
 
+// WebSocket configuration keys.
+const keyWebSocketMaxMessageBytes = "WS_MAX_MESSAGE_BYTES"
+
 // allowCredentialsTrue is the only value the Fetch standard recognizes for
 // Access-Control-Allow-Credentials.
 const allowCredentialsTrue = "true"
@@ -43,6 +46,11 @@ type Config struct {
 	// budget, so a Config built by hand keeps today's behavior. The middleware only
 	// ever lets it lower the budget; see WithUnmatchedLimit.
 	MetricsUnmatchedLimit *int
+
+	// WebSocketReadLimit is WS_MAX_MESSAGE_BYTES: the largest incoming WebSocket message, in
+	// bytes. Zero means no limit. Nil means the key is unset (or invalid), and the websocket
+	// Manager keeps its default limit.
+	WebSocketReadLimit *int64
 }
 
 type LogProbes struct {
@@ -102,6 +110,7 @@ func GetConfigs(c config.Config, logger ...configLogger) Config {
 
 	middlewareConfigs.MetricsCardinalityLimit = container.MetricsCardinalityLimit(c)
 	middlewareConfigs.MetricsUnmatchedLimit = metricsUnmatchedLimit(c, warnLogger)
+	middlewareConfigs.WebSocketReadLimit = webSocketReadLimit(c, warnLogger)
 
 	return middlewareConfigs
 }
@@ -198,4 +207,26 @@ func convertHeaderNames(header string) string {
 	}
 
 	return strings.Join(words, "-")
+}
+
+// webSocketReadLimit reads WS_MAX_MESSAGE_BYTES. Unset returns nil, which keeps the default limit.
+// A value that is negative or not an integer also returns nil after a warning, so a typo keeps the
+// safe default rather than silently disabling the limit; the warning names the key but not the value.
+func webSocketReadLimit(c config.Config, logger configLogger) *int64 {
+	val := strings.TrimSpace(c.Get(keyWebSocketMaxMessageBytes))
+	if val == "" {
+		return nil
+	}
+
+	n, err := strconv.ParseInt(val, 10, 64)
+	if err == nil && n >= 0 {
+		return &n
+	}
+
+	if logger != nil {
+		logger.Warnf("invalid value for config %s, expected a non-negative integer: keeping the default limit",
+			keyWebSocketMaxMessageBytes)
+	}
+
+	return nil
 }

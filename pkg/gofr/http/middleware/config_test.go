@@ -250,3 +250,51 @@ func TestGetConfigs_MetricsUnmatchedLimit(t *testing.T) {
 		})
 	}
 }
+
+// Old code: Config has no WebSocketReadLimit field (compile failure) and GetConfigs never reads
+// WS_MAX_MESSAGE_BYTES (config.go GetConfigs).
+func TestGetConfigs_WebSocketReadLimit(t *testing.T) {
+	tests := []struct {
+		name     string
+		value    string
+		expected int64
+		unset    bool
+		warns    bool
+	}{
+		{name: "unset keeps the default", value: "", unset: true},
+		{name: "a positive value is kept", value: "2048", expected: 2048},
+		{name: "zero disables the limit", value: "0", expected: 0},
+		{name: "whitespace is trimmed", value: " 64 ", expected: 64},
+		{name: "a negative value keeps the default", value: "-1", unset: true, warns: true},
+		{name: "a non-integer value keeps the default", value: "abc", unset: true, warns: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := map[string]string{}
+			if tt.value != "" {
+				env[keyWebSocketMaxMessageBytes] = tt.value
+			}
+
+			var got Config
+
+			logs := testutil.StdoutOutputForFunc(func() {
+				got = GetConfigs(config.NewMockConfig(env), logging.NewMockLogger(logging.WARN))
+			})
+
+			if tt.unset {
+				assert.Nil(t, got.WebSocketReadLimit)
+			} else if assert.NotNil(t, got.WebSocketReadLimit) {
+				assert.Equal(t, tt.expected, *got.WebSocketReadLimit)
+			}
+
+			if !tt.warns {
+				assert.Empty(t, logs, "a valid value must not be reported")
+				return
+			}
+
+			assert.Contains(t, logs, keyWebSocketMaxMessageBytes, "the warning must name the config key")
+			assert.NotContains(t, logs, tt.value, "the raw value must not be logged")
+		})
+	}
+}
