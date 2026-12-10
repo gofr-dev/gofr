@@ -241,6 +241,11 @@ docker run --name=gcloud-emulator -d -p 8086:8086 \
 > **Note**: In Google PubSub only one subscription name can access one topic, framework appends the topic name and subscription name to form the
 > unique subscription name on the Google client.
 
+> **Note**: Publishing to an existing topic needs only the `pubsub.topics.publish` permission (the `roles/pubsub.publisher` role);
+> GoFr does not check or create the topic before each message. If the topic does not exist, GoFr creates it on the first publish
+> that gets a NotFound error and publishes again, which needs the `pubsub.topics.create` permission. For publish-only service
+> accounts, create the topics ahead of time.
+
 ### MQTT
 
 #### Configs

@@ -1347,12 +1347,12 @@ func TestPublish_GetTopicError(t *testing.T) {
 	mockMetrics.EXPECT().IncrementCounter(gomock.Any(), "app_pubsub_publish_total_count",
 		"topic", "test-pub-error").AnyTimes()
 
-	// Close client to cause getTopic to fail
-	client.Close()
+	// Close the googleClient so Publish fails at once (a raw SDK client Close would leave Publish retrying)
+	_ = g.Close()
 
 	err := g.Publish(t.Context(), "test-pub-error", []byte("message"))
 
-	assert.Error(t, err)
+	require.ErrorIs(t, err, errClientNotConnected)
 }
 
 func TestQuery_GetSubscriptionError(t *testing.T) {
