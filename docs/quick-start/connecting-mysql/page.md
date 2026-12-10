@@ -179,13 +179,15 @@ DB_USER=postgres
 DB_PASSWORD=your_database_password
 DB_NAME=postgres
 DB_PORT=5432      # Optional, defaults based on connection type
-DB_SSL_MODE=require  # Optional, always forced to "require" for Supabase
+DB_SSL_MODE=require  # Optional; raised to at least "require" for Supabase (verify-ca and verify-full are kept)
 
 # Supabase-specific configs
 SUPABASE_PROJECT_REF=your_project_ref_id
 SUPABASE_CONNECTION_TYPE=direct  # Options: direct, session, transaction
 SUPABASE_REGION=us-east-1  # Required for pooled connections
 ```
+
+With `verify-ca` or `verify-full`, the server certificate is checked against the system CA pool, unless the lib/pq driver finds a root certificate in `PGSSLROOTCERT` or `~/.postgresql/root.crt`. If the certificate cannot be verified, the connection fails; `DB_SSL_MODE=require` still checks the CA when such a root certificate file is present, and otherwise connects without verification.
 
 Alternatively, you can provide a full connection string:
 
