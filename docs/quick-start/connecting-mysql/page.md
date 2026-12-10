@@ -365,8 +365,8 @@ func main() {
 	err := dbresolver.InitDBResolver(a, &dbresolver.Config{
 		Strategy:      dbresolver.StrategyRoundRobin, // use round-robin strategy or random strategy
 		ReadFallback:  true, // allow reads on primary if all replicas are down
-		MaxFailures:   3, 			  // number of allowed failures before marking a replica as down
-		TimeoutSec:    30, // timeout for marking a replica as down
+		MaxFailures:   3,  // consecutive failed replica queries that open the replica's circuit breaker (0 means 5)
+		TimeoutSec:    30, // seconds a replica with an open circuit breaker is skipped (0 means 30)
 		PrimaryRoutes: []string{"/admin", "/api/payments/*"},
 
 		Replicas: []dbresolver.ReplicaCredential{
@@ -423,6 +423,18 @@ func main() {
 	a.Run()
 }
 ```
+
+**Replica circuit breaker**
+
+Each replica has its own circuit breaker. After `MaxFailures` consecutive failed queries on a replica, its breaker opens
+and reads skip that replica: they go to the other replicas, or to the primary when `ReadFallback` is true.
+After `TimeoutSec` seconds the replica is tried again: a successful query closes the breaker, a failed one opens it again
+for another `TimeoutSec`. When either field is 0, the default applies: 5 failures and 30 seconds.
+
+Only failures of `Query` and `QueryContext` on a replica are counted.
+
+If you create the resolver with `dbresolver.NewResolver` instead of `InitDBResolver`, set the same values with the
+`dbresolver.WithCircuitBreaker(maxFailures, timeout)` option.
 
 **3. Connection Pool Tuning (Optional)**
 

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.opentelemetry.io/otel/trace"
 	"gofr.dev/pkg/gofr"
@@ -45,8 +46,8 @@ var (
 type Config struct {
 	Strategy      StrategyType
 	ReadFallback  bool
-	MaxFailures   uint32
-	TimeoutSec    uint32
+	MaxFailures   uint32 // Consecutive failed queries that open a replica's circuit breaker; 0 means 5.
+	TimeoutSec    uint32 // Seconds a replica with an open circuit breaker is skipped; 0 means 30.
 	PrimaryRoutes []string
 	Replicas      []ReplicaCredential
 }
@@ -140,6 +141,7 @@ func (p *ResolverProvider) Connect() {
 		WithStrategy(strategy),
 		WithFallback(p.cfg.ReadFallback),
 		WithPrimaryRoutes(primaryRoutesMap),
+		WithCircuitBreaker(p.cfg.MaxFailures, time.Duration(p.cfg.TimeoutSec)*time.Second),
 	)
 
 	logger.Logf("DB Resolver initialized with %d replicas", len(replicas))
