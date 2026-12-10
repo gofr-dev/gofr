@@ -485,3 +485,79 @@ func TestFileSystem_Connect_DialError(t *testing.T) {
 		})
 	}
 }
+
+func TestFileSystem_OperationsWithoutClient_ReturnError(t *testing.T) {
+	type operation struct {
+		name string
+		op   string
+		call func(fs *FileSystem) (isNil bool, err error)
+	}
+
+	operations := []operation{
+		{"Create", File.OpCreate, func(fs *FileSystem) (bool, error) { f, err := fs.Create("/a"); return f == nil, err }},
+		{"Mkdir", File.OpMkdir, func(fs *FileSystem) (bool, error) { return true, fs.Mkdir("/a", 0) }},
+		{"MkdirAll", File.OpMkdirAll, func(fs *FileSystem) (bool, error) { return true, fs.MkdirAll("/a", 0) }},
+		{"Open", File.OpOpen, func(fs *FileSystem) (bool, error) { f, err := fs.Open("/a"); return f == nil, err }},
+		{"OpenFile", File.OpOpenFile, func(fs *FileSystem) (bool, error) {
+			f, err := fs.OpenFile("/a", os.O_RDONLY, 0)
+
+			return f == nil, err
+		}},
+		{"Remove", File.OpRemove, func(fs *FileSystem) (bool, error) { return true, fs.Remove("/a") }},
+		{"RemoveAll", File.OpRemoveAll, func(fs *FileSystem) (bool, error) { return true, fs.RemoveAll("/a") }},
+		{"Rename", File.OpRename, func(fs *FileSystem) (bool, error) { return true, fs.Rename("/a", "/b") }},
+		{"ReadDir", File.OpReadDir, func(fs *FileSystem) (bool, error) { d, err := fs.ReadDir("/a"); return d == nil, err }},
+		{"Stat", File.OpStat, func(fs *FileSystem) (bool, error) { i, err := fs.Stat("/a"); return i == nil, err }},
+		{"Getwd", File.OpGetwd, func(fs *FileSystem) (bool, error) { s, err := fs.Getwd(); return s == "", err }},
+	}
+
+	scenarios := []struct {
+		desc    string
+		connect bool
+	}{
+		{desc: "connect failed", connect: true},
+		{desc: "never connected", connect: false},
+	}
+
+	for _, sc := range scenarios {
+		for _, o := range operations {
+			t.Run(sc.desc+"/"+o.name, func(t *testing.T) {
+				logger := NewMockLogger(gomock.NewController(t))
+
+				// An invalid port makes the dial fail before any network I/O happens.
+				fs := New(Config{Host: "localhost", Port: -1})
+				fs.UseLogger(logger)
+
+				if sc.connect {
+					logger.EXPECT().Debugf(gomock.Any(), gomock.Any(), gomock.Any())
+					logger.EXPECT().Errorf(gomock.Any(), gomock.Any())
+
+					fs.Connect()
+				}
+
+				var logged []*FileLog
+
+				logger.EXPECT().Debug(gomock.Any()).Do(func(args ...any) {
+					for _, a := range args {
+						if fl, ok := a.(*FileLog); ok {
+							logged = append(logged, fl)
+						}
+					}
+				}).Times(1)
+
+				var (
+					isNil bool
+					err   error
+				)
+
+				require.NotPanics(t, func() { isNil, err = o.call(fs) })
+				require.ErrorIs(t, err, errSFTPClientNotConnected)
+				require.True(t, isNil, "no result expected on error")
+
+				require.Len(t, logged, 1)
+				require.Equal(t, o.op, logged[0].Operation)
+				require.Equal(t, statusError, *logged[0].Status)
+			})
+		}
+	}
+}

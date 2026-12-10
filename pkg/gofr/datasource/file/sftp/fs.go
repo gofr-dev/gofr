@@ -19,6 +19,9 @@ const (
 // errChDirNotSupported is returned by ChDir, which the SFTP client does not implement.
 var errChDirNotSupported = errors.New("changing directory is not supported for SFTP")
 
+// errSFTPClientNotConnected is returned by file operations when Connect failed or was never called.
+var errSFTPClientNotConnected = errors.New("SFTP client is not connected; check the Connect error in the logs")
+
 type FileSystem struct {
 	logger  Logger
 	metrics Metrics
@@ -81,6 +84,15 @@ func (f *FileSystem) Connect() {
 	f.logger.Logf("connected to SFTP client successfully")
 }
 
+// connectedClient returns the SFTP client, or an error when Connect failed or was never called.
+func (f *FileSystem) connectedClient() (sftpClient, error) {
+	if f.client == nil {
+		return nil, errSFTPClientNotConnected
+	}
+
+	return f.client, nil
+}
+
 func (f *FileSystem) Create(name string) (file.File, error) {
 	status := statusError
 
@@ -90,7 +102,12 @@ func (f *FileSystem) Create(name string) (file.File, error) {
 		Status:    &status,
 	}, time.Now())
 
-	newFile, err := f.client.Create(name)
+	client, err := f.connectedClient()
+	if err != nil {
+		return nil, err
+	}
+
+	newFile, err := client.Create(name)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +125,13 @@ func (f *FileSystem) Mkdir(name string, _ os.FileMode) error {
 
 	defer f.sendOperationStats(&FileLog{Operation: file.OpMkdir, Location: name, Status: &status}, time.Now())
 
-	err := f.client.Mkdir(name)
+	client, err := f.connectedClient()
+	if err != nil {
+		status = statusError
+		return err
+	}
+
+	err = client.Mkdir(name)
 	if err != nil {
 		status = statusError
 		return err
@@ -122,7 +145,13 @@ func (f *FileSystem) MkdirAll(path string, _ os.FileMode) error {
 
 	defer f.sendOperationStats(&FileLog{Operation: file.OpMkdirAll, Location: path, Status: &status}, time.Now())
 
-	err := f.client.MkdirAll(path)
+	client, err := f.connectedClient()
+	if err != nil {
+		status = statusError
+		return err
+	}
+
+	err = client.MkdirAll(path)
 	if err != nil {
 		status = statusError
 		return err
@@ -136,7 +165,14 @@ func (f *FileSystem) Open(name string) (file.File, error) {
 
 	defer f.sendOperationStats(&FileLog{Operation: file.OpOpen, Location: name, Status: &status}, time.Now())
 
-	openedFile, err := f.client.Open(name)
+	client, err := f.connectedClient()
+	if err != nil {
+		status = statusError
+
+		return nil, err
+	}
+
+	openedFile, err := client.Open(name)
 	if err != nil {
 		status = statusError
 
@@ -154,7 +190,14 @@ func (f *FileSystem) OpenFile(name string, flag int, _ os.FileMode) (file.File, 
 
 	defer f.sendOperationStats(&FileLog{Operation: file.OpOpenFile, Location: name, Status: &status}, time.Now())
 
-	openedFile, err := f.client.OpenFile(name, flag)
+	client, err := f.connectedClient()
+	if err != nil {
+		status = statusError
+
+		return nil, err
+	}
+
+	openedFile, err := client.OpenFile(name, flag)
 	if err != nil {
 		status = statusError
 
@@ -172,7 +215,13 @@ func (f *FileSystem) Remove(name string) error {
 
 	defer f.sendOperationStats(&FileLog{Operation: file.OpRemove, Location: name, Status: &status}, time.Now())
 
-	err := f.client.Remove(name)
+	client, err := f.connectedClient()
+	if err != nil {
+		status = statusError
+		return err
+	}
+
+	err = client.Remove(name)
 	if err != nil {
 		status = statusError
 		return err
@@ -186,7 +235,13 @@ func (f *FileSystem) RemoveAll(path string) error {
 
 	defer f.sendOperationStats(&FileLog{Operation: file.OpRemoveAll, Location: path, Status: &status}, time.Now())
 
-	err := f.client.RemoveAll(path)
+	client, err := f.connectedClient()
+	if err != nil {
+		status = statusError
+		return err
+	}
+
+	err = client.RemoveAll(path)
 	if err != nil {
 		status = statusError
 		return err
@@ -201,7 +256,13 @@ func (f *FileSystem) Rename(oldname, newname string) error {
 	defer f.sendOperationStats(&FileLog{Operation: file.OpRename, Location: fmt.Sprintf("%v to %v", oldname, newname),
 		Status: &status}, time.Now())
 
-	err := f.client.Rename(oldname, newname)
+	client, err := f.connectedClient()
+	if err != nil {
+		status = statusError
+		return err
+	}
+
+	err = client.Rename(oldname, newname)
 	if err != nil {
 		status = statusError
 		return err
@@ -215,7 +276,13 @@ func (f *FileSystem) ReadDir(dir string) ([]file.FileInfo, error) {
 
 	defer f.sendOperationStats(&FileLog{Operation: file.OpReadDir, Location: dir, Status: &status}, time.Now())
 
-	dirs, err := f.client.ReadDir(dir)
+	client, err := f.connectedClient()
+	if err != nil {
+		status = statusError
+		return nil, err
+	}
+
+	dirs, err := client.ReadDir(dir)
 	if err != nil {
 		status = statusError
 		return nil, err
@@ -235,7 +302,13 @@ func (f *FileSystem) Stat(name string) (file.FileInfo, error) {
 
 	defer f.sendOperationStats(&FileLog{Operation: file.OpStat, Location: name, Status: &status}, time.Now())
 
-	fileInfo, err := f.client.Stat(name)
+	client, err := f.connectedClient()
+	if err != nil {
+		status = statusError
+		return nil, err
+	}
+
+	fileInfo, err := client.Stat(name)
 	if err != nil {
 		status = statusError
 		return nil, err
@@ -259,7 +332,13 @@ func (f *FileSystem) Getwd() (string, error) {
 
 	defer f.sendOperationStats(&FileLog{Operation: file.OpGetwd, Location: "", Status: &status}, time.Now())
 
-	name, err := f.client.Getwd()
+	client, err := f.connectedClient()
+	if err != nil {
+		status = statusError
+		return "", err
+	}
+
+	name, err := client.Getwd()
 	if err != nil {
 		status = statusError
 		return "", err

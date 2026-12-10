@@ -60,6 +60,8 @@ func main() {
 package main
 
 import (
+	"golang.org/x/crypto/ssh/knownhosts"
+
 	"gofr.dev/pkg/gofr"
 
 	"gofr.dev/pkg/gofr/datasource/file/sftp"
@@ -68,16 +70,26 @@ import (
 func main() {
 	app := gofr.New()
 
-	app.AddFileStore(sftp.New(&sftp.Config{
-		Host:     "127.0.0.1",
-		User:     "user",
-		Password: "password",
-		Port:     22,
+	hostKeyCallback, err := knownhosts.New("/home/user/.ssh/known_hosts")
+	if err != nil {
+		app.Logger().Fatalf("failed to load known hosts: %v", err)
+	}
+
+	app.AddFileStore(sftp.New(sftp.Config{
+		Host:            "127.0.0.1",
+		User:            "user",
+		Password:        "password",
+		Port:            22,
+		HostKeyCallBack: hostKeyCallback,
 	}))
 
 	app.Run()
 }
 ```
+
+The SSH client refuses to connect without a `HostKeyCallBack`. Use `ssh.InsecureIgnoreHostKey()` from `golang.org/x/crypto/ssh` only for local testing, never in production.
+
+If the connection fails (server unreachable, credentials or host key rejected), GoFr logs the error and every file call on the SFTP store returns an error saying the SFTP client is not connected. The SFTP store does not reconnect yet, so restart the application once the server is reachable.
 
 ### AWS S3 Bucket as File-Store
 
