@@ -1152,8 +1152,9 @@ func TestStorageAdapter_StatObject_EmptyDirectory(t *testing.T) {
 
 	info, err := adapter.StatObject(t.Context(), "empty")
 
-	require.ErrorIs(t, err, errObjectNotFound)
-	assert.Nil(t, info)
+	require.NoError(t, err)
+	assert.True(t, info.IsDir)
+	assert.Equal(t, "empty", info.Name)
 }
 
 func TestStorageAdapter_ListWithPrefix(t *testing.T) {

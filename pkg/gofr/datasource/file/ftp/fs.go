@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path"
+	"strings"
 	"time"
 
 	"gofr.dev/pkg/gofr/datasource/file"
@@ -12,6 +15,7 @@ import (
 var (
 	errInvalidConfig   = errors.New("invalid FTP configuration: host and port are required")
 	errInvalidProvider = errors.New("invalid FTP provider")
+	errEmptyDirName    = errors.New("directory name cannot be empty")
 )
 
 const defaultTimeout = 10 * time.Second
@@ -152,6 +156,86 @@ func (f *fileSystem) validateConfig() error {
 	if cfg == nil || cfg.Host == "" || cfg.Port <= 0 {
 		return errInvalidConfig
 	}
+
+	return nil
+}
+
+// Mkdir creates a directory with MKD. A directory that already exists is not an error, a file
+// with that name is. The permission is ignored because FTP has no mode on MKD.
+func (f *fileSystem) Mkdir(name string, _ os.FileMode) error {
+	var msg string
+
+	st := file.StatusError
+	startTime := time.Now()
+
+	defer f.CommonFileSystem.Observe(file.OpMkdir, startTime, &st, &msg)
+
+	if name == "" {
+		msg = errEmptyDirName.Error()
+
+		return errEmptyDirName
+	}
+
+	adapter, ok := f.CommonFileSystem.Provider.(*storageAdapter)
+	if !ok {
+		msg = errInvalidProvider.Error()
+
+		return errInvalidProvider
+	}
+
+	if err := adapter.makeDir(context.Background(), path.Clean(name)); err != nil {
+		msg = fmt.Sprintf("failed to create directory %q: %v", name, err)
+
+		return err
+	}
+
+	st = file.StatusSuccess
+	msg = fmt.Sprintf("Directory %q created successfully", name)
+
+	return nil
+}
+
+// MkdirAll creates a directory and any missing parents, each with MKD. Parents that already
+// exist are accepted. The permission is ignored because FTP has no mode on MKD.
+func (f *fileSystem) MkdirAll(dirPath string, _ os.FileMode) error {
+	var msg string
+
+	st := file.StatusError
+	startTime := time.Now()
+
+	defer f.CommonFileSystem.Observe(file.OpMkdirAll, startTime, &st, &msg)
+
+	if dirPath == "" {
+		msg = errEmptyDirName.Error()
+
+		return errEmptyDirName
+	}
+
+	adapter, ok := f.CommonFileSystem.Provider.(*storageAdapter)
+	if !ok {
+		msg = errInvalidProvider.Error()
+
+		return errInvalidProvider
+	}
+
+	currentPath := ""
+
+	for _, part := range strings.Split(strings.Trim(dirPath, "/"), "/") {
+		if part == "" || part == "." || part == ".." {
+			continue
+		}
+
+		currentPath = path.Join(currentPath, part)
+
+		if err := adapter.makeDir(context.Background(), currentPath); err != nil {
+			msg = fmt.Sprintf("failed to create %q: %v", currentPath, err)
+
+			return err
+		}
+	}
+
+	st = file.StatusSuccess
+	msg = fmt.Sprintf("Created directory %q successfully", dirPath)
 
 	return nil
 }

@@ -367,6 +367,8 @@ To create subdirectories as well
 err := ctx.File.MkdirAll("my_dir/sub_dir", os.ModePerm)
 ```
 
+> Note: On FTP, `Mkdir` and `MkdirAll` create real directories on the server (`MKD`). `MkdirAll` creates the missing parents and accepts ones that already exist. `Mkdir` on an existing directory returns nil, and on an existing file returns an error. The permission argument is ignored because FTP has no mode on `MKD`.
+
 ### Get current Directory
 
 ```go
@@ -506,6 +508,8 @@ if entry.IsDir() {
 
 fmt.Printf("%v: %v Size: %v Last Modified Time : %v\n", entryType, entry.Name(), entry.Size(), entry.ModTime())
 ```
+
+> Note: On FTP, `Stat` on a directory returns `IsDir() == true` with the directory's own entry, including for an empty directory. Servers that support `MLST` answer it in one command. On other servers GoFr lists the parent directory, so `Stat` and `Open` cost one listing of the parent.
 
 > Note: In S3 and GCS:
 >
