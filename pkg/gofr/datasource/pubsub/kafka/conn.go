@@ -6,6 +6,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 
 	"github.com/segmentio/kafka-go"
 )
@@ -93,6 +94,8 @@ func (k *kafkaClient) getNewReader(topic string) Reader {
 	dialer := k.dialer
 	k.connMu.RUnlock()
 
+	joins := new(atomic.Int64)
+
 	reader := kafka.NewReader(kafka.ReaderConfig{
 		GroupID:     k.config.ConsumerGroupID,
 		Brokers:     k.config.Brokers,
@@ -101,9 +104,39 @@ func (k *kafkaClient) getNewReader(topic string) Reader {
 		MaxBytes:    defaultMaxBytes,
 		Dialer:      dialer,
 		StartOffset: int64(k.config.OffSet),
+		// kafka-go's default balancers, with the first one counting how often this reader joins the group.
+		GroupBalancers: []kafka.GroupBalancer{
+			joinCounter{GroupBalancer: kafka.RangeGroupBalancer{}, joins: joins},
+			kafka.RoundRobinGroupBalancer{},
+		},
 	})
 
-	return reader
+	return &groupReader{Reader: reader, joins: joins}
+}
+
+// groupReader is a kafka-go reader that also reports how often it has joined its consumer group, so Subscribe can
+// tell whether the group rebalanced since a message was fetched.
+type groupReader struct {
+	*kafka.Reader
+
+	joins *atomic.Int64
+}
+
+func (r *groupReader) joinCount() int64 { return r.joins.Load() }
+
+// joinCounter counts the group joins of a reader. kafka-go asks every balancer for its UserData each time the reader
+// joins the group, and it joins again on every rebalance, so a change in the count means the group has assigned its
+// partitions again. A partition leader change does not rejoin the group, so it is not counted.
+type joinCounter struct {
+	kafka.GroupBalancer
+
+	joins *atomic.Int64
+}
+
+func (j joinCounter) UserData() ([]byte, error) {
+	j.joins.Add(1)
+
+	return j.GroupBalancer.UserData()
 }
 
 func (k *kafkaClient) DeleteTopic(_ context.Context, name string) error {
