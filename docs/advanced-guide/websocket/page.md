@@ -62,6 +62,9 @@ GoFr allows us to customize the WebSocket upgrader with several options. We can 
 - `CheckOrigin (WithCheckOrigin)`: Sets a custom origin check function.
 - `Compression (WithCompression)`:  Enables compression.
 
+Request headers of the upgrade request are not available inside the WebSocket handler: `ctx.Header` returns an
+empty string there. Read them in a middleware instead.
+
 ## Writing Messages
 
 GoFr provides the `WriteMessageToSocket` method to send messages to the underlying websocket connection in a thread-safe way. The data parameter can be a string, []byte, or any struct that can be marshaled to JSON.

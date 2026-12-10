@@ -68,8 +68,9 @@ if err := c.Bind(&input); err != nil {
 |---|---|---|
 | Path param | `chi.URLParam(r, "id")` | `c.PathParam("id")` |
 | Query param | `r.URL.Query().Get("q")` | `c.Param("q")` |
-| Header | `r.Header.Get("X-Foo")` | Read in custom middleware (`func(http.Handler) http.Handler`) on the underlying `*http.Request`; `c.Request` is the abstract `gofr.Request` interface and does not expose `Header` |
-| Raw `*http.Request` | `r` | Not exposed on `c.Request`; `c.Request` is the `gofr.Request` interface (`Param`, `PathParam`, `Bind`, `HostName`, `Params`, `Context`). Reach the raw request through middleware if needed |
+| Header | `r.Header.Get("X-Foo")` | `c.Header("X-Foo")` (first value, case-insensitive; empty string if absent) |
+| Cookie | `r.Cookie("name")` | `c.Cookie("name")` (returns `*http.Cookie`, or `http.ErrNoCookie`) |
+| Raw `*http.Request` | `r` | Not exposed on `c.Request`; `c.Request` is the `gofr.Request` interface (`Param`, `PathParam`, `Bind`, `HostName`, `Params`, `Context`). Use `Header` and `Cookie` above for headers and cookies, or reach the raw request through middleware if needed |
 
 ## Middleware
 

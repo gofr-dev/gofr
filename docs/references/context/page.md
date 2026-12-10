@@ -121,6 +121,36 @@ a request that looks correct can bind nothing.
     ```
 
 
+- `Header(string)` - to read a request header, it returns the value of the key provided. The lookup is
+  case-insensitive. If the header is repeated, the first value is returned, and an absent header returns an empty string.
+  It is called directly on the context, like `ctx.Bind`.
+
+```go
+// Example: the request carries the header X-Tenant-ID: acme
+tenant := ctx.Header("x-tenant-id")
+// tenant = "acme"
+```
+
+- `Cookie(string)` - to read a request cookie by name. It returns the `*http.Cookie` (a request cookie carries
+  only `Name` and `Value`), or `http.ErrNoCookie` when the cookie is not present.
+
+```go
+c, err := ctx.Cookie("session")
+if err != nil {
+    // http.ErrNoCookie: the cookie was not sent
+    return nil, err
+}
+
+sessionID := c.Value
+```
+
+> Header and cookie values are supplied by the client. Do not trust headers such as `X-Forwarded-*` or a role
+> header for authorization unless a proxy you control sets them.
+>
+> `Header` and `Cookie` read the incoming HTTP request. On other transports (CLI, cron, pub/sub, GraphQL resolvers
+> and WebSocket handlers) `Header` returns an empty string and `Cookie` returns `http.ErrNoCookie`. A custom
+> `gofr.Request` can opt in by defining `Header(string) string` and/or `Cookie(string) (*http.Cookie, error)`.
+
 - `HostName()` - to access the host name for the incoming request
 
 ```go

@@ -74,8 +74,9 @@ Both accept JSON, form, and multipart. Validation isn't built into either — pa
 |---|---|---|
 | Path param | `c.Param("id")` | `c.PathParam("id")` |
 | Query param | `c.QueryParam("q")` | `c.Param("q")` |
-| Header | `c.Request().Header.Get("X-Foo")` | Read headers via custom middleware (`func(http.Handler) http.Handler`) on the underlying `*http.Request`; `c.Request` is the abstract `gofr.Request` interface and does not expose `Header` directly |
-| Raw request | `c.Request()` | Not exposed — `c.Request` is the `gofr.Request` interface (`Param`, `PathParam`, `Bind`, `HostName`, `Params`, `Context`); reach the `*http.Request` through middleware if needed |
+| Header | `c.Request().Header.Get("X-Foo")` | `c.Header("X-Foo")` (first value, case-insensitive; empty string if absent) |
+| Cookie | `c.Cookie("name")` | `c.Cookie("name")` (returns `*http.Cookie`, or `http.ErrNoCookie`) |
+| Raw request | `c.Request()` | Not exposed — `c.Request` is the `gofr.Request` interface (`Param`, `PathParam`, `Bind`, `HostName`, `Params`, `Context`); use `Header` and `Cookie` above for headers and cookies, or reach the `*http.Request` through middleware if needed |
 
 ## Middleware
 
