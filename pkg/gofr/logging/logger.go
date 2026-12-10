@@ -1,10 +1,13 @@
 package logging
 
 import (
+	"encoding"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"reflect"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -117,8 +120,67 @@ func (l *logger) logf(level Level, format string, args ...any) {
 // &entry escapes into Encode's any exactly as a boxed copy would, and the
 // allocation count is identical either way -- measured at 4 for Log and 6 for
 // Infof, before and after. encoding/json produces the same bytes for both.
+//
+// An error message (or an error element of a multi-argument message) is written
+// as its Error() text: encoding/json would otherwise write most errors as {}.
 func (*logger) encodeJSON(entry *logEntry, out io.Writer) {
+	entry.Message = jsonMessage(entry.Message)
+
 	_ = json.NewEncoder(out).Encode(entry)
+}
+
+// errorText returns v.Error() when v is an error that encoding/json would not
+// already encode meaningfully. Errors that implement json.Marshaler or
+// encoding.TextMarshaler keep their own encoding, and a typed-nil pointer is
+// left alone (it encodes as null, and Error() on it could panic).
+func errorText(v any) (string, bool) {
+	err, ok := v.(error)
+	if !ok {
+		return "", false
+	}
+
+	switch v.(type) {
+	case json.Marshaler, encoding.TextMarshaler:
+		return "", false
+	}
+
+	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer && rv.IsNil() {
+		return "", false
+	}
+
+	return err.Error(), true
+}
+
+// jsonMessage replaces error values in msg with their text. A []any is cloned
+// before its first change, so the caller's slice is never written; a message
+// with no error is returned as-is, without allocating.
+func jsonMessage(msg any) any {
+	if text, ok := errorText(msg); ok {
+		return text
+	}
+
+	items, ok := msg.([]any)
+	if !ok {
+		return msg
+	}
+
+	cloned := false
+
+	for i, item := range items {
+		text, isErr := errorText(item)
+		if !isErr {
+			continue
+		}
+
+		if !cloned {
+			items = slices.Clone(items)
+			cloned = true
+		}
+
+		items[i] = text
+	}
+
+	return items
 }
 
 func (l *logger) Debug(args ...any) {
