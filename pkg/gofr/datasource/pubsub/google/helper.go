@@ -11,14 +11,15 @@ import (
 )
 
 func (g *googleClient) isConnected() bool {
-	if g.client == nil {
+	c := g.getClient()
+	if c == nil {
 		return false
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), defaultRetryInterval)
 	defer cancel()
 
-	it := g.client.Topics(ctx)
+	it := c.Topics(ctx)
 	_, err := it.Next()
 
 	return err == nil || errors.Is(err, iterator.Done)
@@ -50,8 +51,13 @@ func parseQueryArgs(args ...any) (timeout time.Duration, limit int) {
 }
 
 func (g *googleClient) getQuerySubscription(ctx context.Context, topic *gcPubSub.Topic) (*gcPubSub.Subscription, error) {
+	c := g.getClient()
+	if c == nil {
+		return nil, errClientNotConnected
+	}
+
 	subName := g.SubscriptionName + "-query-" + topic.ID()
-	subscription := g.client.Subscription(subName)
+	subscription := c.Subscription(subName)
 
 	exists, err := subscription.Exists(ctx)
 	if err != nil {
@@ -59,7 +65,7 @@ func (g *googleClient) getQuerySubscription(ctx context.Context, topic *gcPubSub
 	}
 
 	if !exists {
-		subscription, err = g.client.CreateSubscription(ctx, subName, gcPubSub.SubscriptionConfig{
+		subscription, err = c.CreateSubscription(ctx, subName, gcPubSub.SubscriptionConfig{
 			Topic: topic,
 		})
 		if err != nil {
