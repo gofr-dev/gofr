@@ -70,7 +70,7 @@ GoFr limits the size of every message a client sends over a WebSocket, so one cl
 - A message over the limit closes the connection with close code `1009` (message too big), and `ctx.Bind` returns `websocket: read limit exceeded`.
 - Set `WS_MAX_MESSAGE_BYTES` to raise or lower the limit, or to `0` for no limit. A negative or non-numeric value logs a warning and keeps the default.
 
-The limit counts the bytes sent on the wire. With `WithCompression` enabled it therefore bounds the compressed size of a message, not its size after decompression.
+The limit counts frame payload bytes on the wire, summed across fragments; frame headers are not counted. With `WithCompression` enabled it therefore bounds the compressed size of a message, not its size after decompression.
 
 ## Writing Messages
 

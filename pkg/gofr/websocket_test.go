@@ -602,11 +602,12 @@ func Test_WebSocket_MaxMessageBytesConfig(t *testing.T) {
 	})
 }
 
-// Old code: the terminal set in handleWebSocketError excludes ErrReadLimit, so the loop re-reads a failed
-// connection until gorilla panics.
+// Old code: the terminal set in handleWebSocketError excludes ErrReadLimit and ErrCloseSent, so the loop
+// re-reads a failed connection until gorilla panics.
 func TestHandleWebSocketError_ReadLimitIsTerminal(t *testing.T) {
 	c, _ := container.NewMockContainer(t)
 	ctx := &Context{Context: t.Context(), Container: c}
 
 	assert.True(t, handleWebSocketError(ctx, "x", websocket.ErrReadLimit))
+	assert.True(t, handleWebSocketError(ctx, "x", websocket.ErrCloseSent))
 }
