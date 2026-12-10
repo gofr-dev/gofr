@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/surrealdb/surrealdb.go/pkg/models"
 )
 
@@ -86,6 +87,40 @@ func Test_isAdministrativeOperation(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.desc, func(t *testing.T) {
 			assert.Equal(t, tc.want, isAdministrativeOperation(tc.query))
+		})
+	}
+}
+
+func Test_quoteIdent(t *testing.T) {
+	tests := []struct {
+		desc    string
+		input   string
+		want    string
+		wantErr bool
+	}{
+		{desc: "plain name", input: "ns", want: "`ns`"},
+		{desc: "hyphen", input: "tenant-1", want: "`tenant-1`"},
+		{desc: "reserved word", input: "select", want: "`select`"},
+		{desc: "semicolon and spaces", input: "a; b", want: "`a; b`"},
+		{desc: "empty", input: "", wantErr: true},
+		{desc: "backtick", input: "a`b", wantErr: true},
+		{desc: "backslash", input: `a\`, wantErr: true},
+		{desc: "NUL byte", input: "a\x00b", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			got, err := quoteIdent(tc.input)
+
+			if tc.wantErr {
+				require.ErrorIs(t, err, errInvalidIdentifier)
+				assert.Empty(t, got)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
 		})
 	}
 }

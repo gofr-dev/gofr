@@ -142,3 +142,12 @@ func main() {
 }
 
 ```
+
+## Namespace and database names
+
+`CreateNamespace`, `CreateDatabase`, `DropNamespace` and `DropDatabase` quote the name as a SurrealQL identifier, so
+names such as `tenant-1`, or a name that is a reserved word, work as they are. A name is always one identifier: spaces
+or a `;` in it are part of the name and never start another statement.
+
+An empty name, or a name containing a backtick, a backslash or a NUL byte, returns an error and nothing is sent to
+SurrealDB. Pass the bare name, not one that is already quoted.
