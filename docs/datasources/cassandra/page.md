@@ -129,6 +129,7 @@ The calls are safe to use from concurrent handlers.
 - A batch lives on the shared client and is looked up by its name, so every in-flight batch needs a unique name. Include the request or order ID, for example.
 - Calling `NewBatchWithCtx` with a name that is still pending replaces that batch. Two requests that use the same name share one batch.
 - `ExecuteBatchWithCtx` and `ExecuteBatchCASWithCtx` use the batch up, whether they succeed or fail. A second call with the same name returns `batch not initialized`, so a retry has to build the batch again.
+- Always execute a batch you create. A batch that is never executed stays on the client until the process exits.
 
 ```go
 func addOrder(c *gofr.Context) (any, error) {
