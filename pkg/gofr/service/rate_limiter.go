@@ -89,12 +89,29 @@ func (rl *rateLimiter) checkRateLimit(req *http.Request) error {
 	return nil
 }
 
+// redactError strips the credentials of the service address from a URL parse error, as the service itself does.
+func (rl *rateLimiter) redactError(err error) error {
+	if h := extractHTTPService(rl.HTTP); h != nil {
+		return h.redactError(err)
+	}
+
+	return err
+}
+
+// limit builds the request that keys the limit and checks it. A path that does not parse as a URL returns the
+// URL parse error (a *url.Error, redacted), as the service does without a rate limiter, and uses no token.
+func (rl *rateLimiter) limit(ctx context.Context, method, path string) error {
+	req, err := http.NewRequestWithContext(ctx, method, rl.buildFullURL(path), http.NoBody)
+	if err != nil {
+		return rl.redactError(err)
+	}
+
+	return rl.checkRateLimit(req)
+}
+
 // Get performs rate-limited HTTP GET request.
 func (rl *rateLimiter) Get(ctx context.Context, path string, queryParams map[string]any) (*http.Response, error) {
-	fullURL := rl.buildFullURL(path)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, http.NoBody)
-
-	if err := rl.checkRateLimit(req); err != nil {
+	if err := rl.limit(ctx, http.MethodGet, path); err != nil {
 		return nil, err
 	}
 
@@ -104,10 +121,7 @@ func (rl *rateLimiter) Get(ctx context.Context, path string, queryParams map[str
 // GetWithHeaders performs rate-limited HTTP GET request with custom headers.
 func (rl *rateLimiter) GetWithHeaders(ctx context.Context, path string, queryParams map[string]any,
 	headers map[string]string) (*http.Response, error) {
-	fullURL := rl.buildFullURL(path)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, http.NoBody)
-
-	if err := rl.checkRateLimit(req); err != nil {
+	if err := rl.limit(ctx, http.MethodGet, path); err != nil {
 		return nil, err
 	}
 
@@ -117,10 +131,7 @@ func (rl *rateLimiter) GetWithHeaders(ctx context.Context, path string, queryPar
 // Post performs rate-limited HTTP POST request.
 func (rl *rateLimiter) Post(ctx context.Context, path string, queryParams map[string]any,
 	body []byte) (*http.Response, error) {
-	fullURL := rl.buildFullURL(path)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, fullURL, http.NoBody)
-
-	if err := rl.checkRateLimit(req); err != nil {
+	if err := rl.limit(ctx, http.MethodPost, path); err != nil {
 		return nil, err
 	}
 
@@ -130,10 +141,7 @@ func (rl *rateLimiter) Post(ctx context.Context, path string, queryParams map[st
 // PostWithHeaders performs rate-limited HTTP POST request with custom headers.
 func (rl *rateLimiter) PostWithHeaders(ctx context.Context, path string, queryParams map[string]any,
 	body []byte, headers map[string]string) (*http.Response, error) {
-	fullURL := rl.buildFullURL(path)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, fullURL, http.NoBody)
-
-	if err := rl.checkRateLimit(req); err != nil {
+	if err := rl.limit(ctx, http.MethodPost, path); err != nil {
 		return nil, err
 	}
 
@@ -143,10 +151,7 @@ func (rl *rateLimiter) PostWithHeaders(ctx context.Context, path string, queryPa
 // Put performs rate-limited HTTP PUT request.
 func (rl *rateLimiter) Put(ctx context.Context, path string, queryParams map[string]any,
 	body []byte) (*http.Response, error) {
-	fullURL := rl.buildFullURL(path)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPut, fullURL, http.NoBody)
-
-	if err := rl.checkRateLimit(req); err != nil {
+	if err := rl.limit(ctx, http.MethodPut, path); err != nil {
 		return nil, err
 	}
 
@@ -156,10 +161,7 @@ func (rl *rateLimiter) Put(ctx context.Context, path string, queryParams map[str
 // PutWithHeaders performs rate-limited HTTP PUT request with custom headers.
 func (rl *rateLimiter) PutWithHeaders(ctx context.Context, path string, queryParams map[string]any, body []byte,
 	headers map[string]string) (*http.Response, error) {
-	fullURL := rl.buildFullURL(path)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPut, fullURL, http.NoBody)
-
-	if err := rl.checkRateLimit(req); err != nil {
+	if err := rl.limit(ctx, http.MethodPut, path); err != nil {
 		return nil, err
 	}
 
@@ -169,10 +171,7 @@ func (rl *rateLimiter) PutWithHeaders(ctx context.Context, path string, queryPar
 // Patch performs rate-limited HTTP PATCH request.
 func (rl *rateLimiter) Patch(ctx context.Context, path string, queryParams map[string]any,
 	body []byte) (*http.Response, error) {
-	fullURL := rl.buildFullURL(path)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPatch, fullURL, http.NoBody)
-
-	if err := rl.checkRateLimit(req); err != nil {
+	if err := rl.limit(ctx, http.MethodPatch, path); err != nil {
 		return nil, err
 	}
 
@@ -182,10 +181,7 @@ func (rl *rateLimiter) Patch(ctx context.Context, path string, queryParams map[s
 // PatchWithHeaders performs rate-limited HTTP PATCH request with custom headers.
 func (rl *rateLimiter) PatchWithHeaders(ctx context.Context, path string, queryParams map[string]any,
 	body []byte, headers map[string]string) (*http.Response, error) {
-	fullURL := rl.buildFullURL(path)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPatch, fullURL, http.NoBody)
-
-	if err := rl.checkRateLimit(req); err != nil {
+	if err := rl.limit(ctx, http.MethodPatch, path); err != nil {
 		return nil, err
 	}
 
@@ -194,10 +190,7 @@ func (rl *rateLimiter) PatchWithHeaders(ctx context.Context, path string, queryP
 
 // Delete performs rate-limited HTTP DELETE request.
 func (rl *rateLimiter) Delete(ctx context.Context, path string, body []byte) (*http.Response, error) {
-	fullURL := rl.buildFullURL(path)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, fullURL, http.NoBody)
-
-	if err := rl.checkRateLimit(req); err != nil {
+	if err := rl.limit(ctx, http.MethodDelete, path); err != nil {
 		return nil, err
 	}
 
@@ -207,10 +200,7 @@ func (rl *rateLimiter) Delete(ctx context.Context, path string, body []byte) (*h
 // DeleteWithHeaders performs rate-limited HTTP DELETE request with custom headers.
 func (rl *rateLimiter) DeleteWithHeaders(ctx context.Context, path string, body []byte,
 	headers map[string]string) (*http.Response, error) {
-	fullURL := rl.buildFullURL(path)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, fullURL, http.NoBody)
-
-	if err := rl.checkRateLimit(req); err != nil {
+	if err := rl.limit(ctx, http.MethodDelete, path); err != nil {
 		return nil, err
 	}
 
@@ -220,10 +210,7 @@ func (rl *rateLimiter) DeleteWithHeaders(ctx context.Context, path string, body 
 // Query performs rate-limited HTTP QUERY request.
 func (rl *rateLimiter) Query(ctx context.Context, path string, queryParams map[string]any,
 	body []byte) (*http.Response, error) {
-	fullURL := rl.buildFullURL(path)
-	req, _ := http.NewRequestWithContext(ctx, methodQuery, fullURL, http.NoBody)
-
-	if err := rl.checkRateLimit(req); err != nil {
+	if err := rl.limit(ctx, methodQuery, path); err != nil {
 		return nil, err
 	}
 
@@ -233,10 +220,7 @@ func (rl *rateLimiter) Query(ctx context.Context, path string, queryParams map[s
 // QueryWithHeaders performs rate-limited HTTP QUERY request with custom headers.
 func (rl *rateLimiter) QueryWithHeaders(ctx context.Context, path string, queryParams map[string]any, body []byte,
 	headers map[string]string) (*http.Response, error) {
-	fullURL := rl.buildFullURL(path)
-	req, _ := http.NewRequestWithContext(ctx, methodQuery, fullURL, http.NoBody)
-
-	if err := rl.checkRateLimit(req); err != nil {
+	if err := rl.limit(ctx, methodQuery, path); err != nil {
 		return nil, err
 	}
 
