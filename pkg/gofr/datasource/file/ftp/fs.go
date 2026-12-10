@@ -14,7 +14,10 @@ var (
 	errInvalidProvider = errors.New("invalid FTP provider")
 )
 
-const defaultTimeout = 10 * time.Second
+const (
+	defaultTimeout        = 10 * time.Second
+	defaultCommandTimeout = 60 * time.Second
+)
 
 type fileSystem struct {
 	*file.CommonFileSystem
@@ -30,6 +33,10 @@ func New(config *Config) file.FileSystemProvider {
 	// Set default dial timeout if not specified
 	if config.DialTimeout == 0 {
 		config.DialTimeout = 5 * time.Second
+	}
+
+	if config.CommandTimeout == 0 {
+		config.CommandTimeout = defaultCommandTimeout
 	}
 
 	adapter := &storageAdapter{cfg: config}

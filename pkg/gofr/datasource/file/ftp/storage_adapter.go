@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/textproto"
 	"os"
 	"path"
@@ -53,6 +54,8 @@ type Config struct {
 	Port        int           // FTP port
 	RemoteDir   string        // Remote directory path. Base Path for all FTP Operations.
 	DialTimeout time.Duration // FTP connection timeout
+	// CommandTimeout is the longest wait for the server to send or accept data on an FTP connection (default 60s).
+	CommandTimeout time.Duration
 }
 
 // storageAdapter adapts FTP client to implement file.StorageProvider.
@@ -106,7 +109,9 @@ func (s *storageAdapter) dial() (*ftp.ServerConn, error) {
 
 	ftpServer := fmt.Sprintf("%s:%d", s.cfg.Host, s.cfg.Port)
 
-	conn, err := ftp.Dial(ftpServer, ftp.DialWithTimeout(dialTimeout))
+	conn, err := ftp.Dial(ftpServer, ftp.DialWithDialFunc(func(network, addr string) (net.Conn, error) {
+		return s.dialConn(network, addr, dialTimeout)
+	}))
 	if err != nil {
 		return nil, fmt.Errorf("failed to dial FTP server %q: %w", ftpServer, err)
 	}
@@ -117,6 +122,22 @@ func (s *storageAdapter) dial() (*ftp.ServerConn, error) {
 	}
 
 	return conn, nil
+}
+
+// dialConn opens a TCP connection whose reads and writes are bounded by the command timeout.
+// It serves both the control connection and the data connections of the FTP client.
+func (s *storageAdapter) dialConn(network, addr string, dialTimeout time.Duration) (net.Conn, error) {
+	conn, err := (&net.Dialer{Timeout: dialTimeout}).Dial(network, addr)
+	if err != nil {
+		return nil, err
+	}
+
+	idle := s.cfg.CommandTimeout
+	if idle <= 0 {
+		idle = defaultCommandTimeout
+	}
+
+	return &deadlineConn{Conn: conn, idle: idle}, nil
 }
 
 // publishConn stores the connection built by Connect. If a concurrent Connect call has

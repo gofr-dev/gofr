@@ -1356,6 +1356,126 @@ func serveFakeFTP(conn net.Conn, replies map[string]string) {
 	}
 }
 
+// startStallingFTPServer serves control connections like serveFakeFTP, except that it reads
+// stallVerb and never answers it. With an empty stallVerb it never sends the 220 greeting.
+func startStallingFTPServer(t *testing.T, replies map[string]string, stallVerb string) int {
+	t.Helper()
+
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	done := make(chan struct{})
+
+	t.Cleanup(func() {
+		close(done)
+
+		_ = ln.Close()
+	})
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+
+			go func() {
+				defer conn.Close()
+
+				if stallVerb == "" {
+					<-done
+
+					return
+				}
+
+				_, _ = io.WriteString(conn, "220 ready\r\n")
+
+				lines := bufio.NewScanner(conn)
+				for lines.Scan() {
+					verb, _, _ := strings.Cut(lines.Text(), " ")
+					if verb == stallVerb {
+						<-done
+
+						return
+					}
+
+					reply, ok := replies[verb]
+					if !ok {
+						reply = "502 not implemented"
+					}
+
+					_, _ = io.WriteString(conn, reply+"\r\n")
+				}
+			}()
+		}
+	}()
+
+	addr, ok := ln.Addr().(*net.TCPAddr)
+	require.True(t, ok)
+
+	return addr.Port
+}
+
+func stallingLoginReplies() map[string]string {
+	return map[string]string{"USER": "331 password required", "PASS": "230 logged in", "TYPE": "200 ok"}
+}
+
+// A server that accepts a command and never replies must fail the call with a timeout.
+func TestStorageAdapter_StalledServerTimesOut(t *testing.T) {
+	cfg := getTestConfig(startStallingFTPServer(t, stallingLoginReplies(), "PASV"))
+	cfg.CommandTimeout = 200 * time.Millisecond
+
+	adapter := &storageAdapter{cfg: cfg}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	finishWithin(t, 2*time.Second, func(gt require.TestingT) {
+		_, err := adapter.StatObject(t.Context(), "file.txt")
+
+		require.ErrorIs(gt, err, os.ErrDeadlineExceeded)
+	})
+}
+
+// A stalled command must not keep later callers waiting on cmdMu forever.
+func TestStorageAdapter_StalledCommandReleasesLock(t *testing.T) {
+	cfg := getTestConfig(startStallingFTPServer(t, stallingLoginReplies(), "PASV"))
+	cfg.CommandTimeout = 200 * time.Millisecond
+
+	adapter := &storageAdapter{cfg: cfg}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	var wg sync.WaitGroup
+
+	errs := make([]error, 2)
+
+	for i := range errs {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			_, errs[i] = adapter.StatObject(t.Context(), "file.txt")
+		}()
+	}
+
+	finishWithin(t, 2*time.Second, func(require.TestingT) { wg.Wait() })
+
+	for _, err := range errs {
+		require.Error(t, err)
+	}
+}
+
+// A server that accepts the connection but never sends the 220 greeting must fail Connect.
+func TestStorageAdapter_SilentGreetingTimesOut(t *testing.T) {
+	cfg := getTestConfig(startStallingFTPServer(t, nil, ""))
+	cfg.CommandTimeout = 200 * time.Millisecond
+
+	adapter := &storageAdapter{cfg: cfg}
+
+	finishWithin(t, 2*time.Second, func(gt require.TestingT) {
+		require.Error(gt, adapter.Connect(t.Context()))
+	})
+}
+
 // A reader's own connection failing to log in says nothing about the object, so it must be
 // reported as a reader failure, never as errObjectNotFound, whatever the user name or the
 // server's reply text contains. The same holds for a RETR that fails for another reason.

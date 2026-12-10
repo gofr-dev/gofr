@@ -48,6 +48,8 @@ func main() {
 }
 ```
 
+> GoFr waits at most `CommandTimeout` (default 60 seconds) for the FTP server to send or accept data on any FTP connection, including the greeting and file transfers. The limit restarts whenever data moves, so a long transfer is not cut off. If the server stays silent for longer, the call fails with a timeout or "use of closed network connection" error and that connection is closed. Until the application restarts, later calls on the shared connection fail the same way. Raise `CommandTimeout` if the server is slow to confirm large uploads.
+
 > FTP reads use their own connections, next to the one connection GoFr keeps for listing, stat, delete and writes:
 > - each file opened for reading holds one connection until it is closed;
 > - each `ReadAt` call opens one more connection while it runs, even though the file is already open (`Seek` replaces the file's connection, so it doesn't add one).

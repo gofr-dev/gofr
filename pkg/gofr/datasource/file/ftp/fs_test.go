@@ -216,6 +216,14 @@ func TestNew_WithCustomDialTimeout(t *testing.T) {
 	assert.Equal(t, 3*time.Second, adapter.cfg.DialTimeout)
 }
 
+func TestNew_DefaultCommandTimeout(t *testing.T) {
+	adapter := New(&Config{}).(*fileSystem).CommonFileSystem.Provider.(*storageAdapter)
+	assert.Equal(t, 60*time.Second, adapter.cfg.CommandTimeout)
+
+	adapter = New(&Config{CommandTimeout: 5 * time.Second}).(*fileSystem).CommonFileSystem.Provider.(*storageAdapter)
+	assert.Equal(t, 5*time.Second, adapter.cfg.CommandTimeout)
+}
+
 func TestConnect_AlreadyConnected(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
