@@ -892,8 +892,17 @@ This document lists all the configuration options supported by the GoFr framewor
 -  MQTT_KEEP_ALIVE
 -  Sends regular messages to check the link is active. May not work as expected if handling func is blocking execution
 
-- MQTT_RETRIEVE_RETAINED
-- Retrieve retained messages on subscription
+---
+
+-  MQTT_PUBLISH_RETAINED
+-  Publish every message with the MQTT retain flag set. The broker keeps the last message on each topic and delivers it to subscribers that connect later, including the app's own subscribers after a restart. It stays until an empty retained message is published to that topic; turning this key off does not remove it.
+-  false
+
+---
+
+-  MQTT_RETRIEVE_RETAINED
+-  Deprecated: use MQTT_PUBLISH_RETAINED. Despite its name, it sets the retain flag on every published message. It does not control receiving retained messages: MQTT 3.1.1 brokers always deliver them to new subscribers. When MQTT_HOST is set, it also enables paho's ResumeSubs option, which MQTT_PUBLISH_RETAINED does not. If either key is true, messages are retained.
+-  false
 
 {% /table %}
 
