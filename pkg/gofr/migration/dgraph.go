@@ -141,12 +141,15 @@ func (dm dgraphMigrator) getAppliedMigrations(c *container.Container) (map[int64
 }
 
 // beginTransaction starts a new migration transaction.
-func (dm dgraphMigrator) beginTransaction(c *container.Container) transactionData {
-	data := dm.migrator.beginTransaction(c)
+func (dm dgraphMigrator) beginTransaction(c *container.Container) (transactionData, error) {
+	data, err := dm.migrator.beginTransaction(c)
+	if err != nil {
+		return transactionData{}, err
+	}
 
 	c.Debug("Dgraph migrator begin successfully")
 
-	return data
+	return data, nil
 }
 
 // commitMigration records the migration metadata in a Dgraph transaction so the

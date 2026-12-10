@@ -198,7 +198,7 @@ func extractMigrationVersions(result map[string]any) (versions []int64, hitCount
 }
 
 // beginTransaction starts a new transaction (Elasticsearch doesn't support traditional transactions).
-func (em elasticsearchMigrator) beginTransaction(c *container.Container) transactionData {
+func (em elasticsearchMigrator) beginTransaction(c *container.Container) (transactionData, error) {
 	return em.migrator.beginTransaction(c)
 }
 

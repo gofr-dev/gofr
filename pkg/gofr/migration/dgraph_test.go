@@ -220,7 +220,8 @@ func Test_DGraphCommitMigration(t *testing.T) {
 func Test_DGraphBeginTransaction(t *testing.T) {
 	logs := testutil.StdoutOutputForFunc(func() {
 		migratorWithDGraph, _, mockContainer := dgraphSetup(t)
-		migratorWithDGraph.beginTransaction(mockContainer)
+		_, err := migratorWithDGraph.beginTransaction(mockContainer)
+		require.NoError(t, err)
 	})
 
 	assert.Contains(t, logs, "Dgraph migrator begin successfully")

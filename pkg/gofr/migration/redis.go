@@ -70,16 +70,19 @@ func (m redisMigrator) getAppliedMigrations(c *container.Container) (map[int64]s
 	return applied, nil
 }
 
-func (m redisMigrator) beginTransaction(c *container.Container) transactionData {
+func (m redisMigrator) beginTransaction(c *container.Container) (transactionData, error) {
 	redisTx := c.Redis.TxPipeline()
 
-	cmt := m.migrator.beginTransaction(c)
+	cmt, err := m.migrator.beginTransaction(c)
+	if err != nil {
+		return transactionData{}, err
+	}
 
 	cmt.RedisTx = redisTx
 
 	c.Debug("Redis Transaction begin successful")
 
-	return cmt
+	return cmt, nil
 }
 
 func (m redisMigrator) commitMigration(c *container.Container, data *transactionData) error {

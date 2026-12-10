@@ -230,7 +230,12 @@ func runMigrations(ctx context.Context, c *container.Container, mg migrator, ds 
 
 		c.Infof("running migration %v", currentMigration)
 
-		migrationInfo := mg.beginTransaction(c)
+		migrationInfo, err := mg.beginTransaction(c)
+		if err != nil {
+			c.Fatalf("migration %v aborted: could not begin transaction: %v", currentMigration, err)
+
+			return
+		}
 
 		// Check if lock refresh failed after starting the transaction but before execution
 		select {
@@ -257,7 +262,7 @@ func runMigrations(ctx context.Context, c *container.Container, mg migrator, ds 
 		migrationInfo.StartTime = time.Now().UTC()
 		migrationInfo.MigrationNumber = currentMigration
 
-		err := migrationsMap[currentMigration].UP(*ds)
+		err = migrationsMap[currentMigration].UP(*ds)
 
 		// Record which datasources were used so commitMigration only
 		// writes migration records to the databases that were touched.

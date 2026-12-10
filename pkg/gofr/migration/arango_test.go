@@ -159,7 +159,8 @@ func Test_ArangoCommitMigration(t *testing.T) {
 func Test_ArangoBeginTransaction(t *testing.T) {
 	logs := testutil.StdoutOutputForFunc(func() {
 		migratorWithArango, _, mockContainer := arangoSetup(t)
-		migratorWithArango.beginTransaction(mockContainer)
+		_, err := migratorWithArango.beginTransaction(mockContainer)
+		require.NoError(t, err)
 	})
 
 	assert.Contains(t, logs, "ArangoDB migrator begin successfully")

@@ -202,21 +202,28 @@ func (om oracleMigrator) rollback(c *container.Container, data *transactionData)
 }
 
 // Begin a new migration transaction.
-func (om oracleMigrator) beginTransaction(c *container.Container) transactionData {
+func (om oracleMigrator) beginTransaction(c *container.Container) (transactionData, error) {
 	// Begin a proper transaction
 	tx, err := om.Oracle.Begin()
 	if err != nil {
-		c.Errorf("unable to begin Oracle transaction: %v", err)
-
-		return transactionData{}
+		return transactionData{}, fmt.Errorf("begin Oracle transaction: %w", err)
 	}
 
-	td := om.migrator.beginTransaction(c)
+	td, err := om.migrator.beginTransaction(c)
+	if err != nil {
+		// A migrator further in the chain failed after this transaction was opened: release it.
+		if rbErr := tx.Rollback(); rbErr != nil {
+			c.Errorf("unable to rollback Oracle transaction: %v", rbErr)
+		}
+
+		return transactionData{}, err
+	}
+
 	td.OracleTx = tx // Store the transaction in transactionData
 
 	c.Debug("Oracle Transaction begin successful")
 
-	return td
+	return td, nil
 }
 
 func (om oracleMigrator) lock(ctx context.Context, cancel context.CancelFunc, c *container.Container, ownerID string) error {

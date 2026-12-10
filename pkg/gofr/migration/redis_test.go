@@ -176,9 +176,10 @@ func TestRedisMigrator_beginTransaction(t *testing.T) {
 	}
 
 	mocks.Redis.EXPECT().TxPipeline().Return(pipeliner)
-	mockMigrator.EXPECT().beginTransaction(gomock.Any()).Return(transactionData{})
+	mockMigrator.EXPECT().beginTransaction(gomock.Any()).Return(transactionData{}, nil)
 
-	data := m.beginTransaction(c)
+	data, err := m.beginTransaction(c)
+	require.NoError(t, err)
 
 	assert.NotNil(t, data.RedisTx)
 }
