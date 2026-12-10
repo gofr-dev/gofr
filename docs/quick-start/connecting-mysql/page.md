@@ -107,6 +107,8 @@ DB_TLS_CLIENT_KEY=/path/to/client-key.pem
 
 ## PostgreSQL
 
+GoFr connects to PostgreSQL through the `lib/pq` driver. To use the `jackc/pgx` driver instead, with the same configuration, see [pgx](/docs/datasources/pgx).
+
 ### Setup
 
 Users can run PostgreSQL and create a database locally using the following Docker command:
