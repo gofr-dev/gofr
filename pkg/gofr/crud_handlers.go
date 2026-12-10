@@ -224,7 +224,7 @@ func (e *entity) GetAll(c *Context) (any, error) {
 	query := sql.SelectQuery(c.SQL.Dialect(), e.tableName)
 
 	rows, err := c.SQL.QueryContext(c, query)
-	if err != nil || rows.Err() != nil {
+	if err != nil {
 		return nil, err
 	}
 
@@ -254,6 +254,10 @@ func (e *entity) GetAll(c *Context) (any, error) {
 		}
 
 		entities = append(entities, newEntity)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
 	return entities, nil
