@@ -1028,10 +1028,12 @@ func TestResolverProvider_Connect(t *testing.T) {
 
 func TestInitDBResolver(t *testing.T) {
 	tests := []struct {
-		desc     string
-		cfg      Config
-		expType  any
-		expCount int
+		desc           string
+		cfg            Config
+		expType        any
+		expCount       int
+		expMaxFailures int32
+		expTimeout     time.Duration
 	}{
 		{
 			desc: "resolver with replica replaces primary SQL",
@@ -1041,8 +1043,28 @@ func TestInitDBResolver(t *testing.T) {
 				PrimaryRoutes: []string{"/admin/*"},
 				Replicas:      []ReplicaCredential{{Host: "localhost:3307", User: "user", Password: "pass"}},
 			},
-			expType:  &Resolver{},
-			expCount: 1,
+			expType:        &Resolver{},
+			expCount:       1,
+			expMaxFailures: defaultMaxFailures,
+			expTimeout:     defaultTimeoutSec * time.Second,
+		},
+		{
+			desc: "MaxFailures and TimeoutSec reach every replica circuit breaker",
+			cfg: Config{
+				Strategy:      StrategyRandom,
+				ReadFallback:  true,
+				MaxFailures:   1,
+				TimeoutSec:    5,
+				PrimaryRoutes: []string{"/admin/*"},
+				Replicas: []ReplicaCredential{
+					{Host: "localhost:3307", User: "user", Password: "pass"},
+					{Host: "localhost:3308", User: "user", Password: "pass"},
+				},
+			},
+			expType:        &Resolver{},
+			expCount:       2,
+			expMaxFailures: 1,
+			expTimeout:     5 * time.Second,
 		},
 	}
 
@@ -1060,6 +1082,11 @@ func TestInitDBResolver(t *testing.T) {
 			assert.Len(t, r.replicas, tc.expCount)
 			assert.IsType(t, &RandomStrategy{}, r.strategy)
 			assert.True(t, r.isPrimaryRoute("/admin/users"))
+
+			for i, replica := range r.replicas {
+				assert.Equal(t, tc.expMaxFailures, replica.breaker.maxFailures, "replica %d maxFailures", i)
+				assert.Equal(t, tc.expTimeout, replica.breaker.timeout, "replica %d timeout", i)
+			}
 		})
 	}
 }
