@@ -6,7 +6,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -716,6 +718,302 @@ func TestHTTPService_createAndSendRequest_RedactedErrorKeepsHostAndPath(t *testi
 			assert.Nil(t, resp)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.expErr)
+		})
+	}
+}
+
+func TestNewHTTPService_CrossHostRedirectDropsAPIKey(t *testing.T) {
+	var (
+		forwarded atomic.Value // string
+		atOrigin  atomic.Value // string
+		landed    atomic.Bool
+	)
+
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		landed.Store(true)
+		forwarded.Store(r.Header.Get(xAPIKeyHeader))
+
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer other.Close()
+
+	// Keep the port and change only the host name: the redirect must leave
+	// 127.0.0.1 for localhost, which is a different host for net/http.
+	otherURL := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atOrigin.Store(r.Header.Get(xAPIKeyHeader))
+
+		http.Redirect(w, r, otherURL+"/landing", http.StatusFound)
+	}))
+	defer upstream.Close()
+
+	apiKey, err := NewAPIKeyConfig("secret-key")
+	require.NoError(t, err)
+
+	service := NewHTTPService(upstream.URL, logging.NewMockLogger(logging.ERROR), nil, apiKey)
+
+	resp, err := service.Get(t.Context(), "orders", nil)
+	require.NoError(t, err)
+
+	defer resp.Body.Close()
+
+	// Without this the test passes even when the redirect is never followed.
+	require.True(t, landed.Load(), "the redirect never reached the second server")
+
+	// And without this it passes even when no key was ever attached.
+	assert.Equal(t, "secret-key", atOrigin.Load(), "the origin must have received the key")
+	assert.Empty(t, forwarded.Load())
+}
+
+func TestNewHTTPService_SameHostOtherPortKeepsAPIKey(t *testing.T) {
+	var (
+		forwarded atomic.Value // string
+		atOrigin  atomic.Value // string
+		landed    atomic.Bool
+	)
+
+	// Same host, different port: net/http ignores the port when it decides
+	// whether a credential may follow, and so does this.
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		landed.Store(true)
+		forwarded.Store(r.Header.Get(xAPIKeyHeader))
+
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atOrigin.Store(r.Header.Get(xAPIKeyHeader))
+
+		http.Redirect(w, r, target.URL+"/landing", http.StatusFound)
+	}))
+	defer upstream.Close()
+
+	apiKey, err := NewAPIKeyConfig("secret-key")
+	require.NoError(t, err)
+
+	service := NewHTTPService(upstream.URL, logging.NewMockLogger(logging.ERROR), nil, apiKey)
+
+	resp, err := service.Get(t.Context(), "orders", nil)
+	require.NoError(t, err)
+
+	defer resp.Body.Close()
+
+	require.True(t, landed.Load(), "the redirect never reached the other port")
+	assert.Equal(t, "secret-key", atOrigin.Load(), "the origin must have received the key")
+	assert.Equal(t, "secret-key", forwarded.Load(), "a port change alone must keep the key")
+}
+
+func TestNewHTTPService_RedirectBackToOriginDropsAPIKey(t *testing.T) {
+	var (
+		firstAtA atomic.Value // string
+		atB      atomic.Value // string
+		backAtA  atomic.Value // string
+		landedB  atomic.Bool
+		landedA  atomic.Bool
+	)
+
+	var (
+		serverA *httptest.Server
+		urlA    string
+	)
+
+	// B lives on 127.0.0.1, A is reached as localhost: the first hop changes the
+	// host, the hop back lands on the original host again.
+	serverB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		landedB.Store(true)
+		atB.Store(r.Header.Get(xAPIKeyHeader))
+
+		http.Redirect(w, r, urlA+"/back", http.StatusFound)
+	}))
+	defer serverB.Close()
+
+	serverA = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/back" {
+			landedA.Store(true)
+			backAtA.Store(r.Header.Get(xAPIKeyHeader))
+
+			w.WriteHeader(http.StatusOK)
+
+			return
+		}
+
+		firstAtA.Store(r.Header.Get(xAPIKeyHeader))
+
+		http.Redirect(w, r, serverB.URL+"/hop", http.StatusFound)
+	}))
+	defer serverA.Close()
+
+	urlA = strings.Replace(serverA.URL, "127.0.0.1", "localhost", 1)
+
+	apiKey, err := NewAPIKeyConfig("secret-key")
+	require.NoError(t, err)
+
+	service := NewHTTPService(urlA, logging.NewMockLogger(logging.ERROR), nil, apiKey)
+
+	resp, err := service.Get(t.Context(), "orders", nil)
+	require.NoError(t, err)
+
+	defer resp.Body.Close()
+
+	require.True(t, landedB.Load(), "the first redirect never reached the second server")
+	require.True(t, landedA.Load(), "the redirect back to the origin never landed")
+
+	assert.Equal(t, "secret-key", firstAtA.Load(), "the origin must have received the key")
+
+	// The drop is sticky: once the chain leaves the origin the key stays off, even
+	// when a later hop points back at the origin host.
+	assert.Empty(t, atB.Load())
+	assert.Empty(t, backAtA.Load(), "the key must not come back when the chain returns to the origin")
+}
+
+func TestNewHTTPService_CrossHostRedirect307DropsAPIKey(t *testing.T) {
+	var (
+		forwarded atomic.Value // string
+		atOrigin  atomic.Value // string
+		body      atomic.Value // string
+		method    atomic.Value // string
+		landed    atomic.Bool
+	)
+
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		landed.Store(true)
+		forwarded.Store(r.Header.Get(xAPIKeyHeader))
+		method.Store(r.Method)
+
+		b, _ := io.ReadAll(r.Body)
+		body.Store(string(b))
+
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer other.Close()
+
+	otherURL := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atOrigin.Store(r.Header.Get(xAPIKeyHeader))
+
+		w.Header().Set("Location", otherURL+"/landing")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	defer upstream.Close()
+
+	apiKey, err := NewAPIKeyConfig("secret-key")
+	require.NoError(t, err)
+
+	service := NewHTTPService(upstream.URL, logging.NewMockLogger(logging.ERROR), nil, apiKey)
+
+	resp, err := service.Post(t.Context(), "orders", nil, []byte("payload"))
+	require.NoError(t, err)
+
+	defer resp.Body.Close()
+
+	require.True(t, landed.Load(), "the 307 redirect never reached the second server")
+	assert.Equal(t, "secret-key", atOrigin.Load(), "the origin must have received the key")
+	assert.Empty(t, forwarded.Load())
+	assert.Equal(t, http.MethodPost, method.Load(), "307 must preserve the method")
+	assert.Equal(t, "payload", body.Load())
+}
+
+func TestNewHTTPService_CrossHostRedirect308DropsAPIKey(t *testing.T) {
+	var (
+		forwarded atomic.Value // string
+		atOrigin  atomic.Value // string
+		body      atomic.Value // string
+		method    atomic.Value // string
+		landed    atomic.Bool
+	)
+
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		landed.Store(true)
+		forwarded.Store(r.Header.Get(xAPIKeyHeader))
+		method.Store(r.Method)
+
+		b, _ := io.ReadAll(r.Body)
+		body.Store(string(b))
+
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer other.Close()
+
+	otherURL := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atOrigin.Store(r.Header.Get(xAPIKeyHeader))
+
+		w.Header().Set("Location", otherURL+"/landing")
+		w.WriteHeader(http.StatusPermanentRedirect)
+	}))
+	defer upstream.Close()
+
+	apiKey, err := NewAPIKeyConfig("secret-key")
+	require.NoError(t, err)
+
+	service := NewHTTPService(upstream.URL, logging.NewMockLogger(logging.ERROR), nil, apiKey)
+
+	resp, err := service.Post(t.Context(), "orders", nil, []byte("payload"))
+	require.NoError(t, err)
+
+	defer resp.Body.Close()
+
+	require.True(t, landed.Load(), "the 308 redirect never reached the second server")
+	assert.Equal(t, "secret-key", atOrigin.Load(), "the origin must have received the key")
+	assert.Empty(t, forwarded.Load())
+	assert.Equal(t, http.MethodPost, method.Load(), "308 must preserve the method")
+	assert.Equal(t, "payload", body.Load())
+}
+
+func TestNewHTTPService_StopsAfterMaxRedirects(t *testing.T) {
+	var requests atomic.Int32
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.Redirect(w, r, "/loop", http.StatusFound)
+	}))
+	defer server.Close()
+
+	service := NewHTTPService(server.URL, logging.NewMockLogger(logging.ERROR), nil)
+
+	resp, err := service.Get(t.Context(), "loop", nil)
+	require.Error(t, err)
+
+	if resp != nil {
+		resp.Body.Close()
+	}
+
+	require.ErrorIs(t, err, errTooManyRedirects)
+	// Go refuses the 11th request before it is sent, so the server sees exactly 10.
+	// Pinned to the literal on purpose: comparing with maxRedirects would follow the
+	// constant if someone changed it to 20, while the documented limit is 10.
+	assert.EqualValues(t, 10, requests.Load())
+}
+
+func TestKeepAPIKey(t *testing.T) {
+	cases := []struct {
+		name     string
+		initial  string
+		dest     string
+		expected bool
+	}{
+		{"same host", "https://api.example.com/a", "https://api.example.com/b", true},
+		{"same host, other port", "https://api.example.com:8080/a", "https://api.example.com:8443/b", true},
+		{"subdomain", "https://example.com/a", "https://eu.example.com/b", true},
+		{"sibling host", "https://api.example.com/a", "https://eu.example.com/b", false},
+		{"lookalike host", "https://x.com/a", "https://evilx.com/b", false},
+		{"https to http", "https://api.example.com/a", "http://api.example.com/b", false},
+		{"ipv6 literal", "https://[::1]/a", "https://[::1]/b", true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			initial, err := url.Parse(tc.initial)
+			require.NoError(t, err)
+
+			dest, err := url.Parse(tc.dest)
+			require.NoError(t, err)
+
+			assert.Equal(t, tc.expected, keepAPIKey(dest, initial))
 		})
 	}
 }
