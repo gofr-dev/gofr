@@ -150,6 +150,8 @@ sessionID := c.Value
 > `Header` and `Cookie` read the incoming HTTP request. On other transports (CLI, cron, pub/sub, GraphQL resolvers
 > and WebSocket handlers) `Header` returns an empty string and `Cookie` returns `http.ErrNoCookie`. A custom
 > `gofr.Request` can opt in by defining `Header(string) string` and/or `Cookie(string) (*http.Cookie, error)`.
+> In a gRPC handler `Header` also returns an empty string; read the incoming metadata with
+> `metadata.FromIncomingContext(ctx)` instead.
 
 - `HostName()` - to access the host name for the incoming request
 
