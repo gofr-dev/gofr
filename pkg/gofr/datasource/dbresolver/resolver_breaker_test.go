@@ -47,6 +47,7 @@ func TestResolver_QueryRowContext_ReplicaFailureCountsAndFallsBackToPrimary(t *t
 	mocks.Strategy.EXPECT().Next(2).Return(0)
 	mocks.MockReplicas[0].EXPECT().QueryRowContext(gomock.Any(), gomock.Any()).Return(failedRow)
 	mocks.Primary.EXPECT().QueryRowContext(gomock.Any(), gomock.Any()).Return(primaryRow)
+	mocks.Logger.EXPECT().Warn("Falling back to primary for read operation")
 
 	cb := mocks.Resolver.replicas[0].breaker
 	failuresToBrink(cb)
