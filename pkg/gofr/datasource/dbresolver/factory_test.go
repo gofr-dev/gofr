@@ -523,22 +523,32 @@ func TestCircuitBreaker_AllowRequest_StateOpen_AfterTimeout(t *testing.T) {
 	// Verify it's open
 	assert.Equal(t, circuitStateOpen, *cb.state.Load())
 
-	// Capture the CURRENT state pointer (the one set by recordFailure)
-	currentStatePtr := cb.state.Load()
-
 	// Simulate timeout by setting lastFailure in the past
 	pastTime := time.Now().Add(-50 * time.Millisecond)
 	cb.lastFailure.Store(&pastTime)
 
-	// Timeout has passed - CompareAndSwap will work because we're using the same pointer
-	halfOpenState := circuitStateHalfOpen
-	swapped := cb.state.CompareAndSwap(currentStatePtr, &halfOpenState)
-	assert.True(t, swapped)
-
-	// Now verify allowRequest works correctly
+	// allowRequest itself must move the breaker from open to half-open (#4726).
 	result := cb.allowRequest()
 	assert.True(t, result)
 	assert.Equal(t, circuitStateHalfOpen, *cb.state.Load())
+}
+
+func TestCircuitBreaker_HalfOpen_FailedTrialReopens(t *testing.T) {
+	cb := newCircuitBreaker(2, 30*time.Millisecond)
+
+	cb.recordFailure()
+	cb.recordFailure()
+
+	pastTime := time.Now().Add(-50 * time.Millisecond)
+	cb.lastFailure.Store(&pastTime)
+
+	require.True(t, cb.allowRequest())
+	require.Equal(t, circuitStateHalfOpen, *cb.state.Load())
+
+	// The trial request fails: the breaker opens again and blocks until the next timeout.
+	cb.recordFailure()
+	assert.Equal(t, circuitStateOpen, *cb.state.Load())
+	assert.False(t, cb.allowRequest())
 }
 
 func TestCircuitBreaker_StateTransitions(t *testing.T) {
@@ -552,19 +562,12 @@ func TestCircuitBreaker_StateTransitions(t *testing.T) {
 	cb.recordFailure()
 	assert.Equal(t, circuitStateOpen, *cb.state.Load())
 
-	// Capture current state pointer
-	currentStatePtr := cb.state.Load()
-
 	// Simulate timeout by setting lastFailure in the past
 	pastTime := time.Now().Add(-50 * time.Millisecond)
 	cb.lastFailure.Store(&pastTime)
 
-	// Manually transition to half-open using the captured pointer
-	halfOpenState := circuitStateHalfOpen
-	swapped := cb.state.CompareAndSwap(currentStatePtr, &halfOpenState)
-	assert.True(t, swapped)
-
-	// Verify state changed
+	// The first request after the timeout moves the breaker to half-open
+	assert.True(t, cb.allowRequest())
 	assert.Equal(t, circuitStateHalfOpen, *cb.state.Load())
 
 	// Record success to close
