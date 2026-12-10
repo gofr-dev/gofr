@@ -73,13 +73,18 @@ const (
 	topicHandleSubErr   = "handle-sub-err"
 )
 
-// countingCommitter records Commit calls for tests.
+// countingCommitter records Commit and Nack calls for tests.
 type countingCommitter struct {
-	n int
+	n     int
+	nacks int
 }
 
 func (c *countingCommitter) Commit() {
 	c.n++
+}
+
+func (c *countingCommitter) Nack() {
+	c.nacks++
 }
 
 // handleSubscriptionTestPubSub returns messages with a counting committer for selected topics.
@@ -119,6 +124,7 @@ func TestSubscriptionManager_handleSubscription_SuccessCommits(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, ps.lastCommitter)
 	require.Equal(t, 1, ps.lastCommitter.n, "successful handler must commit once")
+	require.Zero(t, ps.lastCommitter.nacks, "successful handler must not nack")
 }
 
 func TestSubscriptionManager_handleSubscription_PanicDoesNotCommit(t *testing.T) {
@@ -137,6 +143,7 @@ func TestSubscriptionManager_handleSubscription_PanicDoesNotCommit(t *testing.T)
 	require.NoError(t, err)
 	require.NotNil(t, ps.lastCommitter)
 	require.Zero(t, ps.lastCommitter.n, "panic must not commit the message")
+	require.Equal(t, 1, ps.lastCommitter.nacks, "panic must nack the message for redelivery")
 }
 
 func TestSubscriptionManager_handleSubscription_HandlerErrorDoesNotCommit(t *testing.T) {
@@ -153,6 +160,7 @@ func TestSubscriptionManager_handleSubscription_HandlerErrorDoesNotCommit(t *tes
 	require.ErrorIs(t, err, errHandlerFail, "handler error must propagate so startSubscriber can back off")
 	require.NotNil(t, ps.lastCommitter)
 	require.Zero(t, ps.lastCommitter.n, "handler error must not commit")
+	require.Equal(t, 1, ps.lastCommitter.nacks, "handler error must nack the message for redelivery")
 }
 
 var errPanicValue = errors.New("panic error value")

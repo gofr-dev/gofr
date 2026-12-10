@@ -439,7 +439,7 @@ The following configs apply specifically to Redis Pub/Sub behavior. For base Red
 ---
 
 - `REDIS_STREAMS_CONSUMER_NAME`
-- Consumer name (optional; auto-generated if empty)
+- Consumer name (optional; unique per instance if empty)
 - -
 - `consumer-1`
 
