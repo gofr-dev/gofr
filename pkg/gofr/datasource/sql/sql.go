@@ -137,11 +137,12 @@ func setupSupabaseDefaults(dbConfig *DBConfig, configs config.Config, logger dat
 		dbConfig.Database = dialectPostgres
 	}
 
-	if dbConfig.SSLMode != requireSSLMode {
+	mode, raised := supabaseSSLMode(dbConfig.SSLMode)
+	if raised {
 		logger.Warnf("Supabase connections require SSL. Setting DB_SSL_MODE to 'require'")
-
-		dbConfig.SSLMode = requireSSLMode // Enforce SSL mode for Supabase
 	}
+
+	dbConfig.SSLMode = mode // Supabase needs at least require; verify-ca and verify-full are kept
 
 	if dbConfig.Port == strconv.Itoa(defaultDBPort) {
 		dbConfig.Port = "5432"
