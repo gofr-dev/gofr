@@ -90,7 +90,7 @@ func NewCMD() *App {
 }
 
 // initLLM registers an OpenAI-compatible LLM from configuration when LLM_PROVIDER is set, mirroring
-// the zero-config wiring of Redis and SQL. The API key is read from <PROVIDER>_API_KEY. Call
+// the zero-config wiring of Redis and SQL. The API key is read from LLM_API_KEY, else <PROVIDER>_API_KEY. Call
 // app.AddLLM to register a custom model or override this one.
 func (a *App) initLLM() {
 	provider := a.Config.Get("LLM_PROVIDER")

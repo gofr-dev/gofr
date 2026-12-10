@@ -63,13 +63,17 @@ present — no `AddLLM` call needed:
 ```dotenv
 LLM_PROVIDER=groq                    # openai | groq | deepseek | together | ollama
 LLM_MODEL=llama-3.3-70b-versatile
-LLM_API_KEY=your-key-here            # generic key, used for whichever provider is selected
+LLM_API_KEY=your-key-here            # generic key, used for the provider in LLM_PROVIDER
 # LLM_BASE_URL=...                   # optional override for any OpenAI-compatible endpoint
 ```
 
-The key is read from the generic `LLM_API_KEY` first, then the provider-specific variable
-(`OPENAI_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `TOGETHER_API_KEY`, `OLLAMA_API_KEY`) — so an
-existing `OPENAI_API_KEY` in your environment is honored without renaming.
+`LLM_API_KEY` and `LLM_BASE_URL` apply to clients of the provider named in `LLM_PROVIDER`, or to every
+client when `LLM_PROVIDER` is unset. For that provider the key is read from the generic `LLM_API_KEY`
+first, then the provider-specific variable (`OPENAI_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`,
+`TOGETHER_API_KEY`, `OLLAMA_API_KEY`) — so an existing `OPENAI_API_KEY` in your environment is honored
+without renaming. When `LLM_PROVIDER` is set, a client of any other provider reads only its own provider variable (or
+its `BaseURL` field) and its provider's default URL, so the named provider's key is never sent to
+another provider. When `LLM_PROVIDER` is unset, `LLM_API_KEY` is sent to every client.
 
 `app.AddLLM` stays available for a custom `ai.Model`, programmatic configuration, or to override the
 model wired from the environment.
@@ -87,6 +91,11 @@ app.AddLLM(&llm.Client{Provider: llm.OpenAI, Model: "gpt-4o-mini"}, gofr.WithNam
 resp, _ := c.LLM().Generate(c, prompt)          // default model
 quick, _ := c.LLM("fast").Generate(c, prompt)   // the "fast" model
 ```
+
+For an app that mixes providers, set each provider's own variable (`GROQ_API_KEY`, `OPENAI_API_KEY`) and
+leave `LLM_API_KEY` unset: with `LLM_PROVIDER` unset, `LLM_API_KEY` is sent to every model. If
+`LLM_PROVIDER=groq` is set, the Groq default above uses `LLM_API_KEY`, while the OpenAI `fast` model
+uses `OPENAI_API_KEY`, never the Groq key.
 
 Each model is reported separately on the health endpoint (`llm` for the default, `llm_<name>` for a
 named one) and its metrics carry the model's own `provider`/`model` labels.

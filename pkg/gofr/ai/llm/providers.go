@@ -14,9 +14,13 @@ const (
 )
 
 const (
-	// envAPIKey is the provider-agnostic key, preferred over the provider-specific ones below.
+	// envProvider names the provider that envAPIKey and envBaseURL belong to.
+	envProvider = "LLM_PROVIDER"
+	// envAPIKey is the generic key, preferred over the provider-specific ones below. It applies only
+	// to the provider named by LLM_PROVIDER, or to every client when LLM_PROVIDER is unset.
 	envAPIKey = "LLM_API_KEY" //nolint:gosec // G101: env var name, not a credential
-	// envBaseURL overrides the endpoint from configuration when Client.BaseURL is not set.
+	// envBaseURL overrides the endpoint from configuration when Client.BaseURL is not set. It follows
+	// the same LLM_PROVIDER scoping as envAPIKey.
 	envBaseURL = "LLM_BASE_URL"
 
 	envOpenAI   = "OPENAI_API_KEY"

@@ -497,6 +497,7 @@ func TestCloneHealth_DetailsNotShared(t *testing.T) {
 }
 
 func TestClient_ResolveGenericAPIKey(t *testing.T) {
+	t.Setenv("LLM_PROVIDER", "")
 	t.Setenv("LLM_API_KEY", "generic-key")
 
 	c := &Client{Provider: Groq, Model: "m"}
@@ -515,6 +516,7 @@ func TestClient_ResolveProviderKeyFallback(t *testing.T) {
 }
 
 func TestClient_GenericKeyPreferredOverProviderKey(t *testing.T) {
+	t.Setenv("LLM_PROVIDER", "")
 	t.Setenv("LLM_API_KEY", "generic")
 	t.Setenv("GROQ_API_KEY", "specific")
 
@@ -534,6 +536,7 @@ func TestClient_Connect_UnknownProviderNoBaseURL(t *testing.T) {
 }
 
 func TestClient_ResolveBaseURLFromConfig(t *testing.T) {
+	t.Setenv("LLM_PROVIDER", "")
 	t.Setenv("LLM_BASE_URL", "http://proxy.example/v1")
 
 	c := &Client{Provider: Groq, Model: "m"}
@@ -549,4 +552,85 @@ func TestClient_BaseURLFieldWinsOverConfig(t *testing.T) {
 	c.UseConfig(envConfig{})
 
 	assert.Equal(t, "http://from-field", c.baseURL)
+}
+
+func TestClient_GenericKeyNotUsedForOtherProvider(t *testing.T) {
+	t.Setenv("LLM_PROVIDER", "groq")
+	t.Setenv("LLM_API_KEY", "groq-key")
+	t.Setenv("OPENAI_API_KEY", "openai-key")
+
+	c := &Client{Provider: OpenAI, Model: "m"}
+	c.UseConfig(envConfig{})
+
+	assert.Equal(t, "openai-key", c.apiKey)
+}
+
+func TestClient_GenericKeyNotSentWithoutOwnKey(t *testing.T) {
+	t.Setenv("LLM_PROVIDER", "groq")
+	t.Setenv("LLM_API_KEY", "groq-key")
+	t.Setenv("OPENAI_API_KEY", "")
+
+	c := &Client{Provider: OpenAI, Model: "m"}
+	c.UseConfig(envConfig{})
+
+	assert.Empty(t, c.apiKey)
+}
+
+func TestClient_GenericBaseURLNotUsedForOtherProvider(t *testing.T) {
+	t.Setenv("LLM_PROVIDER", "groq")
+	t.Setenv("LLM_BASE_URL", "http://groq-gw")
+
+	c := &Client{Provider: OpenAI, Model: "m"}
+	c.UseConfig(envConfig{})
+
+	def, ok := providerDefaults(OpenAI)
+	require.True(t, ok)
+	assert.Equal(t, def.baseURL, c.baseURL)
+}
+
+func TestClient_TwoProviders_EachSendsOwnKey(t *testing.T) {
+	t.Setenv("LLM_PROVIDER", "groq")
+	t.Setenv("LLM_API_KEY", "groq-key")
+	t.Setenv("OPENAI_API_KEY", "openai-key")
+
+	var auth atomic.Value
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth.Store(r.Header.Get("Authorization"))
+
+		_, _ = io.WriteString(w, `{"model":"m","choices":[{"message":{"content":"hi"}}]}`)
+	}))
+	defer srv.Close()
+
+	for _, tc := range []struct {
+		provider Provider
+		want     string
+	}{
+		{OpenAI, "Bearer openai-key"},
+		{Groq, "Bearer groq-key"},
+	} {
+		c := &Client{Provider: tc.provider, Model: "m", BaseURL: srv.URL}
+		c.UseLogger(nopLogger{})
+		c.UseMetrics(nil)
+		c.UseConfig(envConfig{})
+		c.Connect()
+
+		_, err := c.Chat(t.Context(), []ai.Message{{Role: ai.RoleUser, Content: "hi"}})
+		require.NoError(t, err)
+
+		assert.Equal(t, tc.want, auth.Load())
+	}
+}
+
+func TestClient_GenericSettingsApplyToSelectedProvider(t *testing.T) {
+	t.Setenv("LLM_PROVIDER", "groq")
+	t.Setenv("LLM_API_KEY", "g")
+	t.Setenv("GROQ_API_KEY", "s")
+	t.Setenv("LLM_BASE_URL", "http://gw")
+
+	c := &Client{Provider: Groq, Model: "m"}
+	c.UseConfig(envConfig{})
+
+	assert.Equal(t, "g", c.apiKey)
+	assert.Equal(t, "http://gw", c.baseURL)
 }
