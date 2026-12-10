@@ -404,16 +404,30 @@ func selectSlice(ctx context.Context, logger datasource.Logger, queryContext que
 
 	defer rows.Close()
 
+	var skippedRows int
+
 	for rows.Next() {
 		val := reflect.New(rv.Type().Elem())
 
 		if rv.Type().Elem().Kind() == reflect.Struct {
-			rowsToStruct(rows, val)
+			err = rowsToStruct(rows, val)
 		} else {
-			_ = rows.Scan(val.Interface())
+			err = rows.Scan(val.Interface())
+		}
+
+		if err != nil {
+			logger.Debugf("error scanning row: %v", err)
+
+			skippedRows++
+
+			continue
 		}
 
 		rv = reflect.Append(rv, val.Elem())
+	}
+
+	if skippedRows > 0 {
+		logger.Errorf("Select skipped %d rows that failed to scan", skippedRows)
 	}
 
 	if rows.Err() != nil {
@@ -436,8 +450,18 @@ func selectStruct(ctx context.Context, logger datasource.Logger, queryContext qu
 
 	defer rows.Close()
 
+	var skippedRows int
+
 	for rows.Next() {
-		rowsToStruct(rows, rv)
+		if err := rowsToStruct(rows, rv); err != nil {
+			logger.Debugf("error scanning row: %v", err)
+
+			skippedRows++
+		}
+	}
+
+	if skippedRows > 0 {
+		logger.Errorf("Select skipped %d rows that failed to scan", skippedRows)
 	}
 
 	if rows.Err() != nil {
@@ -446,7 +470,7 @@ func selectStruct(ctx context.Context, logger datasource.Logger, queryContext qu
 	}
 }
 
-func rowsToStruct(rows *sql.Rows, vo reflect.Value) {
+func rowsToStruct(rows *sql.Rows, vo reflect.Value) error {
 	v := vo
 	if vo.Kind() == reflect.Pointer {
 		v = vo.Elem()
@@ -470,12 +494,15 @@ func rowsToStruct(rows *sql.Rows, vo reflect.Value) {
 		fieldNameIndex[name] = i
 	}
 
+	tmp := reflect.New(v.Type()).Elem()
+	tmp.Set(v)
+
 	fields := []any{}
 	columns, _ := rows.Columns()
 
 	for _, c := range columns {
 		if i, ok := fieldNameIndex[c]; ok {
-			fields = append(fields, v.Field(i).Addr().Interface())
+			fields = append(fields, tmp.Field(i).Addr().Interface())
 		} else {
 			var i any
 
@@ -483,11 +510,15 @@ func rowsToStruct(rows *sql.Rows, vo reflect.Value) {
 		}
 	}
 
-	_ = rows.Scan(fields...)
-
-	if vo.CanSet() {
-		vo.Set(v)
+	if err := rows.Scan(fields...); err != nil {
+		return err
 	}
+
+	if v.CanSet() {
+		v.Set(tmp)
+	}
+
+	return nil
 }
 
 var matchFirstCap = regexp.MustCompile("(.)([A-Z][a-z]+)")
