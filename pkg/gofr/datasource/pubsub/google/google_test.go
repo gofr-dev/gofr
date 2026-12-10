@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	grpcstatus "google.golang.org/grpc/status"
 
+	"gofr.dev/pkg/gofr/datasource"
 	"gofr.dev/pkg/gofr/datasource/pubsub"
 	"gofr.dev/pkg/gofr/logging"
 	"gofr.dev/pkg/gofr/testutil"
@@ -437,12 +438,104 @@ func TestClose_MultipleReceiveChans_ClientNil(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestSubscribe_ClientNil(t *testing.T) {
+// Old code returned (nil, nil) at once here (google.go Subscribe nil branch), so ErrorIs and the elapsed bound failed.
+func TestGoogleClient_Subscribe_ClientNil_ReturnsErrorAfterWait(t *testing.T) {
 	g := &googleClient{}
 
-	msg, err := g.Subscribe(t.Context(), "test-topic")
+	const wait = 100 * time.Millisecond
+
+	ctx, cancel := context.WithTimeout(t.Context(), wait)
+	defer cancel()
+
+	start := time.Now()
+	msg, err := g.Subscribe(ctx, "test-topic")
+	elapsed := time.Since(start)
+
 	require.Nil(t, msg)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, errClientNotConnected)
+	assert.GreaterOrEqual(t, elapsed, wait)
+	assert.Less(t, elapsed, defaultRetryInterval)
+}
+
+// Old code slept the full defaultRetryInterval ignoring ctx (time.Sleep in Subscribe), so the upper bound failed.
+func TestGoogleClient_Subscribe_NotConnected_HonorsContext(t *testing.T) {
+	client := getGoogleClient(t)
+
+	g := &googleClient{
+		client: client,
+		logger: logging.NewMockLogger(logging.DEBUG),
+		Config: Config{ProjectID: "test", SubscriptionName: "sub"},
+	}
+
+	client.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	msg, err := g.Subscribe(ctx, "test-topic")
+
+	require.Nil(t, msg)
+	require.ErrorIs(t, err, errClientNotConnected)
+	assert.Less(t, time.Since(start), defaultRetryInterval)
+}
+
+// Old code called Topics on a nil client in getWriterDetails and panicked.
+func TestGoogleClient_Health_ClientNil(t *testing.T) {
+	g := &googleClient{Config: Config{ProjectID: "test-project", SubscriptionName: "sub"}}
+
+	var health datasource.Health
+
+	require.NotPanics(t, func() { health = g.Health() })
+
+	assert.Equal(t, datasource.StatusDown, health.Status)
+	assert.Equal(t, errClientNotConnected.Error(), health.Details["error"])
+	assert.Equal(t, "test-project", health.Details["projectID"])
+	assert.Equal(t, "GOOGLE", health.Details["backend"])
+}
+
+// Does not compile on old code (no setClient); under -race it flags the old unlocked reads of g.client.
+func TestGoogleClient_ClientAccess_ConcurrentWithConnect(t *testing.T) {
+	client := getGoogleClient(t)
+
+	defer client.Close()
+
+	g := &googleClient{
+		logger:      logging.NewMockLogger(logging.DEBUG),
+		Config:      Config{ProjectID: "test", SubscriptionName: "sub"},
+		receiveChan: make(map[string]chan *pubsub.Message),
+		subStarted:  make(map[string]struct{}),
+	}
+
+	stop := make(chan struct{})
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				g.setClient(client)
+			}
+		}
+	}()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	for range 20 {
+		_, _ = g.Subscribe(ctx, "race-topic")
+		_ = g.CreateTopic(t.Context(), "race-topic")
+		_ = g.DeleteTopic(t.Context(), "race-topic")
+		_, _ = g.getTopic(t.Context(), "race-topic")
+		_ = g.Health()
+	}
+
+	close(stop)
+	<-done
 }
 
 func TestGetTopic_ClientNil(t *testing.T) {
@@ -585,7 +678,7 @@ func TestGoogleClient_getWriterDetails(t *testing.T) {
 	_, err = client.CreateTopic(t.Context(), "writer-test-topic2")
 	require.NoError(t, err)
 
-	status, details := g.getWriterDetails()
+	status, details := g.getWriterDetails(client)
 
 	assert.Equal(t, "UP", status)
 	assert.NotNil(t, details)
@@ -611,7 +704,7 @@ func TestGoogleClient_getReaderDetails(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	status, details := g.getReaderDetails()
+	status, details := g.getReaderDetails(client)
 
 	assert.Equal(t, "UP", status)
 	assert.NotNil(t, details)
