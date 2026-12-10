@@ -10,6 +10,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	gofrhttp "gofr.dev/pkg/gofr/http"
+	"gofr.dev/pkg/gofr/internal/routemark"
 	"gofr.dev/pkg/gofr/version"
 )
 
@@ -42,6 +43,12 @@ func buildSpanName(method, route string) string {
 	return method + " " + route
 }
 
+// unmatchedRouteLabel is the route a span reports for a request GoFr's 404 catch-all served. It
+// is the label the RBAC span gives the same request (rbac.unknownRouteLabel), so one search finds
+// a 404 in both spans. A test in each package pins the literal, since the two cannot share an
+// unexported constant.
+const unmatchedRouteLabel = "<unmatched>"
+
 // routeTemplate returns the matched route template (e.g. "/users/{id}") for the request, otherwise
 // the raw URL path. Used for the span name and http.route attribute so tracing cardinality stays
 // bounded by route count, not request count.
@@ -50,7 +57,17 @@ func buildSpanName(method, route string) string {
 // only a templated route may be cached, since a raw path is unbounded and would grow the cache once
 // per distinct request. gofrhttp.RouteTemplate resolves the template under both the trie and the
 // default mux router.
+//
+// A request GoFr's 404 catch-all served reports unmatchedRouteLabel ("GET <unmatched>"), not the
+// catch-all's template "/", so it is not mistaken for an application route at "/" (gofr#4457). The
+// catch-all is recognized by its registration mark, never by its template: a route at "/" and a
+// static directory served from "/" share that template and keep reporting "/". The label is a
+// fixed string, so it is as bounded as a template and may be cached.
 func routeTemplate(r *http.Request) (route string, templated bool) {
+	if routemark.CatchAllAnswered(r) {
+		return unmatchedRouteLabel, true
+	}
+
 	if t := gofrhttp.RouteTemplate(r); t != "" {
 		return t, true
 	}
@@ -234,8 +251,9 @@ func Tracer(inner http.Handler) http.Handler {
 		method := strings.ToUpper(r.Method)
 		// Prefer the gorilla/mux route template (e.g. "/users/{id}") so the
 		// span name and http.route attribute do not explode to one unique
-		// value per concrete path (e.g. "/users/42"). Fall back to URL.Path
-		// when no route matched (404 / unknown route).
+		// value per concrete path (e.g. "/users/42"). A request GoFr's 404
+		// catch-all served reports "<unmatched>"; with no matched route at
+		// all (no GoFr router), fall back to URL.Path.
 		route, templated := routeTemplate(r)
 		meta := spanMetaFor(method, route, templated)
 

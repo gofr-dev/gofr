@@ -290,7 +290,11 @@ func TestMetricsPath(t *testing.T) {
 		{"matched template", "/users/7", []string{"/users/{id}"}, "/users/{id}", true},
 		{"trailing slash trimmed off the template", "/users/7/", []string{"/users/{id}/"}, "/users/{id}", true},
 		{"unmatched route falls back to the raw path", "/nope/xyz", nil, "/nope/xyz", false},
-		{"root template is never cacheable", "/", []string{"/"}, "", false},
+		// An application route at "/" is a real route (gofr#4457); only GoFr's
+		// catch-all and a static directory at "/", which share its template,
+		// stay uncacheable -- see TestMetrics_CatchAllIsNotARouteAtRoot.
+		{"route at root is cacheable", "/", []string{"/"}, "", true},
+		{"root with no route is never cacheable", "/", nil, "", false},
 		{"/static prefix is never cacheable", "/static/app/x", []string{"/static/{rest}"}, "/static/app/x", false},
 		// The two below MATCH a route, so the template would win were the
 		// extension not checked -- that is the branch they exist to pin.

@@ -368,7 +368,8 @@ first one, while registered routes keep their own series:
 METRICS_UNMATCHED_LIMIT=0
 ```
 
-At `0`, a route registered at `/` and static files are also recorded as `__unmatched__`.
+At `0`, static files are also recorded as `__unmatched__`. A route registered at `/` is a registered route and
+keeps its own series, with an empty `path` label.
 
 ### Example Dashboard
 
@@ -398,6 +399,14 @@ the intricate interactions between components.
 GoFr automatically exports traces for all requests and responses. GoFr uses
 {% new-tab-link title="OpenTelemetry" href="https://opentelemetry.io/docs/concepts/what-is-opentelemetry/" /%} , a popular tracing framework, to
 automatically add traces to all requests and responses.
+
+**HTTP Span Names:**
+
+Each HTTP request span is named after its method and the route template it matched, for example
+`GET /users/{id}`, and carries the same template in the `http.route` attribute. A request that matches no
+route, which GoFr answers with 404, is named after its method and `<unmatched>`, for example
+`GET <unmatched>`, with `http.route` set to `<unmatched>`, the same label the RBAC span uses. A route
+registered at `/` keeps `GET /`.
 
 **Automatic Correlation ID Propagation:**
 
