@@ -1230,3 +1230,164 @@ func Test_isNil(t *testing.T) {
 		})
 	}
 }
+
+func Test_runUP(t *testing.T) {
+	errPanic := errors.New("panic as error") //nolint:err113 // value to panic with in a test
+
+	tests := []struct {
+		name      string
+		up        MigrateFunc
+		expErr    error
+		expErrMsg string
+		expLog    string
+	}{
+		{name: "nil", up: func(Datasource) error { return nil }},
+		{name: "returned error is passed through", up: func(Datasource) error { return errRandomDB }, expErr: errRandomDB},
+		{
+			name:      "string panic",
+			up:        func(Datasource) error { panic("boom") },
+			expErr:    errMigrationPanicked,
+			expErrMsg: "boom",
+			expLog:    "migration panicked: boom",
+		},
+		{
+			name:      "error panic",
+			up:        func(Datasource) error { panic(errPanic) },
+			expErr:    errMigrationPanicked,
+			expErrMsg: errPanic.Error(),
+			expLog:    "migration panicked: panic as error",
+		},
+		{
+			name:      "int panic",
+			up:        func(Datasource) error { panic(42) },
+			expErr:    errMigrationPanicked,
+			expErrMsg: "42",
+			expLog:    "migration panicked: 42",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mockContainer, _ := container.NewMockContainer(t)
+
+			var err error
+
+			logs := testutil.StderrOutputForFunc(func() {
+				mockContainer.Logger = logging.NewMockLogger(logging.DEBUG)
+
+				err = runUP(mockContainer, tc.up, &Datasource{})
+			})
+
+			if tc.expErr == nil {
+				require.NoError(t, err)
+				assert.Empty(t, logs)
+
+				return
+			}
+
+			require.ErrorIs(t, err, tc.expErr)
+			assert.Contains(t, logs, tc.expLog)
+
+			if tc.expErrMsg != "" {
+				assert.Contains(t, err.Error(), tc.expErrMsg)
+			}
+		})
+	}
+}
+
+// nilMapForPanic returns a nil map, so writing to it panics at run time.
+func nilMapForPanic() map[string]int { return nil }
+
+func Test_runMigrations_PanicInUP_RollsBackAndStops(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockMigrator := NewMockmigrator(ctrl)
+	mockContainer, _ := container.NewMockContainer(t)
+
+	// No commitMigration expectation: gomock fails the test if it is called.
+	mockMigrator.EXPECT().beginTransaction(gomock.Any()).Return(transactionData{}, nil)
+	mockMigrator.EXPECT().rollback(gomock.Any(), gomock.Any())
+
+	var ran2 int
+
+	migrationMap := map[int64]Migrate{
+		1: {UP: func(Datasource) error {
+			nilMapForPanic()["x"] = 1
+
+			return nil
+		}},
+		2: {UP: func(Datasource) error { ran2++; return nil }},
+	}
+
+	var panicked any
+
+	var errLogs string
+
+	logs := testutil.StdoutOutputForFunc(func() {
+		errLogs = testutil.StderrOutputForFunc(func() {
+			mockContainer.Logger = logging.NewMockLogger(logging.DEBUG)
+
+			panicked = runRecovering(func() {
+				runMigrations(t.Context(), mockContainer, mockMigrator, &Datasource{}, migrationMap, []int64{1, 2}, 0)
+			})
+		})
+	})
+
+	assert.Nil(t, panicked, "a panic in UP must not escape runMigrations")
+	assert.Zero(t, ran2, "later migrations must not run after a panic")
+	assert.Contains(t, errLogs, "failed to run migration : [1]")
+	assert.Contains(t, errLogs, "assignment to entry in nil map")
+	assert.NotContains(t, logs, "migration 2")
+}
+
+func TestMigration_PanicInUP_RollsBackSQLTransaction(t *testing.T) {
+	mockContainer, mocks := newSQLOnlyMockContainer(t)
+
+	migrationMap := map[int64]Migrate{
+		1: {UP: func(d Datasource) error {
+			if _, err := d.SQL.Exec("CREATE TABLE t (id INT)"); err != nil {
+				return err
+			}
+
+			panic("migration blew up")
+		}},
+	}
+
+	createMigrations := `CREATE TABLE IF NOT EXISTS gofr_migrations (
+    version BIGINT not null ,
+    method VARCHAR(4) not null ,
+    start_time TIMESTAMP not null ,
+    duration BIGINT,
+    constraint primary_key primary key (version, method)
+);`
+	createLocks := `CREATE TABLE IF NOT EXISTS gofr_migration_locks (
+    lock_key VARCHAR(64) PRIMARY KEY,
+    owner_id VARCHAR(64) NOT NULL,
+    expires_at TIMESTAMP NOT NULL
+);`
+
+	mocks.SQL.ExpectExec(createMigrations).WillReturnResult(sqlmock.NewResult(0, 0))
+	mocks.SQL.ExpectExec(createLocks).WillReturnResult(sqlmock.NewResult(0, 0))
+	mocks.SQL.ExpectQuery(getSQLGoFrMigrationVersions).WillReturnRows(sqlmock.NewRows([]string{"version"}))
+	mocks.SQL.ExpectExec("DELETE FROM gofr_migration_locks WHERE expires_at < ?").
+		WithArgs(sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 0))
+	mocks.SQL.ExpectExec("INSERT INTO gofr_migration_locks (lock_key, owner_id, expires_at) VALUES (?, ?, ?)").
+		WithArgs("gofr_migrations_lock", sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
+	mocks.SQL.ExpectQuery(getSQLGoFrMigrationVersions).WillReturnRows(sqlmock.NewRows([]string{"version"}))
+	mocks.SQL.ExpectBegin()
+	mocks.SQL.ExpectExec("CREATE TABLE t (id INT)").WillReturnResult(sqlmock.NewResult(0, 0))
+	mocks.SQL.ExpectRollback()
+	mocks.SQL.ExpectExec("DELETE FROM gofr_migration_locks WHERE lock_key = ? AND owner_id = ?").
+		WithArgs("gofr_migrations_lock", sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
+
+	var panicked any
+
+	logs := testutil.StderrOutputForFunc(func() {
+		mockContainer.Logger = logging.NewMockLogger(logging.DEBUG)
+
+		panicked = runRecovering(func() { Run(migrationMap, mockContainer) })
+	})
+
+	assert.Nil(t, panicked, "Run must not panic when a migration panics")
+	assert.Contains(t, logs, "migration panicked: migration blew up")
+	require.NoError(t, mocks.SQL.ExpectationsWereMet(), "the SQL transaction must be rolled back")
+}
