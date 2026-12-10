@@ -66,7 +66,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  METRICS_URL
--  Endpoint of the OTLP metrics collector/backend. host:port for gRPC, full URL for HTTP. Required when METRICS_EXPORTER is otlp (gcp defaults to telemetry.googleapis.com:443).
+-  Endpoint of the OTLP metrics collector/backend. host:port for gRPC, full URL for HTTP. Required when METRICS_EXPORTER is otlp (gcp defaults to telemetry.googleapis.com:443). Credentials in the URL's userinfo or query are not sent to the collector and, with METRICS_EXPORTER=otlp, are redacted in logs (a schemeless host:port with userinfo, query or fragment is rejected when METRICS_PROTOCOL is http); use METRICS_HEADERS or METRICS_AUTH_KEY.
 
 ---
 
