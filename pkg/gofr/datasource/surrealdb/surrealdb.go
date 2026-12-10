@@ -414,24 +414,36 @@ func (c *Client) extractRecord(record any) (map[string]any, error) {
 	return nil, errUnexpectedResult
 }
 
+// convertFloat returns val as an int when it is finite, a whole number and within the int range,
+// and as the unchanged float64 otherwise.
+func convertFloat(val float64) any {
+	// -float64(math.MinInt) is 2^(bits-1), exactly representable, and the first value above the int range.
+	if math.IsNaN(val) || math.IsInf(val, 0) || val != math.Trunc(val) ||
+		val < float64(math.MinInt) || val >= -float64(math.MinInt) {
+		return val
+	}
+
+	return int(val)
+}
+
 // convertValue handles the conversion of different numeric types and strings to appropriate Go types.
+//
+// Integers become int. A float64 becomes int only when it is finite, a whole number and within the int range;
+// any other float64 (fractional, very large, NaN or Inf) is returned unchanged. An integer that does not fit
+// in int is also returned unchanged, so no value is silently truncated or replaced with nil.
 func (*Client) convertValue(v any) any {
 	switch val := v.(type) {
 	case float64:
-		if val > math.MaxInt || val < math.MinInt {
-			return nil
-		}
-
-		return int(val)
+		return convertFloat(val)
 	case uint64:
 		if val > math.MaxInt {
-			return nil
+			return val
 		}
 
 		return int(val)
 	case int64:
 		if val > math.MaxInt || val < math.MinInt {
-			return nil
+			return val
 		}
 
 		return int(val)

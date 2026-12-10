@@ -60,6 +60,16 @@ type SurrealDBProvider interface {
     provider
 }
 ```
+
+### Values returned by Query
+
+`Query` converts the top-level fields of each returned record as follows:
+
+- SurrealDB integers come back as `int`. An integer too large for `int` comes back as `uint64`.
+- A float that is finite, a whole number and within the `int` range (for example `42.0`) comes back as `int`.
+- Any other float (fractional, very large, NaN or Infinity) comes back as `float64`, unchanged.
+- Nested values (maps and arrays inside a field) keep the types returned by the driver.
+
 Import the gofr's external driver for SurrealDB:
 ```shell
   go get gofr.dev/pkg/gofr/datasource/surrealdb
