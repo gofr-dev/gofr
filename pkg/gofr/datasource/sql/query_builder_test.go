@@ -55,7 +55,42 @@ func Test_InsertQuery_Success(t *testing.T) {
 			constraints: map[string]FieldConstraints{
 				"id": {AutoIncrement: true},
 			},
-			expected: `INSERT INTO "user" ("name") VALUES ($2)`,
+			expected: `INSERT INTO "user" ("name") VALUES ($2) RETURNING "id"`,
+		},
+		{
+			name:       "Auto-increment column left out of the fields returns it (Postgres)",
+			dialect:    "postgres",
+			tableName:  "user",
+			fieldNames: []string{"name"},
+			values:     []any{"John Doe"},
+			constraints: map[string]FieldConstraints{
+				"id":   {AutoIncrement: true},
+				"name": {NotNull: true},
+			},
+			expected: `INSERT INTO "user" ("name") VALUES ($1) RETURNING "id"`,
+		},
+		{
+			name:       "Several auto-increment columns are returned in a fixed order (Postgres)",
+			dialect:    "postgres",
+			tableName:  "user",
+			fieldNames: []string{"name"},
+			values:     []any{"John Doe"},
+			constraints: map[string]FieldConstraints{
+				"seq": {AutoIncrement: true},
+				"id":  {AutoIncrement: true},
+			},
+			expected: `INSERT INTO "user" ("name") VALUES ($1) RETURNING "id", "seq"`,
+		},
+		{
+			name:       "Auto-increment column left out of the fields (SQLite)",
+			dialect:    "sqlite",
+			tableName:  "user",
+			fieldNames: []string{"name"},
+			values:     []any{"John Doe"},
+			constraints: map[string]FieldConstraints{
+				"id": {AutoIncrement: true},
+			},
+			expected: "INSERT INTO `user` (`name`) VALUES (?)",
 		},
 	}
 
@@ -443,4 +478,18 @@ func Test_validateNotNull_NilFunc(t *testing.T) {
 
 	require.EqualError(t, validateNotNull("cb", fn, true), "field cannot be null: cb")
 	require.NoError(t, validateNotNull("cb", func() {}, true))
+}
+
+func BenchmarkInsertQuery_PostgresAutoIncrement(b *testing.B) {
+	fieldNames := []string{"id", "name"}
+	values := []any{0, "goFr"}
+	constraints := map[string]FieldConstraints{"id": {AutoIncrement: true}, "name": {NotNull: true}}
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		if _, err := InsertQuery("postgres", "user", fieldNames, values, constraints); err != nil {
+			b.Fatal(err)
+		}
+	}
 }
