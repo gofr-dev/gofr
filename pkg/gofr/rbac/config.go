@@ -166,9 +166,9 @@ type Config struct {
 	rules []endpointRule `json:"-" yaml:"-"`
 
 	// deny is the defaultPolicy setting of the config file read as a switch: true refuses a request no
-	// rule matches. LoadPermissions sets it; a Config built in code is neither validated nor linked
-	// with the app's other configs and always allows. It is unexported so the setting stays a file-only
-	// option and no new public symbol is needed for it.
+	// rule matches. LoadPermissions sets it; a Config built in code is validated by Middleware but not
+	// linked with the app's other configs, and always allows an unmatched request. It is unexported so
+	// the setting stays a file-only option and no new public symbol is needed for it.
 	deny bool
 
 	// group is every config the app installed, which gofr sets once routes are registered. It is nil
@@ -246,6 +246,28 @@ func LoadPermissions(path string, logger datasource.Logger, metrics container.Me
 	}
 
 	return &config, nil
+}
+
+// prepare validates and processes a Config that was built in code, for Middleware.
+func (c *Config) prepare() error {
+	err := c.validate()
+	if err == nil {
+		err = c.processUnifiedConfig()
+	}
+
+	if err != nil {
+		if c.Logger != nil {
+			c.Logger.Errorf("RBAC: invalid config passed to rbac.Middleware, every request is refused: %v", err)
+		}
+
+		return err
+	}
+
+	if c.Logger != nil {
+		c.logStartup(c.Logger)
+	}
+
+	return nil
 }
 
 // logStartup logs the mode and default policy RBAC runs with, and warns about a roles section
