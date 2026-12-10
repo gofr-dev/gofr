@@ -340,7 +340,7 @@ docker run -d \
 | `PUBSUB_BROKER` | NATS server URL | Yes | - | `nats://localhost:4222` |
 | `NATS_STREAM` | Name of the NATS stream | Yes | - | `mystream` |
 | `NATS_SUBJECTS` | Comma-separated list of subjects to subscribe to | Yes | - | `orders.*,shipments.*` |
-| `NATS_MAX_WAIT` | Maximum wait time for batch requests | No | - | `5s` |
+| `NATS_MAX_WAIT` | Maximum wait time for batch requests. Must not be negative. | No | `5s` | `5s` |
 | `NATS_MAX_PULL_WAIT` | Maximum wait time for individual pull requests | No | 0 | `500ms` |
 | `NATS_CONSUMER` | Name of the NATS consumer | No | - | `my-consumer` |
 | `NATS_CREDS_FILE` | Path to the credentials file for authentication | No | - | `/path/to/creds.json` |

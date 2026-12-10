@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1483,4 +1484,39 @@ func TestNATSClient_CreateTopic_Migrations(t *testing.T) {
 	client := &Client{connManager: connManager, streamManager: streamManager}
 
 	require.NoError(t, client.CreateTopic(t.Context(), goFrNatsStreamName))
+}
+
+// TestClient_Query_WithoutMaxWait_ReturnsMessages runs the real nats.go fetch against an embedded JetStream
+// server, because a mocked Consumer never runs the FetchMaxWait option that rejects a zero duration.
+func TestClient_Query_WithoutMaxWait_ReturnsMessages(t *testing.T) {
+	ns, err := server.NewServer(&server.Options{Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: t.TempDir()})
+	require.NoError(t, err)
+
+	go ns.Start()
+
+	require.True(t, ns.ReadyForConnections(10*time.Second), "NATS server not ready")
+
+	defer ns.Shutdown()
+
+	metrics := NewMockMetrics(gomock.NewController(t))
+	metrics.EXPECT().IncrementCounter(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+
+	client := New(&Config{
+		Server:   ns.ClientURL(),
+		Stream:   StreamConfig{Stream: "orders", Subjects: []string{"orders.*"}},
+		Consumer: "c1",
+	}, logging.NewMockLogger(logging.FATAL))
+	client.UseMetrics(metrics)
+
+	require.NoError(t, client.Client.Connect())
+
+	defer client.Client.Close(t.Context())
+
+	require.NoError(t, client.Client.CreateStream(t.Context(), &StreamConfig{Stream: "orders", Subjects: []string{"orders.*"}}))
+	require.NoError(t, client.Publish(t.Context(), "orders.new", []byte("x")))
+
+	got, err := client.Query(t.Context(), "orders.new", 2*time.Second, 1)
+
+	require.NoError(t, err)
+	assert.Contains(t, string(got), "x")
 }

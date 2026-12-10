@@ -148,7 +148,7 @@ func (sm *SubscriptionManager) fetchAndProcessMessages(
 	buffer chan *pubsub.Message,
 	cfg *Config,
 	logger pubsub.Logger) error {
-	msgs, err := cons.Fetch(1, jetstream.FetchMaxWait(cfg.MaxWait))
+	msgs, err := cons.Fetch(1, jetstream.FetchMaxWait(cfg.fetchMaxWait()))
 	if err != nil {
 		return sm.handleFetchError(err, topic, logger)
 	}
