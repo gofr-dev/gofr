@@ -253,6 +253,55 @@ func TestCommonFileSystem_RemoveAll(t *testing.T) {
 	}
 }
 
+// Object stores list by plain string prefix, so listing "logs" also returns
+// "logs.txt" and "logs-archive/...": RemoveAll must delete only the directory
+// and what is under it (#4725).
+func TestCommonFileSystem_RemoveAll_ScopedToDirectory(t *testing.T) {
+	tests := []struct {
+		name    string
+		dirPath string
+		listed  []string
+		deleted []string
+	}{
+		{
+			name:    "siblings sharing the prefix are kept",
+			dirPath: "logs",
+			listed: []string{
+				"logs", "logs/", "logs/a.txt", "logs/sub/b.txt",
+				"logs.txt", "logs-archive/2025.tar", "logs2/c.txt",
+			},
+			deleted: []string{"logs", "logs/", "logs/a.txt", "logs/sub/b.txt"},
+		},
+		{
+			name:    "trailing slash on the directory",
+			dirPath: "logs/",
+			listed:  []string{"logs/", "logs/a.txt", "logs.txt"},
+			deleted: []string{"logs/", "logs/a.txt"},
+		},
+		{
+			name:    "root has no boundary and deletes everything listed",
+			dirPath: "",
+			listed:  []string{"a.txt", "dir/b.txt"},
+			deleted: []string{"a.txt", "dir/b.txt"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl, mockProvider, fs := setupCommonFS(t)
+			defer ctrl.Finish()
+
+			mockProvider.EXPECT().ListObjects(gomock.Any(), tt.dirPath).Return(tt.listed, nil)
+
+			for _, obj := range tt.deleted {
+				mockProvider.EXPECT().DeleteObject(gomock.Any(), obj).Return(nil)
+			}
+
+			require.NoError(t, fs.RemoveAll(tt.dirPath))
+		})
+	}
+}
+
 func TestCommonFileSystem_ReadDir(t *testing.T) {
 	now := time.Now()
 

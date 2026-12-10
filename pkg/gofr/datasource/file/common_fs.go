@@ -245,8 +245,17 @@ func (c *CommonFileSystem) RemoveAll(dirPath string) error {
 		return err
 	}
 
-	// Delete each object
+	// Delete each object in the directory. Object stores list by plain string
+	// prefix, so "logs" also returns "logs.txt" and "logs-archive/..." (#4725):
+	// keep only the directory itself and what is under "<dir>/". The root
+	// ("" or ".") has no such boundary and keeps everything listed.
+	dir := strings.TrimSuffix(dirPath, "/")
+
 	for _, obj := range objects {
+		if dir != "" && dir != "." && obj != dir && !strings.HasPrefix(obj, dir+"/") {
+			continue
+		}
+
 		if err := c.Provider.DeleteObject(ctx, obj); err != nil {
 			msg = fmt.Sprintf("failed to delete %q: %v", obj, err)
 			return err
