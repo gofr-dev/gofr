@@ -3904,14 +3904,14 @@ func TestPubSub_ReadPendingMessages_NilReplyReportsNothingRead(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-// Before the fix, cleanupSubscription wrote ps.chanClosed[topic] without holding ps.mu (pubsub.go:934),
+// Before the fix, cleanupSubscription wrote ps.chanClosed[topic] without holding ps.mu after unlocking,
 // racing with the reads in dispatchMessage and getAvailableCapacity for other topics. Under -race the
-// old code fails this test with a reported data race; without -race it can crash with
+// old code is expected to fail this test with a reported data race; without -race it can crash with
 // "concurrent map read and map write".
 func TestPubSub_CleanupSubscription_DoesNotRaceWithOtherTopicReaders(t *testing.T) {
 	ps, _ := newRecordedPubSub(t, &Config{}, newAnyMetrics(t))
 
-	chB := registerReceiveChan(ps, "b", 1)
+	chB := registerReceiveChan(ps, "b", 64)
 
 	stop := make(chan struct{})
 
