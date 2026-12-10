@@ -117,15 +117,34 @@ var (
 // Middleware creates an HTTP middleware function that enforces RBAC authorization.
 // It extracts the user's role and checks if the role is allowed for the requested route.
 //
+// A Config built in code is validated and processed once, when Middleware is called, so call it during
+// setup. A Config that LoadPermissions or EnableRBAC already built is left as it is. An invalid Config
+// refuses every request with ErrAccessDenied and logs the cause once when Logger is set. defaultPolicy
+// is a file-only setting. Middleware does not register the rbac_role_extraction_failures counter;
+// see LoadPermissions.
+//
 //nolint:gocognit,gocyclo // Middleware complexity is acceptable due to multiple authorization paths
 func Middleware(config *Config) func(handler http.Handler) http.Handler {
 	var warnings extractionWarnings
+
+	var invalidErr error
+
+	if config != nil && config.endpointMap == nil {
+		invalidErr = config.prepare()
+	}
 
 	return func(handler http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// If config is nil, allow all requests (fail open)
 			if config == nil {
 				handler.ServeHTTP(w, r)
+
+				return
+			}
+
+			// A config that failed to build enforces nothing, so refuse instead of serving unprotected
+			if invalidErr != nil {
+				handleAuthError(w, r, config, &denial{route: unknownRouteLabel, err: ErrAccessDenied})
 
 				return
 			}

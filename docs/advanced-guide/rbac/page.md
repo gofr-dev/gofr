@@ -99,6 +99,36 @@ anyway would serve every route with no role checks.
 It also logs an error saying authorization is **DISABLED**, so an app that ignores the returned
 error still shows why every route is unprotected.
 
+### Using rbac.Middleware directly
+
+`EnableRBAC` reads a config file. To build the config in code instead, pass a `rbac.Config` to
+`rbac.Middleware` and register the result yourself:
+
+```go
+cfg := &rbac.Config{
+	Roles: []rbac.RoleDefinition{
+		{Name: "admin", Permissions: []string{"users:write"}},
+		{Name: "viewer", Permissions: []string{"users:read"}},
+	},
+	Endpoints: []rbac.EndpointMapping{
+		{Path: "/users", Methods: []string{"POST"}, RequiredPermissions: []string{"users:write"}},
+	},
+	RoleHeader: "X-User-Role",
+	Logger:     app.Logger(),
+}
+
+app.UseMiddleware(rbac.Middleware(cfg))
+```
+
+`rbac.Middleware` validates the config as `EnableRBAC` does (see [Config Load Failures](#config-load-failures))
+and builds its lookup tables once, when you call it, so call it during setup. A config that
+`EnableRBAC` or `LoadPermissions` already loaded is left as it is.
+
+- An invalid config is not served unprotected: every request is refused with `403`, and the cause is logged
+  once when `Logger` is set.
+- `defaultPolicy` and the startup route check belong to `EnableRBAC`. A request no rule matches is served.
+- If you set `Metrics`, register the `rbac_role_extraction_failures` counter yourself, as `EnableRBAC` does.
+
 
 ## Configuration
 
@@ -1045,6 +1075,10 @@ Or use role inheritance to avoid duplication:
 - Ensure `roleHeader` or `jwtClaimPath` is set in config file
 - For header-based: check that the header is present in requests
 - For JWT-based: ensure OAuth middleware is enabled before RBAC
+
+**Every request gets 403 with a config built in code**
+- `rbac.Middleware` refuses every request when the `rbac.Config` is invalid, for example an endpoint with no `RequiredPermissions` that is not `Public`, or both `JWTClaimPath` and `PermissionsClaimPath` set
+- Set `Logger` on the config: the cause is logged once when `rbac.Middleware` is called
 
 **Permission checks failing**
 - Verify `roles[].permissions` is properly configured
