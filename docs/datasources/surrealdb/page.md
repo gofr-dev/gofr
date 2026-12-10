@@ -66,8 +66,9 @@ type SurrealDBProvider interface {
 `Query` converts the top-level fields of each returned record as follows:
 
 - SurrealDB integers come back as `int`. An integer too large for `int` comes back as `uint64`.
-- A float that is finite, a whole number and within the `int` range (for example `42.0`) comes back as `int`.
-- Any other float (fractional, very large, NaN or Infinity) comes back as `float64`, unchanged.
+- A `float64` that is finite, a whole number and within the `int` range (for example `42.0`) comes back as `int`.
+- Any other `float64` (fractional, very large, NaN or Infinity) comes back as `float64`, unchanged. NaN and Infinity cannot be encoded as JSON, so filter them out before returning such a record from a handler.
+- A `float32` (a single- or half-precision value from the driver) comes back as `float32`, unchanged.
 - Nested values (maps and arrays inside a field) keep the types returned by the driver.
 
 Import the gofr's external driver for SurrealDB:
