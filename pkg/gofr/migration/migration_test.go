@@ -1286,10 +1286,19 @@ func Test_runUP(t *testing.T) {
 			}
 
 			require.ErrorIs(t, err, tc.expErr)
-			assert.Contains(t, logs, tc.expLog)
+
+			if tc.expLog == "" {
+				assert.NotContains(t, logs, "migration panicked")
+			} else {
+				assert.Contains(t, logs, tc.expLog)
+			}
 
 			if tc.expErrMsg != "" {
 				assert.Contains(t, err.Error(), tc.expErrMsg)
+			}
+
+			if tc.name == "error panic" {
+				assert.ErrorIs(t, err, errPanic, "a panic value that is an error stays in the chain")
 			}
 		})
 	}
@@ -1379,15 +1388,21 @@ func TestMigration_PanicInUP_RollsBackSQLTransaction(t *testing.T) {
 	mocks.SQL.ExpectExec("DELETE FROM gofr_migration_locks WHERE lock_key = ? AND owner_id = ?").
 		WithArgs("gofr_migrations_lock", sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
 
-	var panicked any
+	var (
+		panicked any
+		logs     string
+	)
 
-	logs := testutil.StderrOutputForFunc(func() {
-		mockContainer.Logger = logging.NewMockLogger(logging.DEBUG)
+	stdout := testutil.StdoutOutputForFunc(func() {
+		logs = testutil.StderrOutputForFunc(func() {
+			mockContainer.Logger = logging.NewMockLogger(logging.DEBUG)
 
-		panicked = runRecovering(func() { Run(migrationMap, mockContainer) })
+			panicked = runRecovering(func() { Run(migrationMap, mockContainer) })
+		})
 	})
 
 	assert.Nil(t, panicked, "Run must not panic when a migration panics")
+	assert.Contains(t, stdout, "Migration 1 failed and rolled back", "startup must be stopped by the fatal log")
 	assert.Contains(t, logs, "migration panicked: migration blew up")
 	require.NoError(t, mocks.SQL.ExpectationsWereMet(), "the SQL transaction must be rolled back")
 }

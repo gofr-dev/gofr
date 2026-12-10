@@ -219,6 +219,12 @@ func runUP(c *container.Container, up MigrateFunc, ds *Datasource) (err error) {
 		if r := recover(); r != nil {
 			c.Errorf("migration panicked: %v\n%s", r, debug.Stack())
 
+			if rErr, ok := r.(error); ok {
+				err = fmt.Errorf("%w: %w", errMigrationPanicked, rErr)
+
+				return
+			}
+
 			err = fmt.Errorf("%w: %v", errMigrationPanicked, r)
 		}
 	}()
