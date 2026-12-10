@@ -464,7 +464,7 @@ for reader.Next() {
 
 To open a file with default settings, use the `Open` command, which provides read and seek permissions only. For write permissions, use `OpenFile` with the appropriate file modes.
 
-> Note: On GCS, Azure File Storage and FTP, `OpenFile` opens a file either for reading or for writing through the store, and a write replaces the stored file. So `os.O_RDWR` on its own returns an error; combine it with `os.O_CREATE` or `os.O_TRUNC` to write the file. On these stores, `WriteAt` and `Seek` on a file being written return an error. The `os.O_RDWR` and `WriteAt` part of the example below works only on the local file system.
+> Note: On GCS, Azure File Storage and FTP, `OpenFile` opens a file either for reading or for writing through the store, and a write replaces the stored file. So `os.O_RDWR` on its own returns an error; combine it with `os.O_CREATE` or `os.O_TRUNC` to write the file. These stores cannot append to a file, so `os.O_APPEND` returns an error unless `os.O_TRUNC` is also set, even with `os.O_CREATE`; to add to a file, read it and write the whole content with `Create`. On these stores, `WriteAt` and `Seek` on a file being written return an error. The `os.O_RDWR` and `WriteAt` part of the example below works only on the local file system.
 
 ```go
 csvFile, _ := ctx.File.Open("my_file.csv")

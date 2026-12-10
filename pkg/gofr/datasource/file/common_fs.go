@@ -24,6 +24,10 @@ var (
 
 	errUnsupportedFlags = errors.New("unsupported flag combination for OpenFile")
 
+	// errAppendNotSupported is returned by OpenFile for O_APPEND, because a provider's writer
+	// replaces the stored file instead of adding to it.
+	errAppendNotSupported = fmt.Errorf("%w: appending to a stored file is not supported", errUnsupportedFlags)
+
 	errProviderNil = errors.New("storage provider is not configured")
 )
 
@@ -513,6 +517,8 @@ func (c *CommonFileSystem) Open(name string) (File, error) {
 }
 
 // OpenFile opens a file with the specified flags and permissions.
+// O_APPEND without O_TRUNC returns an error, because the provider's writer replaces the
+// stored file instead of adding to it.
 func (c *CommonFileSystem) OpenFile(name string, flag int, perm os.FileMode) (File, error) {
 	var msg string
 
@@ -583,27 +589,15 @@ func (c *CommonFileSystem) tryLocalFileOpen(name string, flag int, perm os.FileM
 
 // handleWriteFlags handles O_WRONLY, O_APPEND, O_CREATE, O_TRUNC flags.
 func (c *CommonFileSystem) handleWriteFlags(name string, flag int) (File, error) {
+	// A provider's writer replaces the stored file, so writing through it with O_APPEND would
+	// silently drop the existing content. With O_TRUNC, replacing it is what the caller asked for.
+	if flag&os.O_APPEND != 0 && flag&os.O_TRUNC == 0 {
+		return nil, errAppendNotSupported
+	}
+
 	// O_CREATE or O_TRUNC: create new file
 	if flag&(os.O_CREATE|os.O_TRUNC) != 0 {
 		return c.Create(name)
-	}
-
-	// O_APPEND: open existing for append
-	if flag&os.O_APPEND != 0 {
-		ctx := context.Background()
-
-		writer := c.Provider.NewWriter(ctx, name)
-		if writer == nil {
-			return nil, errWriterNil
-		}
-
-		return &CommonFile{
-			name:     name,
-			writer:   writer,
-			logger:   c.Logger,
-			metrics:  c.Metrics,
-			location: c.Location,
-		}, nil
 	}
 
 	return nil, errUnsupportedFlags
