@@ -580,6 +580,16 @@ While subscribing/publishing from Event Hubs make sure to keep the topic-name sa
 
 {% /table %}
 
+#### Delivery and failures
+
+GoFr reads events only through the Event Hubs processor and the checkpoint container, so a restart resumes from the last checkpoint and never from the latest event. A checkpoint is written when the handler returns without an error, which means delivery is at-least-once.
+
+If the processor stops, for example because the checkpoint container is missing or the storage key was rotated, the Event Hubs health check reports `DOWN` with the error, and `Subscribe` returns an error instead of delivering events. GoFr creates a new processor and retries with a backoff that starts at 1 second, doubles on every failed attempt up to 30 seconds, and starts over after a healthy run. No configuration is needed for this.
+
+Once the cause is fixed, reading resumes from the last checkpoint. Partitions that another instance claimed in the meantime are taken back after their ownership expires, which takes about a minute by default.
+
+On shutdown GoFr stops the processor first and waits only a few seconds for it before closing the clients.
+
 
 ### Amazon SQS
 
