@@ -48,7 +48,7 @@ func main() {
 }
 ```
 
-> FTP reads use their own connections, next to the one connection GoFr keeps for listing, stat, delete and writes:
+> FTP reads use their own connections, next to the one connection GoFr keeps for listing, stat, delete, directory creation and writes:
 > - each file opened for reading holds one connection until it is closed;
 > - each `ReadAt` call opens one more connection while it runs, even though the file is already open (`Seek` replaces the file's connection, so it doesn't add one).
 >
@@ -509,7 +509,7 @@ if entry.IsDir() {
 fmt.Printf("%v: %v Size: %v Last Modified Time : %v\n", entryType, entry.Name(), entry.Size(), entry.ModTime())
 ```
 
-> Note: On FTP, `Stat` on a directory returns `IsDir() == true` with the directory's own entry, including for an empty directory. Servers that support `MLST` answer it in one command. On other servers GoFr lists the parent directory, so `Stat` and `Open` cost one listing of the parent.
+> Note: On FTP, `Stat` on a directory returns `IsDir() == true` with the directory's own entry, including for an empty directory. Servers that support `MLST` answer it in one command. On other servers GoFr lists the parent directory, so `Stat` and `Open` cost one listing of the parent. A dotfile the server leaves out of that listing (vsftpd does by default) costs one more listing of the file itself. A dot-directory hidden that way is reported as not found.
 
 > Note: In S3 and GCS:
 >

@@ -504,7 +504,35 @@ func statFromParent(conn *ftp.ServerConn, clean string) (*ftp.Entry, error) {
 		}
 	}
 
+	if strings.HasPrefix(base, ".") {
+		return statHiddenFile(conn, clean, base)
+	}
+
 	return nil, errObjectNotFound
+}
+
+// statHiddenFile lists clean itself. Some servers without MLST, vsftpd by default among them,
+// leave dot-entries out of a directory listing but answer a LIST that names the file. Only a
+// single non-folder entry with base's name counts, because listing a directory returns its
+// children.
+func statHiddenFile(conn *ftp.ServerConn, clean, base string) (*ftp.Entry, error) {
+	entries, err := conn.List(clean)
+	if err != nil && !isFTPNotFoundError(err) {
+		return nil, err
+	}
+
+	if err != nil || len(entries) != 1 {
+		return nil, errObjectNotFound
+	}
+
+	e := entries[0]
+	if e.Type == ftp.EntryTypeFolder || path.Base(e.Name) != base {
+		return nil, errObjectNotFound
+	}
+
+	e.Name = base
+
+	return e, nil
 }
 
 // makeDir creates the directory with MKD. A directory that already exists is not an error,
