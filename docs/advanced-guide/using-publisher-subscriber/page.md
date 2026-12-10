@@ -196,7 +196,7 @@ KAFKA_TLS_CA_CERT_FILE=/path/to/ca.pem
 KAFKA_TLS_INSECURE_SKIP_VERIFY=true
 ```
 
-The SASL and TLS settings apply to every connection the Kafka client opens: publishing, subscribing and `Query`.
+The SASL and TLS settings apply to every connection the Kafka client opens, including `Query`.
 
 #### Docker setup
 ```shell

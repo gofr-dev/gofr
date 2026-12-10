@@ -560,6 +560,45 @@ func TestKafkaClient_createReader_UsesDialerAfterReconnect(t *testing.T) {
 	assert.Same(t, second, r2.Config().Dialer)
 }
 
+// TestKafkaClient_createReader_ConcurrentDialerSwap_NoRace runs createReader while
+// the dialer is swapped under connMu, as a reconnect does; -race fails if
+// createReader reads k.dialer without the lock.
+func TestKafkaClient_createReader_ConcurrentDialerSwap_NoRace(t *testing.T) {
+	k := &kafkaClient{
+		dialer: &kafka.Dialer{Timeout: time.Second},
+		config: Config{Brokers: []string{"localhost:9092"}},
+	}
+
+	const iters = 100
+
+	var wg sync.WaitGroup
+
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+
+		for i := 0; i < iters; i++ {
+			r, err := k.createReader("orders", 0)
+			if assert.NoError(t, err) {
+				_ = r.Close()
+			}
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+
+		for i := 0; i < iters; i++ {
+			k.connMu.Lock()
+			k.dialer = &kafka.Dialer{Timeout: time.Duration(i+1) * time.Second}
+			k.connMu.Unlock()
+		}
+	}()
+
+	wg.Wait()
+}
+
 func TestNewKafkaClient(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
