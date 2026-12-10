@@ -95,6 +95,9 @@ func expectHealthyBackends(mocks *Mocks, rounds int, hook func()) {
 	mocks.OpenTSDB.EXPECT().HealthCheck(gomock.Any()).Return(up, nil).AnyTimes()
 	mocks.Elasticsearch.EXPECT().HealthCheck(gomock.Any()).Return(up, nil).AnyTimes()
 	mocks.Couchbase.EXPECT().HealthCheck(gomock.Any()).Return(up, nil).AnyTimes()
+	mocks.ScyllaDB.EXPECT().HealthCheck(gomock.Any()).Return(up, nil).AnyTimes()
+	mocks.SurrealDB.EXPECT().HealthCheck(gomock.Any()).Return(up, nil).AnyTimes()
+	mocks.ArangoDB.EXPECT().HealthCheck(gomock.Any()).Return(up, nil).AnyTimes()
 }
 
 // The point of the change: checks from all three fan-out groups are in flight at once. Sequential
