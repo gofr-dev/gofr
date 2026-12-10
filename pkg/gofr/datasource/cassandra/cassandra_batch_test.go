@@ -71,6 +71,9 @@ func Test_ExecuteBatch(t *testing.T) {
 	}
 
 	for i, tc := range testCases {
+		// an executed batch is used up, so every case starts from a fresh pending batch
+		client.cassandra.batches = map[string]batch{mockBatchName: mockDeps.mockBatch}
+
 		tc.mockCall()
 
 		err := client.ExecuteBatch(mockBatchName)
@@ -141,6 +144,9 @@ func Test_ExecuteBatchCAS(t *testing.T) {
 	}
 
 	for i, tc := range testCases {
+		// an executed batch is used up, so every case starts from a fresh pending batch
+		client.cassandra.batches = map[string]batch{mockBatchName: mockDeps.mockBatch}
+
 		tc.mockCall()
 
 		applied, err := client.ExecuteBatchCAS(mockBatchName, tc.dest)
