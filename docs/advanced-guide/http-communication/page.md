@@ -198,7 +198,7 @@ type RateLimiterStore interface {
 ```
 
 **Rate limit key**
-By default each call is counted under the service's scheme and host (for example `https://catfact.ninja`), whatever the position of `RateLimiterConfig` in the option list. Services on the same scheme and host share one bucket when they share a store. Set `KeyFunc` to key differently.
+By default each call is counted under the service's scheme and host, including any port (for example `https://catfact.ninja`), whatever the position of `RateLimiterConfig` among GoFr's options. Services on the same scheme, host and port share one bucket when they share a store. Set `KeyFunc` to key differently.
 
 #### Usage:
 

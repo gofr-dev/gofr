@@ -386,6 +386,7 @@ func getRLStatus(t *testing.T, svc HTTP) (int, error) {
 func TestRateLimiter_SharedStoreKeepsServicesApart(t *testing.T) {
 	srvA, srvB := newOKServer(t), newOKServer(t)
 	shared := NewLocalRateLimiterStore()
+	t.Cleanup(shared.StopCleanup)
 
 	newSvc := func(url string) HTTP {
 		return NewHTTPService(url, logging.NewMockLogger(logging.ERROR), nil,
@@ -414,6 +415,7 @@ func TestRateLimiter_ReusedConfigPointerKeepsServicesApart(t *testing.T) {
 	}
 
 	a, b := newSvc(srvA.URL), newSvc(srvB.URL)
+	t.Cleanup(cfg.Store.StopCleanup)
 
 	status, err := getRLStatus(t, a)
 	require.NoError(t, err)
