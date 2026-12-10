@@ -197,8 +197,9 @@ func Test_credentialArgs(t *testing.T) {
 	}
 }
 
-// Regression guard, green on old code: redisotel redacts credentials in
-// db.statement itself; this pins that through future go-redis bumps.
+// Regression guard, green on old code: redisotel's DefaultCommandFilter drops
+// the AUTH and credentialed HELLO spans of the handshake, so no span carries
+// the password; this pins that through future go-redis bumps.
 func TestTracing_HandshakePasswordNotInSpan(t *testing.T) {
 	s, err := miniredis.Run()
 	require.NoError(t, err)
@@ -218,15 +219,15 @@ func TestTracing_HandshakePasswordNotInSpan(t *testing.T) {
 
 	require.NoError(t, rc.Ping(t.Context()).Err())
 
-	var sawHello bool
+	var sawPing bool
 
 	for _, span := range exporter.GetSpans() {
-		sawHello = sawHello || span.Name == "hello"
+		sawPing = sawPing || span.Name == "ping"
 
 		for _, attr := range span.Attributes {
 			assert.NotContains(t, attr.Value.String(), "s3cret", "span %q attribute %q", span.Name, attr.Key)
 		}
 	}
 
-	require.True(t, sawHello, "positive control: the handshake span must have been exported")
+	require.True(t, sawPing, "positive control: the ping span must have been exported")
 }
