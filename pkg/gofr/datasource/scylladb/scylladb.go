@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sync"
 	"time"
 
 	"github.com/gocql/gocql"
@@ -34,7 +35,10 @@ type ScyllaDB struct {
 	clusterConfig clusterConfig
 	session       session
 	query         query
-	batches       map[string]batch
+	// batchMu guards batches and the appends made to any batch held in it. It does not
+	// guard the session, which is safe for concurrent use.
+	batchMu sync.Mutex
+	batches map[string]batch
 }
 
 // Client is the main interface for interacting with a ScyllaDB cluster,
@@ -243,20 +247,42 @@ func (c *Client) NewBatch(name string, batchType int) error {
 	return c.NewBatchWithCtx(context.Background(), name, batchType)
 }
 
-// NewBatchWithCtx uses context ,batch name,and batch type, and returns error.
+// NewBatchWithCtx creates a named batch of the given type, replacing any pending batch of the same name.
+// Names are shared by every caller of the client, so use a name that is unique to each in-flight batch.
 func (c *Client) NewBatchWithCtx(_ context.Context, name string, batchType int) error {
 	gocqlBatchType, ok := toGocqlBatchType(batchType)
 	if !ok {
 		return errUnsupportedBatchType
 	}
 
-	if len(c.scylla.batches) == 0 {
+	// the session call stays outside the lock, so the lock only covers map access.
+	b := c.scylla.session.newBatch(gocqlBatchType)
+
+	c.scylla.batchMu.Lock()
+	defer c.scylla.batchMu.Unlock()
+
+	if c.scylla.batches == nil {
 		c.scylla.batches = make(map[string]batch)
 	}
 
-	c.scylla.batches[name] = c.scylla.session.newBatch(gocqlBatchType)
+	c.scylla.batches[name] = b
 
 	return nil
+}
+
+// takeBatch removes the named batch from the map and returns it, so a batch is used up by
+// the Execute call that takes it. Lookup and removal happen under one lock, which makes the
+// batch unreachable for every other caller before it is run.
+func (c *ScyllaDB) takeBatch(name string) (batch, bool) {
+	c.batchMu.Lock()
+	defer c.batchMu.Unlock()
+
+	b, ok := c.batches[name]
+	if ok {
+		delete(c.batches, name)
+	}
+
+	return b, ok
 }
 
 // toGocqlBatchType maps one of the package's batch type constants to its gocql.BatchType,
@@ -280,7 +306,7 @@ func (c *Client) BatchQuery(name, stmt string, values ...any) error {
 	return c.BatchQueryWithCtx(context.Background(), name, stmt, values...)
 }
 
-// BatchQueryWithCtx executes Query with  the provided context,batch name, statement and values.
+// BatchQueryWithCtx adds a statement to the named batch, which must have been created with NewBatchWithCtx.
 func (c *Client) BatchQueryWithCtx(ctx context.Context, name, stmt string, values ...any) error {
 	span := c.addTrace(ctx, "batch-query", stmt)
 
@@ -290,17 +316,22 @@ func (c *Client) BatchQueryWithCtx(ctx context.Context, name, stmt string, value
 		Keyspace:  c.config.Keyspace,
 	}, time.Now(), "batch-query", span)
 
+	c.scylla.batchMu.Lock()
+	defer c.scylla.batchMu.Unlock()
+
 	b, ok := c.scylla.batches[name]
 	if !ok {
 		return errBatchNotInitialized
 	}
 
+	// b.Query appends to the batch, so it runs under the lock to keep two callers off one batch.
 	b.Query(stmt, values...)
 
 	return nil
 }
 
-// ExecuteBatchWithCtx executes batch with provided context, batch name and returns err.
+// ExecuteBatchWithCtx runs the named batch. The batch is used up whether the run succeeds or fails,
+// so a second call with the same name returns errBatchNotInitialized and a retry must build the batch again.
 func (c *Client) ExecuteBatchWithCtx(ctx context.Context, name string) error {
 	span := c.addTrace(ctx, "execute-batch", "batch")
 
@@ -310,7 +341,7 @@ func (c *Client) ExecuteBatchWithCtx(ctx context.Context, name string) error {
 		Keyspace:  c.config.Keyspace,
 	}, time.Now(), "execute-batch", span)
 
-	b, ok := c.scylla.batches[name]
+	b, ok := c.scylla.takeBatch(name)
 	if !ok {
 		return errBatchNotInitialized
 	}
@@ -323,7 +354,8 @@ func (c *Client) ExecuteBatchCAS(name string, dest ...any) (bool, error) {
 	return c.ExecuteBatchCASWithCtx(context.Background(), name, dest...)
 }
 
-// ExecuteBatchCASWithCtx takes default context, batch name and destination returns bool and error.
+// ExecuteBatchCASWithCtx runs the named batch as a compare-and-set. Like ExecuteBatchWithCtx, it uses the
+// batch up whether the run succeeds or fails.
 func (c *Client) ExecuteBatchCASWithCtx(ctx context.Context, name string, dest ...any) (bool, error) {
 	span := c.addTrace(ctx, "execute-batch-cas", "batch")
 
@@ -333,7 +365,7 @@ func (c *Client) ExecuteBatchCASWithCtx(ctx context.Context, name string, dest .
 		Keyspace:  c.config.Keyspace,
 	}, time.Now(), "execute-batch-cas", span)
 
-	b, ok := c.scylla.batches[name]
+	b, ok := c.scylla.takeBatch(name)
 	if !ok {
 		return false, errBatchNotInitialized
 	}

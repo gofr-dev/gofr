@@ -130,3 +130,42 @@ func getUser(c *gofr.Context) (any, error) {
 	return user, nil
 }
 ```
+
+## Batches
+
+Batches are created by name with `NewBatchWithCtx`, filled with `BatchQueryWithCtx` and run with `ExecuteBatchWithCtx` (or `ExecuteBatchCASWithCtx`).
+The calls are safe to use from concurrent handlers.
+
+- A batch lives on the shared client and is looked up by its name, so every in-flight batch needs a unique name. Include the request or order ID, for example.
+- Calling `NewBatchWithCtx` with a name that is still pending replaces that batch. Two requests that use the same name share one batch.
+- `ExecuteBatchWithCtx` and `ExecuteBatchCASWithCtx` use the batch up, whether they succeed or fail. A second call with the same name returns `batch not initialized`, so a retry has to build the batch again.
+
+```go
+func addOrder(c *gofr.Context) (any, error) {
+	var order Order
+	if err := c.Bind(&order); err != nil {
+		return nil, err
+	}
+
+	// the name is unique to this request, so concurrent requests never share a batch
+	name := "order-" + order.ID
+
+	if err := c.ScyllaDB.NewBatchWithCtx(c, name, scylladb.LoggedBatch); err != nil {
+		return nil, err
+	}
+
+	for _, item := range order.Items {
+		err := c.ScyllaDB.BatchQueryWithCtx(c, name,
+			`INSERT INTO order_items (order_id, item_id, qty) VALUES (?, ?, ?)`, order.ID, item.ID, item.Qty)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if err := c.ScyllaDB.ExecuteBatchWithCtx(c, name); err != nil {
+		return nil, err
+	}
+
+	return "created", nil
+}
+```

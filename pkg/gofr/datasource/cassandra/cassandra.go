@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync"
 	"time"
 
 	"github.com/gocql/gocql"
@@ -30,7 +31,10 @@ type cassandra struct {
 	clusterConfig clusterConfig
 	session       session
 	query         query
-	batches       map[string]batch
+	// batchMu guards batches and the appends made to any batch held in it. It does not
+	// guard the session, which is safe for concurrent use.
+	batchMu sync.Mutex
+	batches map[string]batch
 }
 
 type Client struct {
@@ -236,19 +240,42 @@ func (c *Client) ExecCASWithCtx(ctx context.Context, dest any, stmt string, valu
 	return applied, err
 }
 
+// NewBatchWithCtx creates a named batch of the given type, replacing any pending batch of the same name.
+// Names are shared by every caller of the client, so use a name that is unique to each in-flight batch.
 func (c *Client) NewBatchWithCtx(_ context.Context, name string, batchType int) error {
 	gocqlBatchType, ok := toGocqlBatchType(batchType)
 	if !ok {
 		return errUnsupportedBatchType
 	}
 
-	if len(c.cassandra.batches) == 0 {
+	// the session call stays outside the lock, so the lock only covers map access.
+	b := c.cassandra.session.newBatch(gocqlBatchType)
+
+	c.cassandra.batchMu.Lock()
+	defer c.cassandra.batchMu.Unlock()
+
+	if c.cassandra.batches == nil {
 		c.cassandra.batches = make(map[string]batch)
 	}
 
-	c.cassandra.batches[name] = c.cassandra.session.newBatch(gocqlBatchType)
+	c.cassandra.batches[name] = b
 
 	return nil
+}
+
+// takeBatch removes the named batch from the map and returns it, so a batch is used up by
+// the Execute call that takes it. Lookup and removal happen under one lock, which makes the
+// batch unreachable for every other caller before it is run.
+func (c *cassandra) takeBatch(name string) (batch, bool) {
+	c.batchMu.Lock()
+	defer c.batchMu.Unlock()
+
+	b, ok := c.batches[name]
+	if ok {
+		delete(c.batches, name)
+	}
+
+	return b, ok
 }
 
 // toGocqlBatchType maps one of the package's batch type constants to its gocql.BatchType,
@@ -377,7 +404,11 @@ func (c *Client) sendOperationStats(ql *QueryLog, startTime time.Time, method st
 	c.metrics.RecordHistogram(context.Background(), "app_cassandra_stats", float64(duration), "hostname", c.config.Hosts,
 		"keyspace", c.config.Keyspace)
 
-	c.cassandra.query = nil
+	// nothing in production ever sets query, so this write is skipped; an unconditional write here
+	// would be a data race between concurrent requests that share the client.
+	if c.cassandra.query != nil {
+		c.cassandra.query = nil
+	}
 }
 
 type Health struct {
