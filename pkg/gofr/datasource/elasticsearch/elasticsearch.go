@@ -88,11 +88,13 @@ func (c *Client) Connect() {
 		Password:  c.config.Password,
 	}
 
-	c.logger.Debugf("connecting to Elasticsearch at %v", c.config.Addresses)
+	addresses := redactAddresses(c.config.Addresses)
+
+	c.logger.Debugf("connecting to Elasticsearch at %v", addresses)
 
 	client, err := es.NewClient(cfg)
 	if err != nil {
-		c.logger.Errorf("error creating Elasticsearch client: %v", err)
+		c.logger.Errorf("error creating Elasticsearch client: %v", redactAddressesError(err, c.config.Addresses))
 
 		return
 	}
@@ -111,7 +113,7 @@ func (c *Client) Connect() {
 		return
 	}
 
-	c.logger.Logf("connected to Elasticsearch successfully at : %v", c.config.Addresses)
+	c.logger.Logf("connected to Elasticsearch successfully at : %v", addresses)
 }
 
 // CreateIndex creates an index in Elasticsearch with the specified settings.
@@ -278,7 +280,7 @@ type Health struct {
 // HealthCheck verifies connectivity via Ping, then enriches via Info().
 func (c *Client) HealthCheck(ctx context.Context) (any, error) {
 	h := Health{Details: make(map[string]any)}
-	h.Details["addresses"] = c.config.Addresses
+	h.Details["addresses"] = redactAddresses(c.config.Addresses)
 	h.Details["username"] = c.config.Username
 
 	// 1) Ping with a 2s timeout
