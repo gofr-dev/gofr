@@ -296,6 +296,8 @@ Migration records are stored in **gofr_migrations** table which has the followin
 
 Migration records are stored and maintained in a Redis Hash named **gofr_migrations** where key is the version and value contains other details in JSON format.
 
+The Redis commands in a migration are queued and sent together in one MULTI/EXEC when the migration's UP returns. Redis does not roll back a transaction: if one command fails when it runs (for example WRONGTYPE), the other commands are still applied. GoFr records the migration in **gofr_migrations** only when every command succeeded, so a failed migration runs again on the next start. Write Redis migrations so that running them twice is safe.
+
 Example :
 
 Key: 20240226153000
