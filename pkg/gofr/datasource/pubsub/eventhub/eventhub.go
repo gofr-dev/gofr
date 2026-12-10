@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
-	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
 	"github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventhubs"
 	"github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventhubs/checkpoints"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/container"
@@ -78,7 +78,20 @@ type Client struct {
 	// nil or whole. Synchronizing the field is a separate change.
 	consumer consumerClient
 	// we are using a processor such that to keep consuming the events from all the different partitions.
-	processor *azeventhubs.Processor
+	// The supervisor replaces it when it stops, so after Connect it is read and written only under
+	// processorMu.
+	processor eventProcessor
+	// processorErr is why the processor last stopped; nil while a processor is running.
+	processorErr error
+	processorMu  sync.RWMutex
+	// newProcessor builds a fresh processor: a stopped SDK Processor cannot be run again.
+	newProcessor func() (eventProcessor, error)
+	// processorDone is closed when the supervisor has returned.
+	processorDone chan struct{}
+	// wait, now and stopWait are the supervisor's clock and Close's patience; tests replace them.
+	wait     func(ctx context.Context, d time.Duration) bool
+	now      func() time.Time
+	stopWait time.Duration
 	// a checkpoint is being called while committing the event received from the event.
 	checkPoint *checkpoints.BlobStore
 	// processorCtx is being stored such that to gracefully shutting down the application.
@@ -219,7 +232,16 @@ func (c *Client) Connect() {
 	c.logger.Debug("Event Hub consumer client setup success")
 
 	// create a processor to receive and process events
-	processor, err := azeventhubs.NewProcessor(consumer, checkpointStore, nil)
+	newProcessor := func() (eventProcessor, error) {
+		p, procErr := azeventhubs.NewProcessor(consumer, checkpointStore, nil)
+		if procErr != nil {
+			return nil, procErr
+		}
+
+		return sdkProcessor{p: p}, nil
+	}
+
+	processor, err := newProcessor()
 	if err != nil {
 		c.logger.Errorf("error occurred while creating processor %v", err)
 
@@ -228,47 +250,42 @@ func (c *Client) Connect() {
 
 	c.logger.Debug("Event Hub processor setup success")
 
-	processorCtx, processorCancel := context.WithCancel(context.TODO())
-	c.processorCtx = processorCancel
-
-	// it is being run in a go-routine as it is a never ending process and has to be kept running to subscribe to events.
-	go func() {
-		if err = processor.Run(processorCtx); err != nil {
-			c.logger.Errorf("error occurred while running processor %v", err)
-
-			return
-		}
-
-		c.logger.Debug("Event Hub processor running successfully")
-	}()
-
-	c.processor = processor
+	c.newProcessor = newProcessor
 	c.producer = producerClient
 	c.consumer = consumer
 	c.checkPoint = checkpointStore
 
+	// it is being run in a go-routine as it is a never ending process and has to be kept running to subscribe to events.
+	c.startProcessor(processor)
+
 	c.logger.Debug("Event Hub client initialization complete")
 }
 
-// Subscribe checks all partitions for the first available event and returns it.
+// Subscribe returns the next event the processor hands out. While the processor is stopped it
+// returns errProcessorStopped rather than reading around the checkpoint store: the supervisor is
+// re-creating the processor, and reading from the latest position instead would skip events.
 func (c *Client) Subscribe(ctx context.Context, topic string) (*pubsub.Message, error) {
-	if c.producer == nil || c.consumer == nil || c.processor == nil {
+	proc := c.currentProcessor()
+
+	if c.producer == nil || c.consumer == nil || proc == nil {
 		return nil, errClientNotConnected
 	}
 
-	// Try processor approach first
-	partitionClient := c.processor.NextPartitionClient(ctx)
-	if partitionClient != nil {
-		return c.processEventsFromPartitionClient(ctx, topic, partitionClient)
+	partitionClient := proc.NextPartitionClient(ctx)
+	if partitionClient == nil {
+		if ctx.Err() != nil {
+			return nil, nil
+		}
+
+		return nil, c.processorStoppedError()
 	}
 
-	// Fallback to direct consumer approach if processor doesn't have partition clients ready
-	return c.subscribeDirectFromConsumer(ctx, topic)
+	return c.processEventsFromPartitionClient(ctx, topic, partitionClient)
 }
 
 // processEventsFromPartitionClient processes events using the processor partition client.
 func (c *Client) processEventsFromPartitionClient(ctx context.Context, topic string,
-	partitionClient *azeventhubs.ProcessorPartitionClient) (*pubsub.Message, error) {
+	partitionClient partitionReceiver) (*pubsub.Message, error) {
 	defer closePartitionResources(ctx, partitionClient)
 
 	timeout := c.getReceiveTimeout()
@@ -295,16 +312,7 @@ func (c *Client) processEventsFromPartitionClient(ctx context.Context, topic str
 		return nil, nil
 	}
 
-	// Create message from the first event
-	msg := pubsub.NewMessage(ctx)
-	msg.Value = events[0].Body
-	msg.Committer = &Message{
-		event:     events[0],
-		processor: partitionClient,
-		logger:    c.logger,
-	}
-	msg.Topic = topic
-	msg.MetaData = events[0].EventData
+	msg := c.toMessage(ctx, topic, events[0], partitionClient)
 
 	end := time.Since(start)
 	c.logger.Debug(&Log{
@@ -321,89 +329,20 @@ func (c *Client) processEventsFromPartitionClient(ctx context.Context, topic str
 	return msg, nil
 }
 
-// subscribeDirectFromConsumer uses consumer client directly as fallback.
-func (c *Client) subscribeDirectFromConsumer(ctx context.Context, topic string) (*pubsub.Message, error) {
-	// Get partition information
-	props, err := c.consumer.GetEventHubProperties(ctx, nil)
-	if err != nil {
-		c.logger.Errorf("Failed to get Event Hub properties: %v", err)
-		return nil, err
-	}
-
-	// Try each partition for available messages - use LATEST to avoid old messages
-	for _, partitionID := range props.PartitionIDs {
-		msg, err := c.tryReadFromPartition(ctx, partitionID, topic)
-		if err != nil {
-			c.logger.Debugf("Error reading from partition %s: %v", partitionID, err)
-			continue
-		}
-
-		if msg != nil {
-			return msg, nil
-		}
-	}
-
-	return nil, nil
-}
-
-// tryReadFromPartition attempts to read a single message from specified partition.
-func (c *Client) tryReadFromPartition(ctx context.Context, partitionID, topic string) (*pubsub.Message, error) {
-	// Create partition client for direct read with LATEST position to avoid old messages.
-	partitionClient, err := c.consumer.NewPartitionClient(partitionID, &azeventhubs.PartitionClientOptions{
-		StartPosition: azeventhubs.StartPosition{
-			Latest: to.Ptr(true), // Use Latest to only get new messages
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	defer partitionClient.Close(ctx)
-
-	timeout := c.getReceiveTimeout()
-
-	receiveCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	c.metrics.IncrementCounter(ctx, "app_pubsub_subscribe_total_count", "topic", topic, "subscription_name", partitionID)
-
-	start := time.Now()
-
-	events, err := partitionClient.ReceiveEvents(receiveCtx, 1, nil)
-
-	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
-		return nil, err
-	}
-
-	if len(events) == 0 {
-		return nil, nil // No message available in this partition
-	}
-
-	// Create message from event
+// toMessage wraps a received event. It is the one place that builds a pubsub.Message from an event.
+func (c *Client) toMessage(ctx context.Context, topic string, event *azeventhubs.ReceivedEventData,
+	cp checkpointer) *pubsub.Message {
 	msg := pubsub.NewMessage(ctx)
-
-	msg.Value = events[0].Body
+	msg.Value = event.Body
 	msg.Committer = &Message{
-		event:     events[0],
-		processor: nil, // Not using processor for direct reads
+		event:     event,
+		processor: cp,
 		logger:    c.logger,
 	}
 	msg.Topic = topic
-	msg.MetaData = events[0].EventData
+	msg.MetaData = event.EventData
 
-	end := time.Since(start)
-	c.logger.Debug(&Log{
-		Mode:          "SUB",
-		MessageValue:  strings.Join(strings.Fields(string(msg.Value)), " "),
-		Topic:         topic,
-		Host:          c.cfg.EventhubName + ":" + c.cfg.ConsumerGroup + ":" + partitionID,
-		PubSubBackend: backendName,
-		Time:          end.Microseconds(),
-	})
-
-	c.metrics.IncrementCounter(ctx, "app_pubsub_subscribe_success_count", "topic", topic, "subscription_name", partitionID)
-
-	return msg, nil
+	return msg
 }
 
 // getReceiveTimeout returns appropriate timeout based on Event Hub characteristics.
@@ -434,7 +373,7 @@ func (c *Client) isLikelyBasicTier() bool {
 	return len(props.PartitionIDs) <= basicTierMaxPartitions
 }
 
-func closePartitionResources(ctx context.Context, partitionClient *azeventhubs.ProcessorPartitionClient) {
+func closePartitionResources(ctx context.Context, partitionClient partitionReceiver) {
 	partitionClient.Close(ctx)
 }
 
@@ -503,6 +442,14 @@ func (c *Client) Health() datasource.Health {
 
 	if c.consumer == nil {
 		health.Details["error"] = errClientNotConnected.Error()
+
+		return health
+	}
+
+	// A stopped processor means nothing is being consumed, however reachable the namespace is.
+	if err := c.processorFailure(); err != nil {
+		health.Details["processor"] = "stopped"
+		health.Details["error"] = err.Error()
 
 		return health
 	}
@@ -621,6 +568,15 @@ func (c *Client) GetEventHubName() string {
 func (c *Client) Close() error {
 	var lastErr error
 
+	// Stop the processor first: its shutdown closes partition clients whose links belong to the
+	// consumer, so the consumer has to outlive it. Wait only briefly -- see processorStopWait.
+	if c.processorCtx != nil {
+		c.processorCtx()
+		c.logger.Debug("Event Hub processor context canceled")
+
+		c.awaitProcessorStop()
+	}
+
 	// Close producer if it exists
 	if c.producer != nil {
 		if err := c.producer.Close(context.Background()); err != nil {
@@ -635,12 +591,6 @@ func (c *Client) Close() error {
 			c.logger.Errorf("failed to close Event Hub consumer: %v", err)
 			lastErr = err
 		}
-	}
-
-	// Cancel processor context if it exists
-	if c.processorCtx != nil {
-		c.processorCtx()
-		c.logger.Debug("Event Hub processor context canceled")
 	}
 
 	return lastErr
