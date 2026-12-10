@@ -1,7 +1,6 @@
 package azure
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -37,8 +36,7 @@ var (
 	errFailedToListObjects       = errors.New("failed to list objects")
 	errFailedToListDirectory     = errors.New("failed to list directory")
 	errWriterAlreadyClosed       = errors.New("writer already closed")
-	errInvalidWhence             = errors.New("invalid whence")
-	errNegativeOffset            = errors.New("negative offset")
+	errFailedToRemove            = errors.New("failed to remove")
 	errShareNameEmpty            = errors.New("share name cannot be empty")
 )
 
@@ -256,7 +254,8 @@ func (s *storageAdapter) NewWriter(ctx context.Context, name string) io.WriteClo
 	// Create file if it doesn't exist (size 0 initially, will be resized on close)
 	// File might already exist, that's okay for writing
 	// Set content type based on file extension (e.g., .json -> application/json, .txt -> text/plain)
-	_, _ = fileClient.Create(ctx, 0, &azfile.CreateOptions{
+	// Only a successful Create guarantees the writer emptied the file, which lets Close remove it if the upload fails.
+	_, createErr := fileClient.Create(ctx, 0, &azfile.CreateOptions{
 		HTTPHeaders: &azfile.HTTPHeaders{
 			ContentType: &contentType,
 		},
@@ -267,6 +266,7 @@ func (s *storageAdapter) NewWriter(ctx context.Context, name string) io.WriteClo
 		fileClient: fileClient,
 		name:       name,
 		buffer:     make([]byte, 0),
+		owned:      createErr == nil,
 	}
 }
 
@@ -294,8 +294,9 @@ type azureWriter struct {
 	fileClient *azfile.Client
 	name       string
 	buffer     []byte
-	offset     int64
 	closed     bool
+	// owned is true once this writer created or emptied the file, so a failed upload may remove it.
+	owned bool
 }
 
 func (w *azureWriter) Write(p []byte) (int, error) {
@@ -322,10 +323,29 @@ func (w *azureWriter) Close() error {
 	// Get current file size to determine if we need to resize
 	props, err := w.fileClient.GetProperties(w.ctx, nil)
 	if err != nil {
-		return w.createNewFile()
+		err = w.createNewFile()
+	} else {
+		err = w.resizeAndUpload(&props)
 	}
 
-	return w.resizeAndUpload(&props)
+	if err != nil && w.owned {
+		// The file was created or emptied for this write, so nothing of value is lost by removing the
+		// zero-filled remains of the failed upload.
+		_, deleteErr := w.fileClient.Delete(w.ctx, nil)
+
+		return removeAfterFailure(err, w.name, deleteErr)
+	}
+
+	return err
+}
+
+// removeAfterFailure returns err, joined with the failure to remove the partly written file when there was one.
+func removeAfterFailure(err error, name string, deleteErr error) error {
+	if deleteErr == nil {
+		return err
+	}
+
+	return errors.Join(err, fmt.Errorf("%w %q after a failed upload: %w", errFailedToRemove, name, deleteErr))
 }
 
 // createNewFile creates a new file with the buffer size.
@@ -345,21 +365,16 @@ func (w *azureWriter) createNewFile() error {
 		return fmt.Errorf("failed to create file: %w", createErr)
 	}
 
-	reader := &bytesReadSeekCloser{data: w.buffer}
-	_, err := w.fileClient.UploadRange(w.ctx, w.offset, reader, &azfile.UploadRangeOptions{})
+	w.owned = true
 
-	return err
+	return w.upload()
 }
 
 // resizeAndUpload resizes the file if needed and uploads the buffer.
 func (w *azureWriter) resizeAndUpload(props *azfile.GetPropertiesResponse) error {
 	if props == nil || props.ContentLength == nil {
 		// If we can't get current size, just upload
-		reader := &bytesReadSeekCloser{data: w.buffer}
-
-		_, err := w.fileClient.UploadRange(w.ctx, w.offset, reader, &azfile.UploadRangeOptions{})
-
-		return err
+		return w.upload()
 	}
 
 	currentSize := *props.ContentLength
@@ -371,10 +386,14 @@ func (w *azureWriter) resizeAndUpload(props *azfile.GetPropertiesResponse) error
 		}
 	}
 
-	reader := &bytesReadSeekCloser{data: w.buffer}
-	_, err := w.fileClient.UploadRange(w.ctx, w.offset, reader, &azfile.UploadRangeOptions{})
+	return w.upload()
+}
 
-	return err
+// upload sends the buffer in ranges of at most azfile.MaxUpdateRangeBytes, the most one Put Range accepts.
+func (w *azureWriter) upload() error {
+	return w.fileClient.UploadBuffer(w.ctx, w.buffer, &azfile.UploadBufferOptions{
+		ChunkSize: azfile.MaxUpdateRangeBytes,
+	})
 }
 
 // statDirectory returns metadata for a directory.
@@ -517,13 +536,20 @@ func (s *storageAdapter) CopyObject(ctx context.Context, src, dst string) error 
 		return err
 	}
 
-	// Copy content type if available
-	if err := s.copyContentType(ctx, dstClient, srcProps); err != nil {
-		return err
+	// Copy content type if available, then upload the content to the destination
+	err = s.copyContentType(ctx, dstClient, srcProps)
+	if err == nil {
+		err = s.uploadToDestination(ctx, dstClient, downloadResp.Body, src, dst)
 	}
 
-	// Upload content to destination
-	return s.uploadToDestination(ctx, dstClient, downloadResp.Body, src, dst)
+	if err != nil {
+		// The destination was created above; do not leave a zero-filled file behind.
+		_, deleteErr := dstClient.Delete(ctx, nil)
+
+		return removeAfterFailure(err, dst, deleteErr)
+	}
+
+	return nil
 }
 
 // getSourceFileData downloads the source file and gets its properties.
@@ -622,10 +648,11 @@ func (*storageAdapter) copyContentType(ctx context.Context, dstClient *azfile.Cl
 }
 
 // uploadToDestination uploads the content to the destination file.
-func (*storageAdapter) uploadToDestination(ctx context.Context, dstClient *azfile.Client, body io.ReadCloser, src, dst string) error {
-	readSeekCloser := &readSeekCloserWrapper{reader: body}
-
-	_, err := dstClient.UploadRange(ctx, 0, readSeekCloser, &azfile.UploadRangeOptions{})
+// The body is streamed in ranges of at most azfile.MaxUpdateRangeBytes, the most one Put Range accepts.
+func (*storageAdapter) uploadToDestination(ctx context.Context, dstClient *azfile.Client, body io.Reader, src, dst string) error {
+	err := dstClient.UploadStream(ctx, body, &azfile.UploadStreamOptions{
+		ChunkSize: azfile.MaxUpdateRangeBytes,
+	})
 	if err != nil {
 		return fmt.Errorf("%w from %q to %q: %w", errFailedToCopyObject, src, dst, err)
 	}
@@ -782,110 +809,6 @@ func (s *storageAdapter) ListDir(ctx context.Context, prefix string) ([]file.Obj
 	}
 
 	return objects, prefixes, nil
-}
-
-// bytesReadSeekCloser wraps a byte slice to implement io.ReadSeekCloser.
-type bytesReadSeekCloser struct {
-	data   []byte
-	offset int64
-}
-
-func (b *bytesReadSeekCloser) Read(p []byte) (int, error) {
-	if b.offset >= int64(len(b.data)) {
-		return 0, io.EOF
-	}
-
-	n := copy(p, b.data[b.offset:])
-	b.offset += int64(n)
-
-	return n, nil
-}
-
-func (b *bytesReadSeekCloser) Seek(offset int64, whence int) (int64, error) {
-	var newOffset int64
-
-	switch whence {
-	case io.SeekStart:
-		newOffset = offset
-	case io.SeekCurrent:
-		newOffset = b.offset + offset
-	case io.SeekEnd:
-		newOffset = int64(len(b.data)) + offset
-	default:
-		return 0, fmt.Errorf("%w: %d", errInvalidWhence, whence)
-	}
-
-	if newOffset < 0 {
-		return 0, fmt.Errorf("%w: %d", errNegativeOffset, newOffset)
-	}
-
-	if newOffset > int64(len(b.data)) {
-		newOffset = int64(len(b.data))
-	}
-
-	b.offset = newOffset
-
-	return newOffset, nil
-}
-
-func (*bytesReadSeekCloser) Close() error {
-	return nil
-}
-
-// readSeekCloserWrapper wraps io.ReadCloser to implement io.ReadSeekCloser.
-// Note: Seek operations will read and discard data, which is inefficient but necessary for compatibility.
-type readSeekCloserWrapper struct {
-	reader io.ReadCloser
-	offset int64
-	buffer []byte
-}
-
-func (r *readSeekCloserWrapper) Read(p []byte) (int, error) {
-	return r.reader.Read(p)
-}
-
-func (r *readSeekCloserWrapper) Seek(offset int64, whence int) (int64, error) {
-	// For simplicity, we'll read all data into buffer on first seek
-	// This is not efficient but works for copy operations
-	if r.buffer == nil {
-		data, err := io.ReadAll(r.reader)
-		if err != nil {
-			return 0, err
-		}
-
-		r.buffer = data
-		r.reader = io.NopCloser(bytes.NewReader(r.buffer))
-	}
-
-	var newOffset int64
-
-	switch whence {
-	case io.SeekStart:
-		newOffset = offset
-	case io.SeekCurrent:
-		newOffset = r.offset + offset
-	case io.SeekEnd:
-		newOffset = int64(len(r.buffer)) + offset
-	default:
-		return 0, fmt.Errorf("%w: %d", errInvalidWhence, whence)
-	}
-
-	if newOffset < 0 {
-		return 0, fmt.Errorf("%w: %d", errNegativeOffset, newOffset)
-	}
-
-	if newOffset > int64(len(r.buffer)) {
-		newOffset = int64(len(r.buffer))
-	}
-
-	r.offset = newOffset
-	r.reader = io.NopCloser(bytes.NewReader(r.buffer[newOffset:]))
-
-	return newOffset, nil
-}
-
-func (r *readSeekCloserWrapper) Close() error {
-	return r.reader.Close()
 }
 
 // isDirectoryExistsError checks if the error indicates the directory already exists.
