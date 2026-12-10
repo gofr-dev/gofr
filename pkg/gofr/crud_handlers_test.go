@@ -361,6 +361,21 @@ func Test_GetAllHandler(t *testing.T) {
 				expectedResp: nil,
 				expectedErr:  errTest,
 			},
+			{
+				desc: "row stream fails part way",
+				mockResp: sqlmock.NewRows([]string{"id", "name", "is_employed"}).
+					AddRow(1, "John Doe", true).AddRow(2, "Jane Doe", false).RowError(1, errMock),
+				mockErr:      nil,
+				expectedResp: nil,
+				expectedErr:  errMock,
+			},
+			{
+				desc:         "row stream fails on the first row",
+				mockResp:     sqlmock.NewRows([]string{"id", "name", "is_employed"}).AddRow(1, "John Doe", true).RowError(0, errMock),
+				mockErr:      nil,
+				expectedResp: nil,
+				expectedErr:  errMock,
+			},
 		}
 		for i, tc := range tests {
 			t.Run(dc.dialect+" "+tc.desc, func(t *testing.T) {
