@@ -95,8 +95,8 @@ func (c *Container) Health(ctx context.Context) any {
 }
 
 // runHealthChecks fans out to every configured backend and waits for them. It reports whether every
-// check finished; a false means the timeout elapsed first and the map holds only what had been
-// recorded by then.
+// check finished; a false means the timeout elapsed first, and every backend that had not answered by
+// then is in the map as DOWN with the context error, so the operator can see which one was slow.
 //
 // It releases the round claim that Health took with beginRound — split deliberately, because only
 // this function knows when the abandoned checks are done, and releasing at the timeout is what the
@@ -133,17 +133,15 @@ func (c *Container) runHealthChecks(ctx context.Context, timeout time.Duration) 
 		}()
 	}
 
-	healthMap, downCount := collector.snapshot()
-
+	var timedOut error
 	if !complete {
-		// The backends that did not answer count as one aggregate failure, so the app reports
-		// DEGRADED rather than a confident UP built out of a partial map.
-		downCount++
+		timedOut = ctx.Err()
+	}
 
-		if c.Logger != nil {
-			c.Logger.Warnf("health check timed out after %s, reporting %d of the configured backends",
-				timeout, len(healthMap))
-		}
+	healthMap, downCount, unanswered := collector.snapshot(timedOut)
+
+	if unanswered > 0 && c.Logger != nil {
+		c.Logger.Warnf("health check timed out after %s, %d backend(s) had not answered", timeout, unanswered)
 	}
 
 	c.appHealth(healthMap, downCount)
@@ -152,9 +150,10 @@ func (c *Container) runHealthChecks(ctx context.Context, timeout time.Duration) 
 }
 
 // waitForChecks blocks until every check has finished or until ctx is done, and reports which of the
-// two happened. Datasources whose health check honors its context are canceled by the same deadline
-// and return promptly; once every outstanding check has returned, the next round probes afresh
-// instead of reporting a stalled one. Checks that cannot be canceled -- the health methods of SQL,
+// two happened. It returns the moment ctx is done, so a probe never outlasts HEALTH_CHECK_TIMEOUT.
+// Datasources whose health check honors its context are canceled by the same deadline and return
+// promptly; once every outstanding check has returned, the next round probes afresh instead of
+// reporting a stalled one. Checks that cannot be canceled -- the health methods of SQL,
 // Redis and PubSub take no context, and some datasources ignore the one they get -- are abandoned
 // rather than canceled and keep writing into the collector afterwards, which is why only a
 // snapshot ever leaves it.
@@ -277,6 +276,7 @@ func (c *Container) checkServices(ctx context.Context, collector *healthCollecto
 // that panics is reported DOWN, which is what it is.
 func runCheck(wg *sync.WaitGroup, collector *healthCollector, name string, check func()) {
 	wg.Add(1)
+	collector.expect(name)
 
 	go func() {
 		defer wg.Done()
@@ -299,7 +299,20 @@ func runCheck(wg *sync.WaitGroup, collector *healthCollector, name string, check
 type healthCollector struct {
 	mu        sync.Mutex
 	results   map[string]any
+	pending   map[string]struct{} // checks started and not yet recorded
 	downCount int
+}
+
+// expect registers a check that has been started, so a snapshot can tell which ones are still out.
+func (h *healthCollector) expect(name string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if h.pending == nil {
+		h.pending = make(map[string]struct{})
+	}
+
+	h.pending[name] = struct{}{}
 }
 
 func (h *healthCollector) record(name string, result any, down bool) {
@@ -307,6 +320,7 @@ func (h *healthCollector) record(name string, result any, down bool) {
 	defer h.mu.Unlock()
 
 	h.results[name] = result
+	delete(h.pending, name)
 
 	if down {
 		h.downCount++
@@ -315,16 +329,36 @@ func (h *healthCollector) record(name string, result any, down bool) {
 
 // snapshot copies what has been recorded so far. The copy is what leaves the collector; the
 // collector's own map stays private to whichever checks are still writing into it.
-func (h *healthCollector) snapshot() (results map[string]any, downCount int) {
+//
+// A non-nil timedOut means the round was abandoned: every check that has not recorded yet is added to
+// the copy as DOWN with that error, in the same shape as a check that panicked, and counted in
+// downCount. unanswered is how many were added. The placeholder lives only in the copy, so a check
+// that finishes later records into the collector and is picked up by the next round, not this one.
+func (h *healthCollector) snapshot(timedOut error) (results map[string]any, downCount, unanswered int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	results = make(map[string]any, len(h.results)+aggregateKeyCount)
+	results = make(map[string]any, len(h.results)+len(h.pending)+aggregateKeyCount)
 	for name, result := range h.results {
 		results[name] = result
 	}
 
-	return results, h.downCount
+	downCount = h.downCount
+
+	if timedOut == nil {
+		return results, downCount, 0
+	}
+
+	for name := range h.pending {
+		results[name] = datasource.Health{
+			Status:  datasource.StatusDown,
+			Details: map[string]any{errorDetailKey: timedOut.Error()},
+		}
+		downCount++
+		unanswered++
+	}
+
+	return results, downCount, unanswered
 }
 
 // cloneHealth copies the health map so that neither the cached result nor a result shared between
