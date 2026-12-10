@@ -672,6 +672,8 @@ func main() {
 
 > **Note**: SQS queues must be created before publishing or subscribing. Use AWS CLI, AWS Console, or the `CreateTopic` method in migrations to create queues programmatically. GoFr supports Standard Queues by default—FIFO queues are not currently supported. Advanced features like Dead Letter Queues (DLQ) and Broadcast (SNS) can be configured at the infrastructure level.
 
+> **Note**: `Query` on SQS receives messages without deleting them. They become visible to subscribers again after about one second, but each message `Query` returns counts as one receive: on a queue with a dead-letter redrive policy, repeated `Query` calls can move a message to the dead-letter queue before any subscriber handles it.
+
 #### LocalStack setup (local development)
 
 [LocalStack](https://localstack.cloud/) emulates AWS services locally, making it ideal for development and testing without an AWS account.
