@@ -274,6 +274,15 @@ Ops tooling that needs the full per-dependency map can scrape `GET /health` (or 
 }
 ```
 
+Each configured backend reports under its own key: `sql`, `redis`, `pubsub`, `mongo`, `cassandra`,
+`clickHouse`, `kv-store`, `dgraph`, `opentsdb`, `elasticsearch`, `oracle`, `couchbase`, `influx`, `solr`,
+`scylladb`, `surrealdb`, `arangodb`, `llm` (or `llm_<name>` for a named model), and each HTTP service by its
+name. If any key reports `DOWN`, the aggregate `status` is `DEGRADED`.
+
+Solr is the exception: its entry is the raw `/admin/info/system` response, `null` when Solr is unreachable, and only an unreachable or non-JSON Solr degrades the app until the driver reports a proper status.
+
+Probes have no time limit unless you set `HEALTH_CHECK_TIMEOUT`; set it so an unresponsive datasource cannot hang the health endpoint.
+
 > **Migrating from the old public map:** `/.well-known/health` used to wrap the map as
 > `{"data": {...}}`. This endpoint returns it bare, so tooling that read `data.<backend>` must
 > read `<backend>` at the top level.
