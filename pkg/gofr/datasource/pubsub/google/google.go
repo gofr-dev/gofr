@@ -21,6 +21,7 @@ var (
 	errSubscriptionNotProvided = errors.New("subscription name not provided")
 	errClientNotConnected      = errors.New("google pubsub client is not connected")
 	errTopicName               = errors.New("empty topic name")
+	errReceiveStopped          = errors.New("google pubsub receive stopped; the next Subscribe restarts it")
 )
 
 const (
@@ -191,7 +192,17 @@ func (g *googleClient) Subscribe(ctx context.Context, topic string) (*pubsub.Mes
 	}
 
 	select {
-	case m := <-receiveChan:
+	case m, ok := <-receiveChan:
+		if !ok {
+			// The receiver stopped. On shutdown stay quiet, otherwise report it so the caller backs off
+			// and the next Subscribe starts a new receiver.
+			if ctx.Err() != nil {
+				return nil, nil
+			}
+
+			return nil, errReceiveStopped
+		}
+
 		// Create span with links to producer span from message attributes
 		spanCtx, span := startSubscribeSpan(ctx, topic, extractMessageAttrs(m.MetaData))
 		defer span.End()
@@ -273,6 +284,8 @@ func (g *googleClient) startTopicSubscriber(ctx context.Context, topic string, e
 		select {
 		case receiveChan <- m:
 		case <-ctx.Done():
+			// Release the message now: Receive returns only after every message is acked, nacked or expired.
+			msg.Nack()
 		}
 	}
 
@@ -280,9 +293,28 @@ func (g *googleClient) startTopicSubscriber(ctx context.Context, topic string, e
 		if recErr := subscription.Receive(ctx, processMessage); recErr != nil {
 			g.logger.Errorf("error getting a message from google: %s", recErr.Error())
 		}
+
+		g.stopTopicReceiver(topic, receiveChan)
 	}()
 
 	return receiveChan, nil
+}
+
+// stopTopicReceiver clears the topic's receiver state after subscription.Receive has returned, so the
+// next Subscribe starts a new receiver, and closes ch to wake any Subscribe blocked on it. Receive returns
+// only after every callback has returned, so nothing sends on ch anymore. The identity check keeps it from
+// touching a newer receiver's entry, or closing a channel Close already closed.
+func (g *googleClient) stopTopicReceiver(topic string, ch chan *pubsub.Message) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if g.receiveChan[topic] != ch {
+		return
+	}
+
+	delete(g.receiveChan, topic)
+	delete(g.subStarted, topic)
+	close(ch)
 }
 
 func (g *googleClient) Query(ctx context.Context, query string, args ...any) ([]byte, error) {
@@ -439,8 +471,12 @@ func (g *googleClient) Close() error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	for _, c := range g.receiveChan {
+	for topic, c := range g.receiveChan {
 		close(c)
+
+		// Drop the entries so a receiver that exits later does not close the channel again.
+		delete(g.receiveChan, topic)
+		delete(g.subStarted, topic)
 	}
 
 	return nil

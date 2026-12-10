@@ -437,6 +437,156 @@ func TestClose_MultipleReceiveChans_ClientNil(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestClose_ClientNil_ClearsReceiveState(t *testing.T) {
+	g := &googleClient{
+		receiveChan: map[string]chan *pubsub.Message{
+			"topic1": make(chan *pubsub.Message),
+			"topic2": make(chan *pubsub.Message),
+		},
+		subStarted: map[string]struct{}{"topic1": {}, "topic2": {}},
+	}
+
+	require.NoError(t, g.Close())
+
+	assert.Empty(t, g.receiveChan)
+	assert.Empty(t, g.subStarted)
+}
+
+func newReceiveTestClient(t *testing.T, topic string) (*googleClient, *gcPubSub.Topic) {
+	t.Helper()
+
+	client := getGoogleClient(t)
+
+	t.Cleanup(func() { client.Close() })
+
+	ctrl := gomock.NewController(t)
+	mockMetrics := NewMockMetrics(ctrl)
+
+	mockMetrics.EXPECT().IncrementCounter(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(),
+		gomock.Any()).AnyTimes()
+
+	g := &googleClient{
+		client:      client,
+		logger:      logging.NewMockLogger(logging.DEBUG),
+		metrics:     mockMetrics,
+		Config:      Config{ProjectID: "test", SubscriptionName: "sub"},
+		receiveChan: make(map[string]chan *pubsub.Message),
+		subStarted:  make(map[string]struct{}),
+	}
+
+	topicObj, err := client.CreateTopic(t.Context(), topic)
+	require.NoError(t, err)
+
+	return g, topicObj
+}
+
+func hasSubStarted(g *googleClient, topic string) bool {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+
+	_, ok := g.subStarted[topic]
+
+	return ok
+}
+
+func TestGoogleClient_Subscribe_RestartsReceiverAfterReceiveEnds(t *testing.T) {
+	const topic = "restart-topic"
+
+	g, topicObj := newReceiveTestClient(t, topic)
+
+	// Receive runs on the context of the first Subscribe call, so it ends when this one expires.
+	shortCtx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+
+	msg, err := g.Subscribe(shortCtx, topic)
+	require.NoError(t, err)
+	require.Nil(t, msg)
+
+	require.Eventually(t, func() bool { return !hasSubStarted(g, topic) }, 5*time.Second, 10*time.Millisecond,
+		"the topic's receiver state must be cleared once Receive returns")
+
+	_, err = topicObj.Publish(t.Context(), &gcPubSub.Message{Data: []byte("after restart")}).Get(t.Context())
+	require.NoError(t, err)
+
+	ctx, cancelSub := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancelSub()
+
+	msg, err = g.Subscribe(ctx, topic)
+	require.NoError(t, err)
+	require.NotNil(t, msg)
+	assert.Equal(t, []byte("after restart"), msg.Value)
+}
+
+func TestGoogleClient_Subscribe_ReturnsErrorWhenReceiveStops(t *testing.T) {
+	const topic = "stopped-receive-topic"
+
+	g, topicObj := newReceiveTestClient(t, topic)
+
+	// The first Subscribe starts the receiver on its own context, which expires soon.
+	ctxA, cancelA := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancelA()
+
+	go func() { _, _ = g.Subscribe(ctxA, topic) }()
+
+	require.Eventually(t, func() bool { return hasSubStarted(g, topic) }, 5*time.Second, 10*time.Millisecond)
+
+	// A second caller with a live context waits on the same receiver; when it stops it must get an error.
+	ctxB, cancelB := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancelB()
+
+	_, err := g.Subscribe(ctxB, topic)
+	require.ErrorIs(t, err, errReceiveStopped)
+
+	// The next Subscribe starts a new receiver and recreates the subscription.
+	ctx2, cancel2 := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel2()
+
+	type result struct {
+		msg *pubsub.Message
+		err error
+	}
+
+	resCh := make(chan result, 1)
+
+	go func() {
+		m, subErr := g.Subscribe(ctx2, topic)
+		resCh <- result{m, subErr}
+	}()
+
+	require.Eventually(t, func() bool { return hasSubStarted(g, topic) }, 5*time.Second, 10*time.Millisecond)
+
+	_, err = topicObj.Publish(t.Context(), &gcPubSub.Message{Data: []byte("recreated")}).Get(t.Context())
+	require.NoError(t, err)
+
+	res := <-resCh
+	require.NoError(t, res.err)
+	require.NotNil(t, res.msg)
+	assert.Equal(t, []byte("recreated"), res.msg.Value)
+}
+
+func TestGoogleClient_Subscribe_ClosedReceiveChannel(t *testing.T) {
+	const topic = "closed-chan-topic"
+
+	g, _ := newReceiveTestClient(t, topic)
+
+	closed := make(chan *pubsub.Message)
+	close(closed)
+
+	g.receiveChan[topic] = closed
+	g.subStarted[topic] = struct{}{}
+
+	msg, err := g.Subscribe(t.Context(), topic)
+	require.ErrorIs(t, err, errReceiveStopped)
+	require.Nil(t, msg)
+
+	doneCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	msg, err = g.Subscribe(doneCtx, topic)
+	require.NoError(t, err)
+	require.Nil(t, msg)
+}
+
 func TestSubscribe_ClientNil(t *testing.T) {
 	g := &googleClient{}
 
