@@ -3903,3 +3903,75 @@ func TestPubSub_ReadPendingMessages_NilReplyReportsNothingRead(t *testing.T) {
 	assert.Empty(t, rec.messages())
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+// Before the fix, cleanupSubscription wrote ps.chanClosed[topic] without holding ps.mu (pubsub.go:934),
+// racing with the reads in dispatchMessage and getAvailableCapacity for other topics. Under -race the
+// old code fails this test with a reported data race; without -race it can crash with
+// "concurrent map read and map write".
+func TestPubSub_CleanupSubscription_DoesNotRaceWithOtherTopicReaders(t *testing.T) {
+	ps, _ := newRecordedPubSub(t, &Config{}, newAnyMetrics(t))
+
+	chB := registerReceiveChan(ps, "b", 1)
+
+	stop := make(chan struct{})
+
+	var wg sync.WaitGroup
+
+	wg.Add(1)
+
+	go func() {
+		defer wg.Done()
+
+		for {
+			select {
+			case <-chB:
+			case <-stop:
+				return
+			}
+		}
+	}()
+
+	for range 4 {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					ps.dispatchMessage(t.Context(), "b", &pubsub.Message{Topic: "b"})
+					ps.getAvailableCapacity("b")
+				}
+			}
+		}()
+	}
+
+	for range 500 {
+		chA := registerReceiveChan(ps, "a", 1)
+
+		ps.mu.Lock()
+		ps.subStarted["a"] = struct{}{}
+		ps.mu.Unlock()
+
+		ps.cleanupSubscription("a")
+
+		_, ok := <-chA
+		require.False(t, ok, "channel for topic a must be closed")
+	}
+
+	close(stop)
+	wg.Wait()
+
+	ps.mu.RLock()
+	defer ps.mu.RUnlock()
+
+	assert.NotContains(t, ps.receiveChan, "a")
+	assert.NotContains(t, ps.closeOnce, "a")
+	assert.NotContains(t, ps.subStarted, "a")
+	assert.NotContains(t, ps.chanClosed, "a")
+	assert.Contains(t, ps.receiveChan, "b")
+	assert.False(t, ps.chanClosed["b"])
+}
