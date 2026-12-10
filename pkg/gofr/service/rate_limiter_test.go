@@ -3,11 +3,14 @@ package service
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"gofr.dev/pkg/gofr/logging"
 )
 
 type mockStore struct {
@@ -93,6 +96,158 @@ func TestRateLimiter_checkRateLimit_Allowed(t *testing.T) {
 
 	err := rl.checkRateLimit(req)
 	assert.NoError(t, err)
+}
+
+// unparsablePath has a bad percent escape, so http.NewRequestWithContext fails on it.
+const unparsablePath = "search%zz"
+
+type unparsableCall func(ctx context.Context, h HTTP) (*http.Response, error)
+
+func unparsablePathCalls() map[string]unparsableCall {
+	hdr := map[string]string{"X-Test": "1"}
+	body := []byte("b")
+
+	return map[string]unparsableCall{
+		"Get": func(ctx context.Context, h HTTP) (*http.Response, error) {
+			return h.Get(ctx, unparsablePath, nil)
+		},
+		"GetWithHeaders": func(ctx context.Context, h HTTP) (*http.Response, error) {
+			return h.GetWithHeaders(ctx, unparsablePath, nil, hdr)
+		},
+		"Post": func(ctx context.Context, h HTTP) (*http.Response, error) {
+			return h.Post(ctx, unparsablePath, nil, body)
+		},
+		"PostWithHeaders": func(ctx context.Context, h HTTP) (*http.Response, error) {
+			return h.PostWithHeaders(ctx, unparsablePath, nil, body, hdr)
+		},
+		"Put": func(ctx context.Context, h HTTP) (*http.Response, error) {
+			return h.Put(ctx, unparsablePath, nil, body)
+		},
+		"PutWithHeaders": func(ctx context.Context, h HTTP) (*http.Response, error) {
+			return h.PutWithHeaders(ctx, unparsablePath, nil, body, hdr)
+		},
+		"Patch": func(ctx context.Context, h HTTP) (*http.Response, error) {
+			return h.Patch(ctx, unparsablePath, nil, body)
+		},
+		"PatchWithHeaders": func(ctx context.Context, h HTTP) (*http.Response, error) {
+			return h.PatchWithHeaders(ctx, unparsablePath, nil, body, hdr)
+		},
+		"Delete": func(ctx context.Context, h HTTP) (*http.Response, error) {
+			return h.Delete(ctx, unparsablePath, body)
+		},
+		"DeleteWithHeaders": func(ctx context.Context, h HTTP) (*http.Response, error) {
+			return h.DeleteWithHeaders(ctx, unparsablePath, body, hdr)
+		},
+		"Query": func(ctx context.Context, h HTTP) (*http.Response, error) {
+			return h.Query(ctx, unparsablePath, nil, body)
+		},
+		"QueryWithHeaders": func(ctx context.Context, h HTTP) (*http.Response, error) {
+			return h.QueryWithHeaders(ctx, unparsablePath, nil, body, hdr)
+		},
+	}
+}
+
+func TestRateLimiter_UnparsablePath_ReturnsParseError(t *testing.T) {
+	for name, call := range unparsablePathCalls() {
+		t.Run(name, func(t *testing.T) {
+			var keyCalls int
+
+			cfg := &RateLimiterConfig{
+				Requests: 10, Window: time.Second, Burst: 10,
+				Store:   &mockStore{allowed: true},
+				KeyFunc: func(*http.Request) string { keyCalls++; return "svc" },
+			}
+
+			svc := NewHTTPService("http://example.com", logging.NewMockLogger(logging.DEBUG), nil, cfg)
+
+			var err error
+
+			require.NotPanics(t, func() {
+				resp, e := call(t.Context(), svc)
+				if resp != nil {
+					_ = resp.Body.Close()
+				}
+
+				err = e
+			})
+
+			require.Error(t, err)
+
+			var urlErr *url.Error
+
+			require.ErrorAs(t, err, &urlErr)
+			assert.Zero(t, keyCalls, "the key function must not run for a request that cannot be built")
+		})
+	}
+}
+
+func TestRateLimiter_UnparsablePath_SameErrorAsWithoutLimiter(t *testing.T) {
+	addresses := []string{
+		"http://example.com",
+		"http://admin:hunter2@example.com",
+		"http://admin:hun%zzter2@example.com",
+	}
+
+	for _, addr := range addresses {
+		t.Run(addr, func(t *testing.T) {
+			cfg := &RateLimiterConfig{Requests: 10, Window: time.Second, Burst: 10, Store: &mockStore{allowed: true}}
+
+			plain := NewHTTPService(addr, logging.NewMockLogger(logging.DEBUG), nil)
+			limited := NewHTTPService(addr, logging.NewMockLogger(logging.DEBUG), nil, cfg)
+
+			resp, errWithout := plain.Get(t.Context(), unparsablePath, nil)
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+
+			var errWith error
+
+			require.NotPanics(t, func() {
+				r, e := limited.Get(t.Context(), unparsablePath, nil)
+				if r != nil {
+					_ = r.Body.Close()
+				}
+
+				errWith = e
+			})
+
+			require.Error(t, errWithout)
+			require.Error(t, errWith)
+			assert.Equal(t, errWithout.Error(), errWith.Error())
+
+			for _, secret := range []string{"hunter2", "hun", "ter2", "admin"} {
+				assert.NotContains(t, errWith.Error(), secret)
+			}
+		})
+	}
+}
+
+func TestRateLimiter_UnparsablePath_WrappedService(t *testing.T) {
+	cfg := &RateLimiterConfig{Requests: 10, Window: time.Second, Burst: 10, Store: &mockStore{allowed: true}}
+
+	svc := NewHTTPService("http://admin:hunter2@example.com", logging.NewMockLogger(logging.DEBUG), nil,
+		&DefaultHeaders{Headers: map[string]string{"X-Test": "1"}}, cfg)
+
+	var err error
+
+	require.NotPanics(t, func() {
+		resp, e := svc.Get(t.Context(), unparsablePath, nil)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+
+		err = e
+	})
+
+	require.Error(t, err)
+
+	var urlErr *url.Error
+
+	require.ErrorAs(t, err, &urlErr)
+
+	for _, secret := range []string{"hunter2", "admin"} {
+		assert.NotContains(t, err.Error(), secret)
+	}
 }
 
 func TestRateLimiter_HTTPMethods(t *testing.T) {
