@@ -72,7 +72,6 @@ func TestContext_HeaderAndCookie_OtherTransports(t *testing.T) {
 		req  Request
 	}{
 		{desc: "cmd", req: cmd2.NewRequest([]string{"app", "hello"})},
-		{desc: "graphql", req: &graphQLRequest{}},
 		{desc: "cron", req: noopRequest{}},
 		{desc: "pubsub", req: &pubsub.Message{}},
 		{desc: "websocket", req: &gofrWebsocket.Connection{}},
