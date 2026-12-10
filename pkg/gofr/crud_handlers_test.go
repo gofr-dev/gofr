@@ -566,6 +566,122 @@ func Test_UpdateHandler(t *testing.T) {
 	}
 }
 
+type updateDialectCase struct {
+	dialect     string
+	updateQuery string
+	selectQuery string
+}
+
+func updateDialectCases() []updateDialectCase {
+	return []updateDialectCase{
+		{
+			dialect:     "mysql",
+			updateQuery: "UPDATE `user_entity` SET `name`=?, `is_employed`=? WHERE `id`=?",
+			selectQuery: "SELECT * FROM `user_entity` WHERE `id`=?",
+		},
+		{
+			dialect:     "postgres",
+			updateQuery: `UPDATE "user_entity" SET "name"=$1, "is_employed"=$2 WHERE "id"=$3`,
+			selectQuery: `SELECT * FROM "user_entity" WHERE "id"=$1`,
+		},
+	}
+}
+
+func Test_UpdateHandler_RowsAffected(t *testing.T) {
+	e := entity{
+		name:       "userEntity",
+		entityType: reflect.TypeOf(userEntity{}),
+		primaryKey: "id",
+		tableName:  "user_entity",
+	}
+
+	dialectCases := updateDialectCases()
+
+	const (
+		id      = "42"
+		reqBody = `{"id":42,"name":"goFr","isEmployed":true}`
+		success = "userEntity successfully updated with id: 42"
+	)
+
+	type testCase struct {
+		desc         string
+		setup        func(mock sqlmock.Sqlmock, updateQuery, selectQuery string)
+		expectedResp any
+		expectedErr  error
+	}
+
+	tests := []testCase{
+		{
+			desc: "missing id returns 404",
+			setup: func(mock sqlmock.Sqlmock, updateQuery, selectQuery string) {
+				mock.ExpectExec(updateQuery).WithArgs("goFr", true, id).WillReturnResult(sqlmock.NewResult(0, 0))
+				mock.ExpectQuery(selectQuery).WithArgs(id).WillReturnRows(sqlmock.NewRows(nil))
+			},
+			expectedErr: gofrHTTP.ErrorEntityNotFound{Name: "id", Value: id},
+		},
+		{
+			desc: "RowsAffected error is returned",
+			setup: func(mock sqlmock.Sqlmock, updateQuery, _ string) {
+				mock.ExpectExec(updateQuery).WithArgs("goFr", true, id).WillReturnResult(sqlmock.NewErrorResult(errTest))
+			},
+			expectedErr: errTest,
+		},
+		{
+			desc: "lookup error is returned, not 404",
+			setup: func(mock sqlmock.Sqlmock, updateQuery, selectQuery string) {
+				mock.ExpectExec(updateQuery).WithArgs("goFr", true, id).WillReturnResult(sqlmock.NewResult(0, 0))
+				mock.ExpectQuery(selectQuery).WithArgs(id).WillReturnError(errTest)
+			},
+			expectedErr: errTest,
+		},
+		{
+			// MySQL reports changed rows, so a PUT that sends the current values reports 0 for an existing row.
+			desc: "unchanged values on an existing row still succeed",
+			setup: func(mock sqlmock.Sqlmock, updateQuery, selectQuery string) {
+				mock.ExpectExec(updateQuery).WithArgs("goFr", true, id).WillReturnResult(sqlmock.NewResult(0, 0))
+				mock.ExpectQuery(selectQuery).WithArgs(id).
+					WillReturnRows(sqlmock.NewRows([]string{"id", "name", "is_employed"}).AddRow(42, "goFr", true))
+			},
+			expectedResp: success,
+		},
+		{
+			desc: "one row affected skips the lookup",
+			setup: func(mock sqlmock.Sqlmock, updateQuery, _ string) {
+				mock.ExpectExec(updateQuery).WithArgs("goFr", true, id).WillReturnResult(sqlmock.NewResult(0, 1))
+			},
+			expectedResp: success,
+		},
+	}
+
+	for _, dc := range dialectCases {
+		for _, tc := range tests {
+			t.Run(dc.dialect+" "+tc.desc, func(t *testing.T) {
+				c := container.NewContainer(nil)
+				db, mock, _ := gofrSql.NewSQLMocksWithConfig(t, &gofrSql.DBConfig{Dialect: dc.dialect})
+				c.SQL = db
+
+				defer db.Close()
+
+				tc.setup(mock, dc.updateQuery, dc.selectQuery)
+
+				ctx := createTestContext(http.MethodPut, "/user", id, []byte(reqBody), c)
+
+				resp, err := e.Update(ctx)
+
+				assert.Equal(t, tc.expectedResp, resp)
+
+				if tc.expectedErr != nil {
+					require.ErrorIs(t, err, tc.expectedErr)
+				} else {
+					require.NoError(t, err)
+				}
+
+				require.NoError(t, mock.ExpectationsWereMet())
+			})
+		}
+	}
+}
+
 func Test_DeleteHandler(t *testing.T) {
 	c, mocks := container.NewMockContainer(t)
 
