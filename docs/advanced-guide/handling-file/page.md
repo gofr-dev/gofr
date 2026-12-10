@@ -367,7 +367,7 @@ To create subdirectories as well
 err := ctx.File.MkdirAll("my_dir/sub_dir", os.ModePerm)
 ```
 
-> Note: On FTP, `Mkdir` and `MkdirAll` create real directories on the server (`MKD`). `MkdirAll` creates the missing parents and accepts ones that already exist. `Mkdir` on an existing directory returns nil, and on an existing file returns an error. The permission argument is ignored because FTP has no mode on `MKD`.
+> Note: On FTP, `Mkdir` and `MkdirAll` create real directories on the server (`MKD`). `MkdirAll` creates the missing parents and accepts ones that already exist. `Mkdir` on an existing directory returns nil, and on an existing file returns an error. The permission argument is ignored because FTP has no mode on `MKD`. On a server that hides dotfiles from listings and has no `MLST` (vsftpd by default), `Mkdir` and `MkdirAll` on an already existing dot-directory return an error.
 
 ### Get current Directory
 
@@ -509,7 +509,7 @@ if entry.IsDir() {
 fmt.Printf("%v: %v Size: %v Last Modified Time : %v\n", entryType, entry.Name(), entry.Size(), entry.ModTime())
 ```
 
-> Note: On FTP, `Stat` on a directory returns `IsDir() == true` with the directory's own entry, including for an empty directory. Servers that support `MLST` answer it in one command. On other servers GoFr lists the parent directory, so `Stat` and `Open` cost one listing of the parent. A dotfile the server leaves out of that listing (vsftpd does by default) costs one more listing of the file itself. A dot-directory hidden that way is reported as not found.
+> Note: On FTP, `Stat` on a directory returns `IsDir() == true` with the directory's own entry, including for an empty directory. Servers that support `MLST` answer it in one command. On other servers GoFr lists the parent directory, so `Stat` and `Open` cost one listing of the parent. A dotfile the server leaves out of that listing (vsftpd does by default) costs one more listing of the file itself. An empty dot-directory hidden that way is reported as not found, and a non-empty one is reported as a directory with size 0.
 
 > Note: In S3 and GCS:
 >
