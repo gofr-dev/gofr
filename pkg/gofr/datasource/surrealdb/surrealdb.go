@@ -16,6 +16,7 @@ import (
 
 var (
 	errNotConnected             = errors.New("not connected to database")
+	errInvalidIdentifier        = errors.New("invalid SurrealDB identifier")
 	errNoDatabaseInstance       = errors.New("failed to connect to SurrealDB: no valid database instance")
 	errInvalidCredentialsConfig = errors.New("both username and password must be provided")
 	errNoRecord                 = errors.New("no record found")
@@ -468,25 +469,49 @@ func (c *Client) executeQuery(ctx context.Context, operation, entity, query stri
 
 // CreateNamespace creates a new namespace in the SurrealDB instance.
 func (c *Client) CreateNamespace(ctx context.Context, namespace string) error {
-	query := fmt.Sprintf("DEFINE NAMESPACE %s;", namespace)
+	quoted, err := quoteIdent(namespace)
+	if err != nil {
+		return err
+	}
+
+	query := fmt.Sprintf("DEFINE NAMESPACE %s;", quoted)
+
 	return c.executeQuery(ctx, "Creating", namespace, query)
 }
 
 // CreateDatabase creates a new database in the SurrealDB instance.
 func (c *Client) CreateDatabase(ctx context.Context, database string) error {
-	query := fmt.Sprintf("DEFINE DATABASE %s;", database)
+	quoted, err := quoteIdent(database)
+	if err != nil {
+		return err
+	}
+
+	query := fmt.Sprintf("DEFINE DATABASE %s;", quoted)
+
 	return c.executeQuery(ctx, "Creating", database, query)
 }
 
 // DropNamespace deletes a namespace from the SurrealDB instance.
 func (c *Client) DropNamespace(ctx context.Context, namespace string) error {
-	query := fmt.Sprintf("REMOVE NAMESPACE %s;", namespace)
+	quoted, err := quoteIdent(namespace)
+	if err != nil {
+		return err
+	}
+
+	query := fmt.Sprintf("REMOVE NAMESPACE %s;", quoted)
+
 	return c.executeQuery(ctx, "Dropping", namespace, query)
 }
 
 // DropDatabase deletes a database from the SurrealDB instance.
 func (c *Client) DropDatabase(ctx context.Context, database string) error {
-	query := fmt.Sprintf("REMOVE DATABASE %s;", database)
+	quoted, err := quoteIdent(database)
+	if err != nil {
+		return err
+	}
+
+	query := fmt.Sprintf("REMOVE DATABASE %s;", quoted)
+
 	return c.executeQuery(ctx, "Dropping", database, query)
 }
 

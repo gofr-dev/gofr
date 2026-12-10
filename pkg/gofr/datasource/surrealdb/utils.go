@@ -12,6 +12,17 @@ import (
 
 var rgx = regexp.MustCompile(`\s+`)
 
+// quoteIdent wraps name in backticks so SurrealDB reads it as one identifier, whatever characters or
+// reserved words it contains. Names that cannot be quoted safely (empty, or holding a backtick, a backslash
+// or a NUL byte) are rejected, because a backslash would escape the closing backtick.
+func quoteIdent(name string) (string, error) {
+	if name == "" || strings.ContainsAny(name, "`\\\x00") {
+		return "", fmt.Errorf("%w: %q", errInvalidIdentifier, name)
+	}
+
+	return "`" + name + "`", nil
+}
+
 // clean takes a string query as input and performs two operations to clean it up:
 // 1. It replaces multiple consecutive whitespace characters with a single space.
 // 2. It trims leading and trailing whitespace from the string.
