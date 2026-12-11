@@ -52,7 +52,9 @@ func NewGlobeSpinner(o Output) *Spinner {
 func (s *Spinner) Spin(ctx context.Context) *Spinner {
 	t := time.NewTicker(s.fps)
 	s.ticker = t
-	s.done = make(chan struct{})
+	done := make(chan struct{})
+	s.done = done
+	s.stopOnce = sync.Once{} // re-arm Stop so the spinner can be reused: Spin, Stop, Spin, Stop
 	i := 0
 
 	s.outStream.HideCursor()
@@ -67,7 +69,7 @@ func (s *Spinner) Spin(ctx context.Context) *Spinner {
 			select {
 			case <-ctx.Done():
 				return
-			case <-s.done:
+			case <-done:
 				return
 			case <-t.C:
 				s.outStream.Print("\r")
@@ -84,11 +86,11 @@ func (s *Spinner) Spin(ctx context.Context) *Spinner {
 // Stop ends the spinner goroutine, waits for it to exit so no frame is printed afterwards, and
 // restores the cursor. It is safe to call more than once and after the context was canceled.
 func (s *Spinner) Stop() {
-	s.stopOnce.Do(func() {
-		if s.done == nil {
-			return // Spin was never called
-		}
+	if s.done == nil {
+		return // Spin was never called; do not use up stopOnce
+	}
 
+	s.stopOnce.Do(func() {
 		close(s.done)
 		s.wg.Wait()
 

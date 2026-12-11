@@ -131,6 +131,34 @@ func TestSpinner_StopTwice(t *testing.T) {
 	})
 }
 
+// TestSpinner_Reuse: Spin, Stop, Spin, Stop must stop the goroutine and restore the cursor
+// each time. On the old Once-guarded Stop (spinner.go) the second Stop was a no-op and the
+// second goroutine kept printing, so wg.Wait below would never be satisfied.
+func TestSpinner_Reuse(t *testing.T) {
+	b := &bytes.Buffer{}
+	spinner := NewDotSpinner(&Out{out: b})
+
+	spinner.Stop() // before Spin: must not use up the Once
+
+	for range 2 {
+		spinner.Spin(t.Context())
+		spinner.Stop()
+
+		stopped := make(chan struct{})
+
+		go func() {
+			spinner.wg.Wait()
+			close(stopped)
+		}()
+
+		select {
+		case <-stopped:
+		case <-time.After(5 * time.Second):
+			t.Fatal("spinner goroutine still running after Stop")
+		}
+	}
+}
+
 func TestSpinner_contextDone(t *testing.T) {
 	b := &bytes.Buffer{}
 	out := &Out{out: b}
