@@ -158,27 +158,48 @@ func (c *Client) Connect() {
 func (c *Client) resolve() {
 	def, ok := providerDefaults(c.Provider)
 
-	// Precedence for the endpoint: the BaseURL field, then LLM_BASE_URL from config, then the
-	// provider default.
-	c.baseURL = c.BaseURL
-	if c.baseURL == "" && c.config != nil {
-		c.baseURL = c.config.Get(envBaseURL)
-	}
-
-	if c.baseURL == "" && ok {
-		c.baseURL = def.baseURL
-	}
+	c.resolveBaseURL(def, ok)
 
 	if c.apiKey != "" {
 		return
 	}
 
-	// Prefer the generic LLM_API_KEY (consistent with LLM_PROVIDER/LLM_MODEL) and fall back to the
-	// provider-specific key (OPENAI_API_KEY, GROQ_API_KEY, ...) so existing conventions still work.
-	c.apiKey = c.lookupKey(envAPIKey)
+	c.resolveAPIKey(def, ok)
+}
+
+// resolveBaseURL sets the endpoint: the BaseURL field, then LLM_BASE_URL from config (only when it
+// belongs to this client's provider), then the provider default.
+func (c *Client) resolveBaseURL(def providerDefault, ok bool) {
+	c.baseURL = c.BaseURL
+	if c.baseURL == "" && c.usesGenericConfig() {
+		c.baseURL = c.lookupKey(envBaseURL)
+	}
+
+	if c.baseURL == "" && ok {
+		c.baseURL = def.baseURL
+	}
+}
+
+// resolveAPIKey prefers the generic LLM_API_KEY (consistent with LLM_PROVIDER/LLM_MODEL) when it
+// belongs to this client's provider, and falls back to the provider-specific key (OPENAI_API_KEY,
+// GROQ_API_KEY, ...) so existing conventions still work. A client of another provider never gets
+// the generic key, so one provider's key is not sent to another provider.
+func (c *Client) resolveAPIKey(def providerDefault, ok bool) {
+	if c.usesGenericConfig() {
+		c.apiKey = c.lookupKey(envAPIKey)
+	}
+
 	if c.apiKey == "" && ok {
 		c.apiKey = c.lookupKey(def.envVar)
 	}
+}
+
+// usesGenericConfig reports whether LLM_API_KEY and LLM_BASE_URL apply to this client: LLM_PROVIDER
+// is unset, or names this client's provider.
+func (c *Client) usesGenericConfig() bool {
+	p := c.lookupKey(envProvider)
+
+	return p == "" || p == string(c.Provider)
 }
 
 // lookupKey reads a key through the injected config only. GoFr's config is env-backed, so this

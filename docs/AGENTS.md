@@ -65,7 +65,8 @@ Rules to keep in your head so you don't have to re-fetch on every change:
    set `BaseURL` for any other OpenAI-compatible endpoint. Or skip the call and set `LLM_PROVIDER`, `LLM_MODEL` and
    `LLM_API_KEY` (optional `LLM_BASE_URL`) in `configs/.env`.
 2. **Never hardcode the API key.** It comes from `LLM_API_KEY`, then the provider's own variable (`OPENAI_API_KEY`,
-   `GROQ_API_KEY`, ...).
+   `GROQ_API_KEY`, ...). `LLM_API_KEY` and `LLM_BASE_URL` apply only to the provider named in `LLM_PROVIDER` (or to
+   every client when it is unset); other providers read only their own variable.
 3. **Call the model through `c.LLM()`**: `Generate`, `Chat`, `Stream`, `Embed`. It is already traced and metered. Extra
    models: `app.AddLLM(m, gofr.WithName("fast"))`, used as `c.LLM("fast")`. Not every provider supports every method;
    handle `ai.ErrEmbedNotSupported` / `ai.ErrStreamNotSupported` as ordinary errors.
