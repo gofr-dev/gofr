@@ -169,6 +169,11 @@ func (s *Server) runTool(ctx context.Context, p callParams) *toolResult {
 		return errorResult(s.clientText(p.Name, err))
 	}
 
+	// A plain string (a non-JSON response body) is shown as-is, not JSON-quoted.
+	if text, ok := res.Value().(string); ok {
+		return &toolResult{Content: []textContent{{Type: contentTypeText, Text: text}}}
+	}
+
 	raw, err := res.JSON()
 	if err != nil {
 		return errorResult("failed to encode tool result")

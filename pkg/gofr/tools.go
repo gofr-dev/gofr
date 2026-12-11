@@ -22,8 +22,9 @@ import (
 )
 
 var (
-	errToolStatus      = errors.New("tool returned an error status")
-	errUnsafePathParam = errors.New("unsafe path parameter")
+	errToolStatus         = errors.New("tool returned an error status")
+	errToolResultTooLarge = errors.New("tool result too large")
+	errUnsafePathParam    = errors.New("unsafe path parameter")
 )
 
 const (
@@ -110,14 +111,26 @@ func (rt *routerTools) Call(ctx context.Context, name string, args json.RawMessa
 		copyAuthHeaders(req.Header, h)
 	}
 
-	rec := gofrHTTP.NewResponseCapture(maxToolResponseBytes)
+	// Capture one byte past the cap so an over-limit body is detected instead of silently cut.
+	rec := gofrHTTP.NewResponseCapture(maxToolResponseBytes + 1)
 	rt.app.httpServer.router.ServeHTTP(rec, req)
 
 	if rec.Status() >= http.StatusBadRequest {
 		return ai.Result{}, fmt.Errorf("%w: tool %q returned status %d", errToolStatus, name, rec.Status())
 	}
 
-	return ai.NewResult(json.RawMessage(rec.Body())), nil
+	body := rec.Body()
+
+	switch {
+	case len(body) > maxToolResponseBytes:
+		return ai.Result{}, fmt.Errorf("%w: tool %q result exceeds 4 MiB", errToolResultTooLarge, name)
+	case len(body) == 0:
+		return ai.NewResult(nil), nil
+	case json.Valid(body):
+		return ai.NewResult(json.RawMessage(body)), nil
+	default:
+		return ai.NewResult(string(body)), nil
+	}
 }
 
 func (rt *routerTools) specFor(method, pathTemplate string) (ai.ToolSpec, bool) {

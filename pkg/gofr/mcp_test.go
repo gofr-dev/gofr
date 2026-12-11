@@ -22,6 +22,7 @@ import (
 	"gofr.dev/pkg/gofr/config"
 	"gofr.dev/pkg/gofr/container"
 	gofrHTTP "gofr.dev/pkg/gofr/http"
+	"gofr.dev/pkg/gofr/http/response"
 	"gofr.dev/pkg/gofr/testutil"
 )
 
@@ -897,4 +898,45 @@ func TestRun_CanceledStartupExitsZero(t *testing.T) {
 	})
 
 	assert.False(t, exited, "a startup canceled by signal is a clean stop, not a failure")
+}
+
+func TestRouterTools_Call_NonJSONBodyIsText(t *testing.T) {
+	app, rt := testRouterTools(t)
+	app.GET("/report", func(*Context) (any, error) {
+		return response.File{Content: []byte("a,b\n1,2\n"), ContentType: "text/csv"}, nil
+	})
+
+	res, err := rt.Call(t.Context(), "get_report", nil)
+	require.NoError(t, err)
+
+	assert.Equal(t, "a,b\n1,2\n", res.Value())
+
+	_, err = res.JSON()
+	require.NoError(t, err)
+}
+
+func TestRouterTools_Call_OversizeResultFails(t *testing.T) {
+	app, rt := testRouterTools(t)
+	app.GET("/big", func(*Context) (any, error) {
+		return response.File{Content: []byte(strings.Repeat("x", 5<<20)), ContentType: "text/plain"}, nil
+	})
+
+	_, err := rt.Call(t.Context(), "get_big", nil)
+
+	require.ErrorIs(t, err, errToolResultTooLarge)
+	assert.Contains(t, err.Error(), "4 MiB")
+}
+
+func TestRouterTools_Call_ResultAtCapSucceeds(t *testing.T) {
+	app, rt := testRouterTools(t)
+	app.GET("/cap", func(*Context) (any, error) {
+		return response.File{Content: []byte(strings.Repeat("x", maxToolResponseBytes)), ContentType: "text/plain"}, nil
+	})
+
+	res, err := rt.Call(t.Context(), "get_cap", nil)
+	require.NoError(t, err)
+
+	text, ok := res.Value().(string)
+	require.True(t, ok)
+	assert.Len(t, text, maxToolResponseBytes)
 }

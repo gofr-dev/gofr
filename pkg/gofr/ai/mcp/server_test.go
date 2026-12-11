@@ -174,6 +174,7 @@ func TestServer_ToolsCall(t *testing.T) {
 		wantResult  bool
 		wantIsError bool
 		wantText    string
+		wantExact   bool
 	}{
 		{
 			name:       "success",
@@ -181,6 +182,19 @@ func TestServer_ToolsCall(t *testing.T) {
 			body:       `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_user","arguments":{"id":"1"}}}`,
 			wantResult: true,
 			wantText:   `{"ok":"get_user"}`,
+		},
+		{
+			name: "string result returned verbatim",
+			tools: &fakeTools{
+				specs: []ai.ToolSpec{readTool()},
+				call: func(context.Context, string, json.RawMessage) (ai.Result, error) {
+					return ai.NewResult("a,b\n1,2\n"), nil
+				},
+			},
+			body:       `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"get_user","arguments":{}}}`,
+			wantResult: true,
+			wantText:   "a,b\n1,2\n",
+			wantExact:  true,
 		},
 		{
 			name:        "unknown-tool",
@@ -237,6 +251,12 @@ func TestServer_ToolsCall(t *testing.T) {
 
 			assert.Equal(t, tc.wantIsError, res.IsError)
 			require.Len(t, res.Content, 1)
+			if tc.wantExact {
+				assert.Equal(t, tc.wantText, res.Content[0].Text)
+
+				return
+			}
+
 			assert.Contains(t, res.Content[0].Text, tc.wantText)
 		})
 	}

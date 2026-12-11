@@ -38,6 +38,9 @@ The input schema for each tool is derived from the route's path parameters.
 When a tool is called, its arguments are dispatched like a real request: path parameters fill the
 route and the remaining arguments become query values.
 
+A JSON response is returned to the agent as-is. Any other body (text, CSV, HTML, XML) is returned as plain
+text. A response larger than 4 MiB fails the call with "tool result exceeds 4 MiB".
+
 ### Read-only
 
 Only safe, non-mutating handlers are exposed as tools: the read-only methods (`GET`, `HEAD`,
