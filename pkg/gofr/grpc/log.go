@@ -287,11 +287,14 @@ func logGRPCEntry(logger Logger, logEntry *gRPCLog, method string) {
 	}
 }
 
+// streamMessageSlashes is the slash count of /pkg.Svc/Method/Send.
+const streamMessageSlashes = 3
+
 // isStreamMessage reports whether method is a per-message stream entry (/pkg.Svc/Method/Send and
 // friends). Unary RPCs and stream summaries have only two slashes, so a method merely named
 // Send* or Recv* is not matched.
 func isStreamMessage(method string) bool {
-	if strings.Count(method, "/") < 3 {
+	if strings.Count(method, "/") < streamMessageSlashes {
 		return false
 	}
 

@@ -251,6 +251,7 @@ func TestServer_ToolsCall(t *testing.T) {
 
 			assert.Equal(t, tc.wantIsError, res.IsError)
 			require.Len(t, res.Content, 1)
+
 			if tc.wantExact {
 				assert.Equal(t, tc.wantText, res.Content[0].Text)
 
