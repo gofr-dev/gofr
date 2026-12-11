@@ -150,14 +150,14 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  TRACER_HOST
--  Hostname of the tracing collector. Required if TRACE_EXPORTER is set to zipkin or jaeger.
+-  Hostname of the tracing collector, used when TRACER_URL is unset.
 -  **DEPRECATED**
 
 ---
 
 -  TRACER_PORT
--  Port of the tracing collector. Required if TRACE_EXPORTER is set to zipkin or jaeger.
--  9411
+-  Port of the tracing collector, used with TRACER_HOST when TRACER_URL is unset.
+-  4317 (otlp, jaeger), 9411 (otherwise)
 -  **DEPRECATED**
 
 ---
