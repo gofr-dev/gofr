@@ -895,6 +895,16 @@ This document lists all the configuration options supported by the GoFr framewor
 - MQTT_RETRIEVE_RETAINED
 - Retrieve retained messages on subscription
 
+---
+
+-  MQTT_CLEAN_SESSION
+-  Defaults to `true`. Set it to `false` to use a persistent session: messages are acked only after the handler returns nil and unacked messages are redelivered on reconnect. Requires `MQTT_CLIENT_ID` and `MQTT_QOS` 1 or 2, as the broker does not keep QoS 0 messages
+
+---
+
+-  MQTT_CLIENT_ID
+-  Fixed client ID, used as is instead of the random ID with `MQTT_CLIENT_ID_SUFFIX`, even with a clean session. Needed for a persistent session and must be unique per running instance
+
 {% /table %}
 
 **NATS JetStream**

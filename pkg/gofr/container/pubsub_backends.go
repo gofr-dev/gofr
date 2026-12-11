@@ -39,6 +39,10 @@ const configTrue = "true"
 const pubsubBackendsLinked = true
 
 func (c *Container) createMqttPubSub(conf config.Config) pubsub.Client {
+	return mqtt.New(c.mqttConfigFromEnv(conf), c.Logger, c.metricsManager)
+}
+
+func (c *Container) mqttConfigFromEnv(conf config.Config) *mqtt.Config {
 	var qos byte
 
 	port, err := strconv.Atoi(conf.GetOrDefault("MQTT_PORT", "0"))
@@ -66,21 +70,29 @@ func (c *Container) createMqttPubSub(conf config.Config) pubsub.Client {
 		qos = 0
 	}
 
-	configs := &mqtt.Config{
-		Protocol:         conf.GetOrDefault("MQTT_PROTOCOL", "tcp"), // using tcp as default method to connect to broker
-		Hostname:         conf.Get("MQTT_HOST"),
-		Port:             port,
-		Username:         conf.Get("MQTT_USER"),
-		Password:         conf.Get("MQTT_PASSWORD"),
-		ClientID:         conf.Get("MQTT_CLIENT_ID_SUFFIX"),
-		QoS:              qos,
-		Order:            order,
-		RetrieveRetained: retrieveRetained,
-		KeepAlive:        keepAlive,
-		CloseTimeout:     0 * time.Millisecond,
+	// MQTT_CLEAN_SESSION defaults to true; only an explicit false opts into a persistent session
+	cleanSession, err := strconv.ParseBool(conf.GetOrDefault("MQTT_CLEAN_SESSION", configTrue))
+	if err != nil {
+		cleanSession = true
+
+		c.Logger.Error("Invalid value for MQTT_CLEAN_SESSION, using default: true")
 	}
 
-	return mqtt.New(configs, c.Logger, c.metricsManager)
+	return &mqtt.Config{
+		Protocol:          conf.GetOrDefault("MQTT_PROTOCOL", "tcp"), // using tcp as default method to connect to broker
+		Hostname:          conf.Get("MQTT_HOST"),
+		Port:              port,
+		Username:          conf.Get("MQTT_USER"),
+		Password:          conf.Get("MQTT_PASSWORD"),
+		ClientID:          conf.Get("MQTT_CLIENT_ID_SUFFIX"),
+		QoS:               qos,
+		Order:             order,
+		RetrieveRetained:  retrieveRetained,
+		KeepAlive:         keepAlive,
+		CloseTimeout:      0 * time.Millisecond,
+		PersistentSession: !cleanSession,
+		FixedClientID:     conf.Get("MQTT_CLIENT_ID"),
+	}
 }
 
 func (c *Container) createKafkaPubSub(conf config.Config) {
