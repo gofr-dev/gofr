@@ -311,9 +311,9 @@ func metricsPath(r *http.Request) (path string, templated bool) {
 	path = gofrhttp.RouteTemplate(r)
 	templated = path != ""
 
-	// It is "" for unmatched routes and for routes built without an explicit
-	// Path() (e.g. PathPrefix-only handlers), so fall back to r.URL.Path there
-	// to keep a usable path label rather than an empty key.
+	// It is "" for unmatched routes (and routes with no path matcher at all),
+	// so fall back to r.URL.Path there to keep a usable path label rather than
+	// an empty key. A PathPrefix-only route yields its prefix, not "".
 	if !templated {
 		path = r.URL.Path
 	}
@@ -321,7 +321,8 @@ func metricsPath(r *http.Request) (path string, templated bool) {
 	// An exact Path route answers one bounded template, so neither the file
 	// extension nor a "/static" prefix may replace it (gofr#4861); both exist
 	// for static directories, which are prefix routes.
-	exact := templated && isExactPathRoute(route)
+	isExact := isExactPathRoute(route)
+	exact := templated && isExact
 
 	if !exact {
 		switch strings.ToLower(filepath.Ext(r.URL.Path)) {
@@ -333,7 +334,7 @@ func metricsPath(r *http.Request) (path string, templated bool) {
 	// A prefix route at "/" (a static directory served from the root) answers
 	// any path, so its template says nothing bounded about the request; an exact
 	// route at "/" answers only "/".
-	rootPrefix := path == "/" && !isExactPathRoute(route)
+	rootPrefix := path == "/" && !isExact
 
 	if routemark.IsCatchAll(route) || rootPrefix || (!exact && strings.HasPrefix(path, "/static")) {
 		path, templated = r.URL.Path, false
