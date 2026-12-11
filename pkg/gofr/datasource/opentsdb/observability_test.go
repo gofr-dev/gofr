@@ -122,12 +122,12 @@ func (r *recTracer) Start(ctx context.Context, _ string, _ ...trace.SpanStartOpt
 func TestOpenTSDB_FailedCallMarksSpanError(t *testing.T) {
 	tests := []struct {
 		desc    string
-		call    func(c *Client, mockHTTP *MockhttpClient) error
+		call    func(t *testing.T, c *Client, mockHTTP *MockhttpClient) error
 		wantErr error
 	}{
 		{
 			desc: "QueryDataPoints request failure",
-			call: func(c *Client, mockHTTP *MockhttpClient) error {
+			call: func(t *testing.T, c *Client, mockHTTP *MockhttpClient) error {
 				mockHTTP.EXPECT().Do(gomock.Any()).Return(nil, errRequestFailed).Times(1)
 
 				param := &QueryParam{Start: 1700000000, Queries: []SubQuery{{Aggregator: "sum", Metric: "cpu"}}}
@@ -138,7 +138,7 @@ func TestOpenTSDB_FailedCallMarksSpanError(t *testing.T) {
 		},
 		{
 			desc: "HealthCheck dial failure",
-			call: func(c *Client, _ *MockhttpClient) error {
+			call: func(t *testing.T, c *Client, _ *MockhttpClient) error {
 				orig := dialContext
 
 				t.Cleanup(func() { dialContext = orig })
@@ -153,7 +153,7 @@ func TestOpenTSDB_FailedCallMarksSpanError(t *testing.T) {
 		},
 		{
 			desc: "PostAnnotation request failure",
-			call: func(c *Client, mockHTTP *MockhttpClient) error {
+			call: func(t *testing.T, c *Client, mockHTTP *MockhttpClient) error {
 				mockHTTP.EXPECT().Do(gomock.Any()).Return(nil, errRequestFailed).Times(1)
 
 				return c.PostAnnotation(t.Context(), &Annotation{StartTime: 1700000000, Description: "d"}, &AnnotationResponse{})
@@ -168,7 +168,7 @@ func TestOpenTSDB_FailedCallMarksSpanError(t *testing.T) {
 			rec := &recTracer{}
 			client.tracer = rec
 
-			err := tc.call(client, mockHTTP)
+			err := tc.call(t, client, mockHTTP)
 
 			require.ErrorIs(t, err, tc.wantErr)
 			require.NotEmpty(t, rec.spans)
