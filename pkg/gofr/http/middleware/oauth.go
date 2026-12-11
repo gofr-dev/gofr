@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"gofr.dev/pkg/gofr/logging"
 )
 
 var (
@@ -77,6 +79,42 @@ type OauthConfigs struct {
 	Provider        JWKSProvider
 	RefreshInterval time.Duration
 	Path            string
+
+	// Logger reports a JWKS response that cannot be parsed or holds no usable key. Optional: when
+	// nil, those failures are logged to stderr by a GoFr logger. EnableOAuth sets it to the app logger.
+	Logger jwksLogger
+}
+
+// jwksLogger is the logging contract NewOAuth needs; app.Logger() satisfies it.
+type jwksLogger interface {
+	Errorf(format string, args ...any)
+}
+
+// errorLogger returns the configured logger, falling back to a GoFr stderr logger so a bad
+// JWKS is never silent.
+func (c OauthConfigs) errorLogger() jwksLogger {
+	if c.Logger == nil {
+		return logging.NewLogger(logging.ERROR)
+	}
+
+	return c.Logger
+}
+
+// jwksPathForLog returns the JWKS path without its query string, which may hold secrets.
+func jwksPathForLog(path string) string {
+	path, _, _ = strings.Cut(path, "?")
+
+	return path
+}
+
+// isJWKSContentError reports whether err means the response was received but its content is
+// unusable. Fetch failures are already logged by the HTTP service client.
+func isJWKSContentError(err error) bool {
+	var syntaxErr *json.SyntaxError
+
+	var typeErr *json.UnmarshalTypeError
+
+	return errors.As(err, &syntaxErr) || errors.As(err, &typeErr) || errors.Is(err, errEmptyResponseBody)
 }
 
 // NewOAuth creates a PublicKeyProvider that periodically fetches and updates public keys from a JWKS endpoint.
@@ -106,11 +144,19 @@ func NewOAuth(config OauthConfigs) PublicKeyProvider {
 func (p *PublicKeys) updateKeys(config OauthConfigs) {
 	jwks, err := getPublicKeys(context.Background(), config.Provider, config.Path)
 	if err != nil {
+		if isJWKSContentError(err) {
+			config.errorLogger().Errorf("cannot parse JWKS from %q: %v; keeping the previous keys",
+				jwksPathForLog(config.Path), err)
+		}
+
 		return
 	}
 
 	keys := publicKeyFromJWKS(jwks)
 	if len(keys) == 0 {
+		config.errorLogger().Errorf("JWKS from %q has no usable key; keeping the previous keys",
+			jwksPathForLog(config.Path))
+
 		return
 	}
 
