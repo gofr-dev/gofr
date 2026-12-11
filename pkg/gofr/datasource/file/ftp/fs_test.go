@@ -783,7 +783,8 @@ func TestFileSystem_MkdirAll_SendsEachComponentOnce(t *testing.T) {
 		want []string
 	}{
 		{"dot and parent components are skipped", "a/./b/../c/", []string{"a", "a/b", "a/b/c"}},
-		{"empty components are skipped", "//a//b//", []string{"a", "a/b"}},
+		{"empty components are skipped", "a//b//", []string{"a", "a/b"}},
+		{"repeated leading slashes keep one", "//a//b//", []string{"/a", "/a/b"}},
 	}
 
 	for _, tc := range tests {
