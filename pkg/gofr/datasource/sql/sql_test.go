@@ -1914,7 +1914,12 @@ func TestPushDBMetrics_LabelsEachPool(t *testing.T) {
 				pushDBMetrics(database, metrics)
 			}()
 
-			<-done
+			// A mismatch makes gomock Fatalf inside the goroutine (Goexit), which closes finished but never done.
+			select {
+			case <-done:
+			case <-finished:
+			}
+
 			close(database.stopSignal)
 			<-finished
 		})

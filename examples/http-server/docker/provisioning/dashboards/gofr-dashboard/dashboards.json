@@ -3035,7 +3035,7 @@
           "editorMode": "code",
           "expr": "app_sql_inUse_connections{}",
           "hide": false,
-          "legendFormat": "InUse",
+          "legendFormat": "InUse {{hostname}}/{{database}}",
           "range": true,
           "refId": "B"
         },
@@ -3047,7 +3047,7 @@
           "editorMode": "code",
           "expr": "app_sql_open_connections{}",
           "hide": false,
-          "legendFormat": "Open",
+          "legendFormat": "Open {{hostname}}/{{database}}",
           "range": true,
           "refId": "C"
         }
