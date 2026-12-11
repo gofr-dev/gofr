@@ -97,6 +97,8 @@ The `hello-world` server involves three essential steps:
 > In Go, functions are first-class citizens, allowing easy handler definition and reference.
 > HTTP Handler functions should follow the `func(ctx *gofr.Context) (any, error)` signature.
 > They take a context as input, returning two values: the response data and an error (set to `nil` when there is no error).
+>
+> The default JSON response sets the success status from the HTTP method: `201 Created` for POST when data is returned (`202 Accepted` when it is `nil`), `204 No Content` for DELETE, and `200 OK` for every other method. A `204` response has no body, so whatever a DELETE handler returns is not sent; return `nil`.
 
 GoFr {% new-tab-link  newtab=false title="context" href="/docs/references/context" /%} `ctx *gofr.Context` serves as a wrapper for requests, responses, and dependencies, providing various functionalities.
 
