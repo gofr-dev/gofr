@@ -307,6 +307,19 @@ func runMigrations(ctx context.Context, c *container.Container, mg migrator, ds 
 	}
 }
 
+// joinUnlockErrors combines a datasource's own lock-release error with the error from the rest of the
+// unlock chain. A nil side is dropped, so a single failure is returned as is and errors.Is still matches it.
+func joinUnlockErrors(own, next error) error {
+	switch {
+	case next == nil:
+		return own
+	case own == nil:
+		return next
+	default:
+		return errors.Join(own, next)
+	}
+}
+
 func getKeys(migrationsMap map[int64]Migrate) (invalidKeys, validKeys []int64) {
 	for k := range migrationsMap {
 		if migrationsMap[k].UP != nil {

@@ -316,7 +316,13 @@ func (sqlMigrator) startRefresh(ctx context.Context, cancel context.CancelFunc, 
 	}
 }
 
+// unlock always delegates to the next migrator, even when releasing the SQL lock fails, so one
+// failed release does not leave the other datasources' locks to expire on their TTL.
 func (d sqlMigrator) unlock(c *container.Container, ownerID string) error {
+	return joinUnlockErrors(d.releaseLock(c, ownerID), d.migrator.unlock(c, ownerID))
+}
+
+func (sqlMigrator) releaseLock(c *container.Container, ownerID string) error {
 	dialect := c.SQL.Dialect()
 
 	var deleteQuery string
@@ -347,7 +353,7 @@ func (d sqlMigrator) unlock(c *container.Container, ownerID string) error {
 
 	c.Debug("SQL lock released successfully")
 
-	return d.migrator.unlock(c, ownerID)
+	return nil
 }
 
 func (sqlMigrator) name() string {

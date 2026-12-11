@@ -243,6 +243,8 @@ When running multiple instances of your application (e.g., in Kubernetes or Dock
 
 **✅ Crash recovery** - Locks auto-expire after 15 seconds if a pod crashes
 
+**✅ Reliable release** - GoFr releases every datasource's lock even when releasing one of them fails; a lock it could not release expires after 15 seconds
+
 ### Example Deployment
 
 \`\`\`yaml

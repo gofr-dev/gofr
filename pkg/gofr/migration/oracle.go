@@ -289,7 +289,13 @@ func isOracleDuplicateKeyError(err error) bool {
 	return strings.Contains(msg, "ora-00001") || isDuplicateKeyError(err)
 }
 
+// unlock always delegates to the next migrator, even when releasing the Oracle lock fails, so one
+// failed release does not leave the other datasources' locks to expire on their TTL.
 func (om oracleMigrator) unlock(c *container.Container, ownerID string) error {
+	return joinUnlockErrors(om.releaseLock(c, ownerID), om.migrator.unlock(c, ownerID))
+}
+
+func (om oracleMigrator) releaseLock(c *container.Container, ownerID string) error {
 	if err := om.Oracle.Exec(context.Background(), deleteOracleLock, lockKey, ownerID); err != nil {
 		c.Errorf("unable to release Oracle lock: %v", err)
 		return errLockReleaseFailed
@@ -297,7 +303,7 @@ func (om oracleMigrator) unlock(c *container.Container, ownerID string) error {
 
 	c.Debug("Oracle lock released successfully")
 
-	return om.migrator.unlock(c, ownerID)
+	return nil
 }
 
 func (oracleMigrator) name() string {

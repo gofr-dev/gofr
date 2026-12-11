@@ -356,6 +356,8 @@ func TestOracleMigrator_Unlock(t *testing.T) {
 
 		mocks.Oracle.EXPECT().Exec(gomock.Any(), deleteOracleLock, lockKey, "owner-1").
 			Return(sql.ErrConnDone)
+		// The old early return skipped this call, so the next datasource's lock was left to expire.
+		mockMigrator.EXPECT().unlock(mockContainer, "owner-1").Return(nil).Times(1)
 
 		err := m.unlock(mockContainer, "owner-1")
 		assert.Equal(t, errLockReleaseFailed, err)
@@ -373,6 +375,7 @@ func TestOracleMigrator_Unlock(t *testing.T) {
 		// PL/SQL raises error when 0 rows deleted (lock was stolen)
 		mocks.Oracle.EXPECT().Exec(gomock.Any(), deleteOracleLock, lockKey, "owner-1").
 			Return(errOracleLockStolen)
+		mockMigrator.EXPECT().unlock(mockContainer, "owner-1").Return(nil)
 
 		err := m.unlock(mockContainer, "owner-1")
 		assert.Equal(t, errLockReleaseFailed, err)
