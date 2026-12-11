@@ -365,9 +365,18 @@ func (c *Client) UseMetrics(metrics any) {
 
 // UseTracer sets the tracer for InfluxDB client.
 func (c *Client) UseTracer(tracer any) {
-	if tracer, ok := tracer.(trace.Tracer); ok {
-		c.tracer = tracer
+	t, ok := tracer.(trace.Tracer)
+	if !ok {
+		// Ignoring the tracer silently is what hid the missing spans before, so say so.
+		if c.logger != nil {
+			c.logger.Errorf("influxdb: ignoring a tracer of type %T, so no span is created; "+
+				"pass a go.opentelemetry.io/otel/trace.Tracer", tracer)
+		}
+
+		return
 	}
+
+	c.tracer = t
 }
 
 func (c *Client) WritePoint(ctx context.Context,
