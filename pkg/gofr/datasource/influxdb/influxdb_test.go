@@ -761,6 +761,20 @@ func Test_UseTracer(t *testing.T) {
 	}
 }
 
+func Test_UseTracer_ReportsAnUnsupportedTracer(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockLogger := NewMockLogger(ctrl)
+
+	client := New(Config{})
+	client.UseLogger(mockLogger)
+
+	mockLogger.EXPECT().Errorf(gomock.Any(), gomock.Any()).Times(1)
+
+	client.UseTracer("invalid")
+
+	assert.Nil(t, client.tracer)
+}
+
 func Test_WritePoint_RecordsSpan(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	recorder, tracer := newRecordingTracer(t)
