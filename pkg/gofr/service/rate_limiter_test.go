@@ -359,6 +359,40 @@ func TestNewHTTPService_RateLimiterKeyIndependentOfOptionOrder(t *testing.T) {
 	}
 }
 
+func TestNewHTTPService_RateLimiter_UnparsableAddressDoesNotPanic(t *testing.T) {
+	cb := &CircuitBreakerConfig{Threshold: 1, Interval: time.Second}
+	newRL := func() *RateLimiterConfig {
+		return &RateLimiterConfig{Requests: 1, Window: time.Second, Burst: 1}
+	}
+
+	tests := []struct {
+		name string
+		opts func() []Options
+	}{
+		{"after circuit breaker", func() []Options { return []Options{cb, newRL()} }},
+		{"rate limiter first", func() []Options { return []Options{newRL(), cb} }},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := NewHTTPService("http://exa mple.com", logging.NewMockLogger(logging.ERROR), nil, tc.opts()...)
+
+			var err error
+
+			require.NotPanics(t, func() {
+				resp, getErr := svc.Get(t.Context(), "x", nil)
+				if resp != nil {
+					_ = resp.Body.Close()
+				}
+
+				err = getErr
+			})
+
+			require.Error(t, err)
+		})
+	}
+}
+
 func newOKServer(t *testing.T) *httptest.Server {
 	t.Helper()
 
