@@ -2,6 +2,7 @@ package kafka
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"sync"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/segmentio/kafka-go"
+	"github.com/segmentio/kafka-go/sasl/plain"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -506,6 +508,95 @@ func TestKafkaClient_getNewReader(t *testing.T) {
 	reader := k.getNewReader("test")
 
 	assert.NotNil(t, reader)
+}
+
+func TestKafkaClient_createReader_UsesClientDialer(t *testing.T) {
+	k := &kafkaClient{
+		dialer: &kafka.Dialer{
+			Timeout:       time.Second,
+			SASLMechanism: plain.Mechanism{Username: "u", Password: "p"},
+			TLS:           &tls.Config{MinVersion: tls.VersionTLS12},
+		},
+		config: Config{Brokers: []string{"localhost:9092"}},
+	}
+
+	reader, err := k.createReader("orders", 5)
+	require.NoError(t, err)
+
+	defer reader.Close()
+
+	got := reader.Config().Dialer
+
+	assert.Same(t, k.dialer, got)
+	assert.NotNil(t, got.SASLMechanism)
+	assert.NotNil(t, got.TLS)
+}
+
+func TestKafkaClient_createReader_UsesDialerAfterReconnect(t *testing.T) {
+	first := &kafka.Dialer{Timeout: time.Second}
+	second := &kafka.Dialer{Timeout: 2 * time.Second}
+
+	k := &kafkaClient{
+		dialer: first,
+		config: Config{Brokers: []string{"localhost:9092"}},
+	}
+
+	r1, err := k.createReader("orders", 0)
+	require.NoError(t, err)
+
+	defer r1.Close()
+
+	// reconnectAdminLocked swaps the dialer under connMu.
+	k.connMu.Lock()
+	k.dialer = second
+	k.connMu.Unlock()
+
+	r2, err := k.createReader("orders", 0)
+	require.NoError(t, err)
+
+	defer r2.Close()
+
+	assert.Same(t, first, r1.Config().Dialer)
+	assert.Same(t, second, r2.Config().Dialer)
+}
+
+// TestKafkaClient_createReader_ConcurrentDialerSwap_NoRace runs createReader while
+// the dialer is swapped under connMu, as a reconnect does; -race fails if
+// createReader reads k.dialer without the lock.
+func TestKafkaClient_createReader_ConcurrentDialerSwap_NoRace(t *testing.T) {
+	k := &kafkaClient{
+		dialer: &kafka.Dialer{Timeout: time.Second},
+		config: Config{Brokers: []string{"localhost:9092"}},
+	}
+
+	const iters = 100
+
+	var wg sync.WaitGroup
+
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+
+		for i := 0; i < iters; i++ {
+			r, err := k.createReader("orders", 0)
+			if assert.NoError(t, err) {
+				_ = r.Close()
+			}
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+
+		for i := 0; i < iters; i++ {
+			k.connMu.Lock()
+			k.dialer = &kafka.Dialer{Timeout: time.Duration(i+1) * time.Second}
+			k.connMu.Unlock()
+		}
+	}()
+
+	wg.Wait()
 }
 
 func TestNewKafkaClient(t *testing.T) {
