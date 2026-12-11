@@ -228,6 +228,54 @@ func TestRemoveAll_RemoteDirSlash(t *testing.T) {
 	assert.Empty(t, entries)
 }
 
+func TestRemoveAll_InvalidProvider(t *testing.T) {
+	fs := &fileSystem{CommonFileSystem: &file.CommonFileSystem{
+		Provider: nil, Location: "test", ProviderName: "FTP",
+	}}
+
+	require.ErrorIs(t, fs.RemoveAll("x"), errInvalidProvider)
+}
+
+// A dropped connection is a network error, not a server reply, so it must surface as an error
+// from the DELE attempt, the listing at the root and the existence check.
+func TestRemoveAll_ConnectionLost(t *testing.T) {
+	fs, adapter, dir := newRemoveAllFS(t)
+
+	createTestFile(t, dir, "f.txt", []byte("x"))
+
+	conn, err := adapter.serverConn()
+	require.NoError(t, err)
+
+	require.NoError(t, conn.Quit())
+
+	require.ErrorIs(t, fs.RemoveAll("f.txt"), errFailedToDeleteObject)
+	require.ErrorIs(t, fs.RemoveAll(""), errFailedToListObjects)
+	assert.True(t, entryExists(conn, "f.txt"), "an unverifiable listing counts as existing")
+
+	_, err = os.Stat(filepath.Join(dir, "f.txt"))
+	require.NoError(t, err, "the file must still be there")
+}
+
+// An empty directory inside a read-only parent: DELE and the listing work, RMD fails with 550
+// and the entry is still listed, so the failure must be reported.
+func TestRemoveAll_RemoveDirFailureIsReported(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+
+	fs, _, dir := newRemoveAllFS(t)
+
+	mkHostDir(t, dir, "ro/empty")
+	require.NoError(t, os.Chmod(filepath.Join(dir, "ro"), 0o555))
+
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "ro"), 0o755) })
+
+	require.ErrorIs(t, fs.RemoveAll("ro/empty"), errFailedToDeleteObject)
+
+	_, err := os.Stat(filepath.Join(dir, "ro", "empty"))
+	require.NoError(t, err, "the directory must still be there")
+}
+
 // With a real RemoteDir, only that directory is touched: its contents go, it stays, and
 // files outside it stay.
 func TestRemoveAll_RemoteDir(t *testing.T) {
