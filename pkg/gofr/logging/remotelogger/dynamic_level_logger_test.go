@@ -393,7 +393,7 @@ func TestLogLevelChangeToFatal_NoExit(t *testing.T) {
 	// still guaranteed to be visible — so the announcement goes to stderr.
 	var stdout string
 
-	stderr := testutil.StdoutOutputForFunc(func() {
+	stderr := testutil.StderrOutputForFunc(func() {
 		stdout = testutil.StdoutOutputForFunc(func() {
 			rl := New(logging.INFO, mockServer.URL, 10*time.Millisecond)
 
@@ -612,7 +612,7 @@ func TestRemoteLogger_AllLevelTransitionsAnnounced(t *testing.T) {
 					rl  logging.Logger
 				)
 
-				stderr := testutil.StdoutOutputForFunc(func() {
+				stderr := testutil.StderrOutputForFunc(func() {
 					out = testutil.StdoutOutputForFunc(func() {
 						rl = New(old, server.URL, time.Hour)
 
@@ -689,12 +689,12 @@ func TestRemoteLoggerLogEntryMatchesLog(t *testing.T) {
 // TestRemoteLoggerErrorEntryMatchesError is the same parity on the path a 5xx
 // takes, which reaches a different writer and could regress on its own.
 func TestRemoteLoggerErrorEntryMatchesError(t *testing.T) {
-	viaError := testutil.StdoutOutputForFunc(func() {
+	viaError := testutil.StderrOutputForFunc(func() {
 		l, _ := New(logging.INFO, "", time.Second).(*remoteLogger)
 		l.Error(map[string]any{"uri": "/x", "response": 500})
 	})
 
-	viaEntry := testutil.StdoutOutputForFunc(func() {
+	viaEntry := testutil.StderrOutputForFunc(func() {
 		l, _ := New(logging.INFO, "", time.Second).(*remoteLogger)
 		l.ErrorEntry(map[string]any{"uri": "/x", "response": 500})
 	})
