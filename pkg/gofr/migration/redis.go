@@ -85,6 +85,16 @@ func (m redisMigrator) beginTransaction(c *container.Container) transactionData 
 func (m redisMigrator) commitMigration(c *container.Container, data *transactionData) error {
 	migrationVersion := strconv.FormatInt(data.MigrationNumber, 10)
 
+	// Run the migration's own commands first. Redis has no rollback: if a command fails inside EXEC the
+	// others are still applied, so the record must not be part of this transaction.
+	// An empty pipeline is a no-op, which also avoids leaving a dangling transaction.
+	_, err := data.RedisTx.Exec(context.Background())
+	if err != nil {
+		c.Logger.Errorf("migration %v for Redis failed with err: %v", migrationVersion, err)
+
+		return err
+	}
+
 	if data.UsedDatasources[dsRedis] {
 		jsonData, err := json.Marshal(redisData{
 			Method:    migrationMethodUP,
@@ -97,20 +107,12 @@ func (m redisMigrator) commitMigration(c *container.Container, data *transaction
 			return err
 		}
 
-		_, err = data.RedisTx.HSet(context.Background(), "gofr_migrations", map[string]string{migrationVersion: string(jsonData)}).Result()
+		err = c.Redis.HSet(context.Background(), "gofr_migrations", map[string]string{migrationVersion: string(jsonData)}).Err()
 		if err != nil {
 			c.Logger.Errorf("migration %v for Redis failed with err: %v", migrationVersion, err)
 
 			return err
 		}
-	}
-
-	// Always execute the pipeline to avoid leaving dangling transactions.
-	_, err := data.RedisTx.Exec(context.Background())
-	if err != nil {
-		c.Logger.Errorf("migration %v for Redis failed with err: %v", migrationVersion, err)
-
-		return err
 	}
 
 	return m.migrator.commitMigration(c, data)
