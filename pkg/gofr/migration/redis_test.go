@@ -416,6 +416,10 @@ func TestRedisMigrator_CommitMigration_ExecError(t *testing.T) {
 		UsedDatasources: map[string]bool{dsRedis: true},
 	}
 
+	// Queue one of the migration's own commands: an empty pipeline never reaches the server,
+	// so EXEC must have work to do for the closed miniredis below to make it fail.
+	data.RedisTx.Set(context.Background(), "key", "value", 0)
+
 	// We close the miniredis to simulate an execution error
 	s.Close()
 	mockLogger.EXPECT().Errorf(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
