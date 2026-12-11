@@ -415,6 +415,7 @@ func TestRateLimiter_ReusedConfigPointerKeepsServicesApart(t *testing.T) {
 	}
 
 	a, b := newSvc(srvA.URL), newSvc(srvB.URL)
+
 	t.Cleanup(cfg.Store.StopCleanup)
 
 	status, err := getRLStatus(t, a)
