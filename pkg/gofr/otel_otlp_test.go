@@ -192,3 +192,39 @@ func Test_initTracer_invalidConfig(t *testing.T) {
 		assert.Contains(t, logMessage, tc.expectedLogMessage, "TEST[%d], Failed.\n%s", i, tc.desc)
 	}
 }
+
+// Test_initTracer_defaultsPortWhenOnlyHostSet pins the wiring in initTracer: with
+// TRACER_HOST and no TRACER_PORT or TRACER_URL, the deprecated host/port path
+// must resolve the exporter's own default port (4317 for otlp and jaeger), not
+// the 9411 that used to be applied to every exporter.
+func Test_initTracer_defaultsPortWhenOnlyHostSet(t *testing.T) {
+	tests := []struct {
+		exporter string
+		expected string
+	}{
+		{exporter: "jaeger", expected: "Exporting traces to jaeger at localhost:4317"},
+		{exporter: "otlp", expected: "Exporting traces to otlp at localhost:4317"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.exporter, func(t *testing.T) {
+			t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
+
+			var stderr string
+
+			stdout := testutil.StdoutOutputForFunc(func() {
+				stderr = testutil.StderrOutputForFunc(func() {
+					mockContainer, _ := container.NewMockContainer(t)
+
+					a := App{
+						Config:    config.NewMockConfig(map[string]string{"TRACE_EXPORTER": tt.exporter, "TRACER_HOST": "localhost"}),
+						container: mockContainer,
+					}
+					a.initTracer()
+				})
+			})
+
+			require.Contains(t, stdout+stderr, tt.expected)
+		})
+	}
+}

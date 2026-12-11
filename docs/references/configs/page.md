@@ -150,7 +150,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  TRACER_HOST
--  Hostname of the tracing collector, used when TRACER_URL is unset.
+-  Hostname of the tracing collector, used by the `otlp`, `jaeger` and `zipkin` exporters when TRACER_URL is unset.
 -  **DEPRECATED**
 
 ---
