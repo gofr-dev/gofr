@@ -22,12 +22,12 @@ func runInline(f func()) { f() }
 // so no test sends anything to gofr.dev.
 
 // newTelemetryServer returns a server that forwards every decoded payload to the returned buffered channel.
-func newTelemetryServer(t *testing.T) (*httptest.Server, chan TelemetryData) {
+func newTelemetryServer(t *testing.T) (server *httptest.Server, payloads chan TelemetryData) {
 	t.Helper()
 
 	ch := make(chan TelemetryData, 4)
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var data TelemetryData
 
 		assert.Equal(t, http.MethodPost, r.Method)
@@ -41,7 +41,9 @@ func newTelemetryServer(t *testing.T) (*httptest.Server, chan TelemetryData) {
 
 	t.Cleanup(server.Close)
 
-	return server, ch
+	payloads = ch
+
+	return server, payloads
 }
 
 func TestSendStartupTelemetry_Disabled(t *testing.T) {
