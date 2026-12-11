@@ -54,7 +54,7 @@ func (a *App) initTracer() {
 
 	// deprecated : tracer_host and tracer_port are deprecated and will be removed in upcoming versions.
 	tracerHost := a.Config.Get("TRACER_HOST")
-	tracerPort := a.Config.GetOrDefault("TRACER_PORT", "9411")
+	tracerPort := a.tracerPort(traceExporter)
 
 	cfg := exporters.Config{
 		AppName:  a.container.GetAppName(),
@@ -89,6 +89,24 @@ func (a *App) shutdownTraces(ctx context.Context) error {
 	}
 
 	return a.shutdownTracer(ctx)
+}
+
+// tracerPort resolves the deprecated TRACER_PORT. An explicit value always wins;
+// otherwise the default follows the exporter (see defaultTracerPort).
+func (a *App) tracerPort(exporter string) string {
+	return a.Config.GetOrDefault("TRACER_PORT", defaultTracerPort(exporter))
+}
+
+// defaultTracerPort is the collector port assumed when TRACER_HOST is set without
+// TRACER_PORT. otlp and jaeger both export over OTLP gRPC, whose standard port is
+// 4317; 9411 is Zipkin's port and stays the default for every other exporter.
+func defaultTracerPort(exporter string) string {
+	switch strings.ToLower(strings.TrimSpace(exporter)) {
+	case otlpTraceExporter, jaegerTraceExporter:
+		return "4317"
+	default:
+		return "9411"
+	}
 }
 
 // tracerRatio resolves TRACER_RATIO, the head-based sampling ratio.

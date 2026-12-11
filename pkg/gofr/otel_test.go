@@ -446,6 +446,48 @@ func Test_App_tracerRatio_NaNLogsError(t *testing.T) {
 	require.Contains(t, out, "NaN")
 }
 
+func Test_defaultTracerPort(t *testing.T) {
+	tests := []struct {
+		exporter string
+		expected string
+	}{
+		{"jaeger", "4317"},
+		{"otlp", "4317"},
+		{" OTLP ", "4317"},
+		{"zipkin", "9411"},
+		{"gofr", "9411"},
+		{"acme", "9411"},
+		{"", "9411"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.exporter, func(t *testing.T) {
+			require.Equal(t, tt.expected, defaultTracerPort(tt.exporter))
+		})
+	}
+}
+
+func Test_App_tracerPortDefaultFollowsExporter(t *testing.T) {
+	tests := []struct {
+		name     string
+		cfg      map[string]string
+		exporter string
+		expected string
+	}{
+		{"jaeger unset", map[string]string{}, "jaeger", "4317"},
+		{"jaeger explicit wins", map[string]string{"TRACER_PORT": "14250"}, "jaeger", "14250"},
+		{"zipkin unset", map[string]string{}, "zipkin", "9411"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			app := &App{Config: config.NewMockConfig(tt.cfg)}
+
+			require.Equal(t, tt.expected, app.tracerPort(tt.exporter))
+		})
+	}
+}
+
 // TestOtelErrorHandler_RedactsTheEndpoint covers the runtime half of the
 // credential-redaction guarantee: the export errors the SDK raises long after
 // startup quote TRACER_URL verbatim, on every batch a collector rejects.
