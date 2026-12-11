@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -100,12 +101,75 @@ func (w *Connection) Bind(v any) error {
 
 // WriteMessage writes the data on the underlying ws connection.
 //
-// This method is thread-safe and be called concurrently with WriteJSON.
+// gorilla/websocket allows one concurrent writer: NextWriter, WriteMessage, WriteJSON,
+// WritePreparedMessage, SetWriteDeadline, EnableWriteCompression and SetCompressionLevel are
+// all serialized by this wrapper through the same mutex, so they may be called concurrently.
 func (w *Connection) WriteMessage(messageType int, data []byte) error {
 	w.writeMutex.Lock()
 	defer w.writeMutex.Unlock()
 
 	return w.Conn.WriteMessage(messageType, data)
+}
+
+// WriteJSON writes the JSON encoding of v as a message, serialized with the other write methods.
+func (w *Connection) WriteJSON(v any) error {
+	w.writeMutex.Lock()
+	defer w.writeMutex.Unlock()
+
+	return w.Conn.WriteJSON(v)
+}
+
+// WritePreparedMessage writes a prepared message, serialized with the other write methods.
+func (w *Connection) WritePreparedMessage(pm *websocket.PreparedMessage) error {
+	w.writeMutex.Lock()
+	defer w.writeMutex.Unlock()
+
+	return w.Conn.WritePreparedMessage(pm)
+}
+
+// EnableWriteCompression enables or disables write compression, serialized with the other write methods.
+func (w *Connection) EnableWriteCompression(enable bool) {
+	w.writeMutex.Lock()
+	defer w.writeMutex.Unlock()
+
+	w.Conn.EnableWriteCompression(enable)
+}
+
+// SetCompressionLevel sets the flate compression level, serialized with the other write methods.
+func (w *Connection) SetCompressionLevel(level int) error {
+	w.writeMutex.Lock()
+	defer w.writeMutex.Unlock()
+
+	return w.Conn.SetCompressionLevel(level)
+}
+
+// NextWriter returns a writer for the next message. The write lock is held until the returned
+// writer is closed, so the caller must Close it; other writes on this connection block meanwhile.
+func (w *Connection) NextWriter(messageType int) (io.WriteCloser, error) {
+	w.writeMutex.Lock()
+
+	wc, err := w.Conn.NextWriter(messageType)
+	if err != nil {
+		w.writeMutex.Unlock()
+
+		return nil, err
+	}
+
+	return &lockedWriter{WriteCloser: wc, unlock: w.writeMutex.Unlock}, nil
+}
+
+// lockedWriter releases the connection write lock exactly once when closed.
+type lockedWriter struct {
+	io.WriteCloser
+
+	once   sync.Once
+	unlock func()
+}
+
+func (l *lockedWriter) Close() error {
+	defer l.once.Do(l.unlock)
+
+	return l.WriteCloser.Close()
 }
 
 // ReadMessage reads the next message from the websocket connection.
@@ -122,6 +186,9 @@ func (w *Connection) SetReadDeadline(t time.Time) error {
 
 // SetWriteDeadline sets the write deadline for the websocket connection.
 func (w *Connection) SetWriteDeadline(t time.Time) error {
+	w.writeMutex.Lock()
+	defer w.writeMutex.Unlock()
+
 	return w.Conn.SetWriteDeadline(t)
 }
 

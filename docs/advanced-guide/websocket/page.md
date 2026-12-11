@@ -66,6 +66,8 @@ GoFr allows us to customize the WebSocket upgrader with several options. We can 
 
 GoFr provides the `WriteMessageToSocket` method to send messages to the underlying websocket connection in a thread-safe way. The data parameter can be a string, []byte, or any struct that can be marshaled to JSON.
 
+All write methods on the `*websocket.Connection` returned by `GetWebsocketConnection` (`WriteMessage`, `WriteJSON`, `WritePreparedMessage`, `NextWriter`, `SetWriteDeadline`, `EnableWriteCompression` and `SetCompressionLevel`) are serialized, so they are safe to call from multiple goroutines. A writer obtained from `NextWriter` holds the write lock until it is closed.
+
 ## Example:
 We can configure the Upgrader by creating a chain of option functions provided by GoFr.
 
