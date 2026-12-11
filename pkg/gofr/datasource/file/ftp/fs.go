@@ -218,7 +218,12 @@ func (f *fileSystem) MkdirAll(dirPath string, _ os.FileMode) error {
 		return errInvalidProvider
 	}
 
+	// Keep a leading slash, as Mkdir and every other operation do: buildPath joins it under
+	// RemoteDir, or leaves it absolute when there is none.
 	currentPath := ""
+	if strings.HasPrefix(dirPath, "/") {
+		currentPath = "/"
+	}
 
 	for _, part := range strings.Split(strings.Trim(dirPath, "/"), "/") {
 		if part == "" || part == "." || part == ".." {

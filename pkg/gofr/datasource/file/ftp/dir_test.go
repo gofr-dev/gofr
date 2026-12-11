@@ -619,6 +619,33 @@ func TestFileSystem_MkdirAll_SendsEachComponentOnce(t *testing.T) {
 	}
 }
 
+// Every other operation hands a name to the server as buildPath makes it: a leading slash is
+// kept, and with a RemoteDir it is joined under it. Mkdir and MkdirAll must do the same.
+func TestFileSystem_Mkdir_LeadingSlashMatchesBuildPath(t *testing.T) {
+	tests := []struct {
+		remoteDir string
+		wantMkdir string
+		wantAll   []string
+	}{
+		{"", "/abs", []string{"/abs", "/abs/q"}},
+		{"/base", "/base/abs", []string{"/base/abs", "/base/abs/q"}},
+	}
+
+	for _, tc := range tests {
+		t.Run("remote dir "+tc.remoteDir, func(t *testing.T) {
+			fs, mkdArgs := newRecordingFS(t, tc.remoteDir)
+
+			require.NoError(t, fs.Mkdir("/abs", os.ModePerm))
+			assert.Equal(t, []string{tc.wantMkdir}, mkdArgs())
+
+			fs, mkdArgs = newRecordingFS(t, tc.remoteDir)
+
+			require.NoError(t, fs.MkdirAll("/abs/q", os.ModePerm))
+			assert.Equal(t, tc.wantAll, mkdArgs())
+		})
+	}
+}
+
 // The root is listed with a bare LIST. Sent as "LIST /", the request would get a 550 from a
 // server whose only listing is the working directory.
 func TestStorageAdapter_StatObject_RootSlashListsWorkingDirectory(t *testing.T) {
