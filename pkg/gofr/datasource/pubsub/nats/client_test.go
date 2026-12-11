@@ -1600,6 +1600,10 @@ func reconnectClient(t *testing.T, existing SubscriptionManagerInterface) *Clien
 	conn.EXPECT().Status().Return(nats.CONNECTED).AnyTimes()
 	conn.EXPECT().Close().AnyTimes()
 
+	// Readers racing the connect may reach JetStream once the managers are published.
+	js.EXPECT().AccountInfo(gomock.Any()).Return(&jetstream.AccountInfo{}, nil).AnyTimes()
+	js.EXPECT().CreateStream(gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+
 	return &Client{
 		Config:           createTestConfig(),
 		logger:           logging.NewMockLogger(logging.DEBUG),

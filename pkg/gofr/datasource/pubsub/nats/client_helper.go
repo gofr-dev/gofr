@@ -17,10 +17,6 @@ func (c *Client) establishConnection() error {
 		return err
 	}
 
-	c.mgrMu.Lock()
-	c.connManager = connManager
-	c.mgrMu.Unlock()
-
 	js, err := connManager.jetStream()
 	if err != nil {
 		return err
@@ -28,7 +24,10 @@ func (c *Client) establishConnection() error {
 
 	streamManager := newStreamManager(js, c.logger)
 
+	// Publish all managers in one critical section so a reader never sees a connected
+	// connManager next to a nil streamManager.
 	c.mgrMu.Lock()
+	c.connManager = connManager
 	c.streamManager = streamManager
 
 	// Keep the subscription manager that New created: a Subscribe that ran before this
