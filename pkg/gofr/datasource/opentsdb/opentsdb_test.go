@@ -695,7 +695,7 @@ func TestHealthCheck_ServerErrorStatus(t *testing.T) {
 	resp, err := client.HealthCheck(context.Background())
 
 	require.ErrorIs(t, err, errResp)
-	require.Nil(t, resp)
+	assertDownHealth(t, resp, err.Error())
 }
 
 func TestHealthCheck_Failure(t *testing.T) {
@@ -711,8 +711,8 @@ func TestHealthCheck_Failure(t *testing.T) {
 
 	resp, err := client.HealthCheck(context.Background())
 
-	require.Nil(t, resp, "Expected response to be nil")
 	require.EqualError(t, err, "connection error", "Expected error during health check")
+	assertDownHealth(t, resp, "connection error")
 }
 
 func TestHealthCheck_ContextCanceled(t *testing.T) {
@@ -738,8 +738,8 @@ func TestHealthCheck_ContextCanceled(t *testing.T) {
 
 	resp, err := client.HealthCheck(ctx)
 
-	require.Nil(t, resp)
 	require.ErrorIs(t, err, context.Canceled)
+	assertDownHealth(t, resp, err.Error())
 }
 
 func TestConnect(t *testing.T) {
@@ -1132,5 +1132,17 @@ func TestHealthCheck_VersionFailure(t *testing.T) {
 	resp, err := client.HealthCheck(t.Context())
 
 	require.ErrorIs(t, err, errRequestFailed)
-	assert.Nil(t, resp)
+	assertDownHealth(t, resp, err.Error())
+}
+
+// assertDownHealth checks that a failed HealthCheck still reports a DOWN status with the
+// error and host, so the aggregate health map never holds a null entry for the datasource.
+func assertDownHealth(t *testing.T, resp any, wantErr string) {
+	t.Helper()
+
+	h, ok := resp.(*Health)
+	require.True(t, ok, "expected *Health, got %T", resp)
+	require.Equal(t, "DOWN", h.Status)
+	require.Equal(t, wantErr, h.Details["error"])
+	require.NotEmpty(t, h.Details["host"])
 }

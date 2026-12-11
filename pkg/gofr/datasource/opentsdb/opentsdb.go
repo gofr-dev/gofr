@@ -430,26 +430,30 @@ func (c *Client) HealthCheck(ctx context.Context) (any, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, defaultDialTime)
 	defer cancel()
 
+	h.Details["host"] = c.endpoint
+
 	conn, err := dialContext(dialCtx, "tcp", c.config.Host)
 	if err != nil {
 		h.Status = "DOWN"
+		h.Details["error"] = err.Error()
 		message = fmt.Sprintf("OpenTSDB is unreachable: %v", err)
 
-		return nil, err
+		return &h, err
 	}
 
 	if conn != nil {
 		defer conn.Close()
 	}
 
-	h.Details["host"] = c.endpoint
-
 	ver := &VersionResponse{}
 
 	err = c.version(ctx, ver)
 	if err != nil {
+		h.Status = "DOWN"
+		h.Details["error"] = err.Error()
 		message = err.Error()
-		return nil, err
+
+		return &h, err
 	}
 
 	h.Details["version"] = ver.VersionInfo["version"]
