@@ -87,6 +87,7 @@ type streamer struct {
 	scanner     *bufio.Scanner
 	err         error
 	done        bool
+	sawFinish   bool // a choice carried a finish_reason: the provider marked the answer complete
 	usage       ai.Usage
 	usageFields *UsageFields
 	// release frees the client's in-flight concurrency slot when the stream terminates (exhaustion or
@@ -175,6 +176,10 @@ func (s *streamer) handleLine(raw string) (string, lineStatus) {
 		return "", lineSkip
 	}
 
+	if chunk.Choices[0].FinishReason != "" {
+		s.sawFinish = true
+	}
+
 	s.accumulateToolCalls(chunk.Choices[0].Delta.ToolCalls)
 
 	if chunk.Choices[0].Delta.Content == "" {
@@ -239,6 +244,14 @@ func (s *streamer) finish() {
 
 	if err := s.scanner.Err(); err != nil {
 		s.err = fmt.Errorf("%w: %w", errStreamRead, err)
+
+		return
+	}
+
+	// EOF with neither [DONE] nor a finish_reason is a truncated stream, or a 200 that was not an
+	// event stream at all (e.g. a JSON error body); surface it instead of a silent clean end.
+	if !s.sawFinish {
+		s.err = errStreamIncomplete
 
 		return
 	}

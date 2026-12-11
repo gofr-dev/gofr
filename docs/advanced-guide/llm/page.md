@@ -157,6 +157,10 @@ if tc, ok := stream.(ai.ToolCallStreamer); ok {
 }
 ```
 
+After draining, check `stream.Err()`. It is non-nil if the connection ended before the provider marked
+the answer complete (no `[DONE]` and no `finish_reason`), including a 200 response that is not an event
+stream. Content already returned may then be a partial answer.
+
 ## Embeddings
 
 Embeddings turn text into vectors — the primitive behind semantic search and agent memory: embed text
