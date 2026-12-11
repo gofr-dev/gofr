@@ -1,9 +1,11 @@
 package sql
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
 	"gofr.dev/pkg/gofr/config"
@@ -514,6 +516,92 @@ func TestNewSupabaseSQL(t *testing.T) {
 			if tc.logContains != "" {
 				assert.Contains(t, logs, tc.logContains)
 			}
+		})
+	}
+}
+
+const supabaseSSLWarning = "Supabase connections require SSL. Setting DB_SSL_MODE to 'require'"
+
+type supabaseSSLModeCase struct {
+	name, mode, expected string
+	warns                bool
+}
+
+func supabaseSSLModeCases() []supabaseSSLModeCase {
+	return []supabaseSSLModeCase{
+		{"empty", "", "require", true},
+		{"disable", "disable", "require", true},
+		{"allow", "allow", "require", true},
+		{"prefer", "prefer", "require", true},
+		{"preferred", "preferred", "require", true},
+		{"skip-verify", "skip-verify", "require", true},
+		{"unknown", "bogus", "require", true},
+		{"require", "require", "require", false},
+		{"verify-ca", "verify-ca", "verify-ca", false},
+		{"verify-full", "verify-full", "verify-full", false},
+		{"upper case verify-full", "VERIFY-FULL", "verify-full", false},
+		{"padded verify-ca", " Verify-CA ", "verify-ca", false},
+	}
+}
+
+func TestSetupSupabaseDefaults_SSLMode(t *testing.T) {
+	for _, tc := range supabaseSSLModeCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			dbConfig := &DBConfig{Dialect: supabaseDialect, SSLMode: tc.mode}
+
+			logs := testutil.StdoutOutputForFunc(func() {
+				setupSupabaseDefaults(dbConfig, config.NewMockConfig(nil), logging.NewMockLogger(logging.DEBUG))
+			})
+
+			assert.Equal(t, tc.expected, dbConfig.SSLMode)
+			assert.Equal(t, tc.warns, strings.Contains(logs, supabaseSSLWarning))
+		})
+	}
+}
+
+func TestSetupSupabaseDefaults_DSNKeepsVerifyFull(t *testing.T) {
+	dbConfig := &DBConfig{Dialect: supabaseDialect, HostName: "db.xyz.supabase.co", User: "postgres",
+		Password: "pw", Port: "5432", SSLMode: "verify-full"}
+
+	setupSupabaseDefaults(dbConfig, config.NewMockConfig(nil), logging.NewMockLogger(logging.DEBUG))
+
+	dsn, err := getDBConnectionString(dbConfig)
+
+	require.NoError(t, err)
+	assert.Contains(t, dsn, "sslmode=verify-full")
+	assert.NotContains(t, dsn, "sslmode=require")
+}
+
+func TestConfigureSupabaseConnection_SSLMode(t *testing.T) {
+	for _, tc := range supabaseSSLModeCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			supaConfig := &SupabaseConfig{
+				DBConfig:       &DBConfig{Dialect: supabaseDialect, User: "postgres", SSLMode: tc.mode},
+				ConnectionType: "direct",
+				ProjectRef:     "xyz",
+			}
+
+			logs := testutil.StdoutOutputForFunc(func() {
+				configureSupabaseConnection(supaConfig, logging.NewMockLogger(logging.DEBUG))
+			})
+
+			assert.Equal(t, tc.expected, supaConfig.DBConfig.SSLMode)
+			assert.Equal(t, tc.warns, strings.Contains(logs, supabaseSSLWarning))
+		})
+	}
+}
+
+func TestGetSupabaseConfig_SSLMode(t *testing.T) {
+	for _, tc := range supabaseSSLModeCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.NewMockConfig(map[string]string{
+				"DB_DIALECT": "supabase", "DB_SSL_MODE": tc.mode, "SUPABASE_PROJECT_REF": "xyz",
+			})
+
+			supaConfig := GetSupabaseConfig(cfg)
+
+			require.NotNil(t, supaConfig)
+			assert.Equal(t, tc.expected, supaConfig.SSLMode)
 		})
 	}
 }

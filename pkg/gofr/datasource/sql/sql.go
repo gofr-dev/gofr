@@ -62,6 +62,9 @@ type DBConfig struct {
 	MaxIdleConn int
 	MaxOpenConn int
 	Charset     string
+	// tlsCACert is the DB_TLS_CA_CERT path. The libpq dialects pass it as sslrootcert; the
+	// MySQL TLS setup still reads DB_TLS_CA_CERT from the environment itself.
+	tlsCACert string
 	// connectTimeout is the connect timeout in whole seconds for the networked dialects; zero
 	// leaves the driver default (no timeout) in place. For MySQL it bounds only the TCP dial.
 	connectTimeout int
@@ -137,11 +140,12 @@ func setupSupabaseDefaults(dbConfig *DBConfig, configs config.Config, logger dat
 		dbConfig.Database = dialectPostgres
 	}
 
-	if dbConfig.SSLMode != requireSSLMode {
+	mode, raised := supabaseSSLMode(dbConfig.SSLMode)
+	if raised {
 		logger.Warnf("Supabase connections require SSL. Setting DB_SSL_MODE to 'require'")
-
-		dbConfig.SSLMode = requireSSLMode // Enforce SSL mode for Supabase
 	}
+
+	dbConfig.SSLMode = mode // Supabase needs at least require; verify-ca and verify-full are kept
 
 	if dbConfig.Port == strconv.Itoa(defaultDBPort) {
 		dbConfig.Port = "5432"
@@ -463,9 +467,10 @@ func getDBConfig(configs config.Config) *DBConfig {
 		MaxOpenConn: maxOpenConn,
 		MaxIdleConn: maxIdleConn,
 		// Supported for postgres, supabase, cockroachdb, and mysql
-		SSLMode:  configs.GetOrDefault("DB_SSL_MODE", sslModeDisable),
-		Charset:  configs.Get("DB_CHARSET"),
-		hideArgs: hideArgs(configs.Get(redactArgsKey)),
+		SSLMode:   configs.GetOrDefault("DB_SSL_MODE", sslModeDisable),
+		Charset:   configs.Get("DB_CHARSET"),
+		tlsCACert: configs.Get("DB_TLS_CA_CERT"),
+		hideArgs:  hideArgs(configs.Get(redactArgsKey)),
 	}
 }
 
@@ -568,6 +573,12 @@ func getDBConnectionString(dbConfig *DBConfig) (string, error) {
 			quotePGValue(dbConfig.HostName), quotePGValue(dbConfig.Port), quotePGValue(dbConfig.User),
 			quotePGValue(dbConfig.Password), quotePGValue(dbConfig.Database),
 			quotePGValue(dbConfig.SSLMode))
+
+		// lib/pq checks the server certificate against this file for verify-ca and verify-full,
+		// and for require too once the file exists (lib/pq ssl.go, the libpq behavior).
+		if dbConfig.tlsCACert != "" {
+			connStr = fmt.Sprintf("%s sslrootcert=%s", connStr, quotePGValue(dbConfig.tlsCACert))
+		}
 
 		if dbConfig.connectTimeout > 0 {
 			connStr = fmt.Sprintf("%s connect_timeout=%d", connStr, dbConfig.connectTimeout)

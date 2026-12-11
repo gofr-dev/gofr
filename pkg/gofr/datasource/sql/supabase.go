@@ -43,7 +43,7 @@ func GetSupabaseConfig(configs config.Config) *SupabaseConfig {
 		return nil
 	}
 
-	dbConfig.SSLMode = requireSSLMode // Enforce SSL mode for Supabase
+	dbConfig.SSLMode, _ = supabaseSSLMode(dbConfig.SSLMode) // Enforce at least require for Supabase
 
 	connectionType := strings.ToLower(configs.GetOrDefault("SUPABASE_CONNECTION_TYPE", connTypeDirect))
 	projectRef := configs.Get("SUPABASE_PROJECT_REF")
@@ -60,6 +60,18 @@ func GetSupabaseConfig(configs config.Config) *SupabaseConfig {
 		ConnectionType: connectionType,
 		ProjectRef:     projectRef,
 		Region:         region,
+	}
+}
+
+// supabaseSSLMode returns the DB_SSL_MODE to use for Supabase. Modes that are at least as strong as
+// require (require, verify-ca, verify-full) are kept, matched without regard to case and surrounding
+// spaces; anything weaker or unknown is raised to require, and raised is true.
+func supabaseSSLMode(mode string) (effective string, raised bool) {
+	switch m := strings.ToLower(strings.TrimSpace(mode)); m {
+	case requireSSLMode, sslModeVerifyCA, sslModeVerifyFull:
+		return m, false
+	default:
+		return requireSSLMode, true
 	}
 }
 
@@ -88,11 +100,12 @@ func configureSupabaseConnection(supaConfig *SupabaseConfig, logger datasource.L
 		return
 	}
 
-	if supaConfig.SSLMode != requireSSLMode {
+	mode, raised := supabaseSSLMode(supaConfig.SSLMode)
+	if raised {
 		logger.Warnf("Supabase connections require SSL. Setting DB_SSL_MODE to 'require'")
-
-		supaConfig.SSLMode = requireSSLMode
 	}
+
+	supaConfig.SSLMode = mode
 
 	switch supaConfig.ConnectionType {
 	case connTypeDirect:
