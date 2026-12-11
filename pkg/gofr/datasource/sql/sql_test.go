@@ -42,7 +42,7 @@ func TestNewSQL_ErrorCase(t *testing.T) {
 		mockLogger := logging.NewMockLogger(logging.ERROR)
 		mockMetrics := NewMockMetrics(ctrl)
 
-		mockMetrics.EXPECT().SetGauge(gomock.Any(), gomock.Any()).AnyTimes()
+		mockMetrics.EXPECT().SetGauge(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 		db := NewSQL(mockConfig, mockLogger, mockMetrics)
 
@@ -207,7 +207,7 @@ func TestNewSQL_GetDBDialect(t *testing.T) {
 	mockMetrics := NewMockMetrics(ctrl)
 
 	// using gomock.Any as we are not actually testing any feature related to metrics
-	mockMetrics.EXPECT().SetGauge(gomock.Any(), gomock.Any()).AnyTimes()
+	mockMetrics.EXPECT().SetGauge(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 	db := NewSQL(mockConfig, mockLogger, mockMetrics)
 
@@ -948,8 +948,8 @@ func Test_SQLRetryConnectionInfoLog(t *testing.T) {
 	// 10s, so neither the number of calls nor their timing relative to the end of
 	// this test is something the test controls. Pinning them to the default
 	// Times(1) is what made this flaky; the gauges are incidental here anyway.
-	mockMetrics.EXPECT().SetGauge("app_sql_open_connections", gomock.Any()).AnyTimes()
-	mockMetrics.EXPECT().SetGauge("app_sql_inUse_connections", gomock.Any()).AnyTimes()
+	mockMetrics.EXPECT().SetGauge("app_sql_open_connections", gomock.Any(), gomock.Any()).AnyTimes()
+	mockMetrics.EXPECT().SetGauge("app_sql_inUse_connections", gomock.Any(), gomock.Any()).AnyTimes()
 
 	db := NewSQL(mockConfig, logger, mockMetrics)
 	require.NotNil(t, db)
@@ -981,7 +981,7 @@ func TestNewSQL_CockroachDB(t *testing.T) {
 	mockLogger := logging.NewMockLogger(logging.DEBUG)
 	mockMetrics := NewMockMetrics(ctrl)
 
-	mockMetrics.EXPECT().SetGauge(gomock.Any(), gomock.Any()).AnyTimes()
+	mockMetrics.EXPECT().SetGauge(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 	testLogs := testutil.StderrOutputForFunc(func() {
 		db := NewSQL(mockConfig, mockLogger, mockMetrics)
@@ -1701,7 +1701,7 @@ func TestNewSQL_SQLiteConnected(t *testing.T) {
 	dbName := t.TempDir() + "/gofr-test"
 
 	mockMetrics := NewMockMetrics(gomock.NewController(t))
-	mockMetrics.EXPECT().SetGauge(gomock.Any(), gomock.Any()).AnyTimes()
+	mockMetrics.EXPECT().SetGauge(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 	var db *DB
 
@@ -1846,6 +1846,51 @@ func TestRetryConnection_StopsWhileWaiting(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("retryConnection did not return after stop signal")
+	}
+}
+
+// TestPushDBMetrics_LabelsEachPool pins #4867: every pool (a dbresolver primary and each replica builds
+// its own DB) writes the same two gauges, so without hostname/database labels they overwrite one series.
+func TestPushDBMetrics_LabelsEachPool(t *testing.T) {
+	pools := []struct{ host, database string }{
+		{"primary.local", "orders"},
+		{"replica.local", "orders_ro"},
+	}
+
+	for _, pool := range pools {
+		t.Run(pool.host, func(t *testing.T) {
+			sqlDB, _, err := sqlmock.New()
+			require.NoError(t, err)
+
+			t.Cleanup(func() { _ = sqlDB.Close() })
+
+			database := &DB{
+				DB:         sqlDB,
+				config:     &DBConfig{HostName: pool.host, Database: pool.database},
+				stopSignal: make(chan struct{}),
+			}
+
+			metrics := NewMockMetrics(gomock.NewController(t))
+			done := make(chan struct{})
+
+			metrics.EXPECT().SetGauge("app_sql_open_connections", gomock.Any(),
+				"hostname", pool.host, "database", pool.database).Times(1)
+			metrics.EXPECT().SetGauge("app_sql_inUse_connections", gomock.Any(),
+				"hostname", pool.host, "database", pool.database).Times(1).
+				Do(func(string, float64, ...string) { close(done) })
+
+			finished := make(chan struct{})
+
+			go func() {
+				defer close(finished)
+
+				pushDBMetrics(database, metrics)
+			}()
+
+			<-done
+			close(database.stopSignal)
+			<-finished
+		})
 	}
 }
 

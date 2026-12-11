@@ -699,8 +699,16 @@ func pushDBMetrics(database *DB, metrics Metrics) {
 		if database.DB != nil {
 			stats := database.DB.Stats()
 
-			metrics.SetGauge("app_sql_open_connections", float64(stats.OpenConnections))
-			metrics.SetGauge("app_sql_inUse_connections", float64(stats.InUse))
+			// Each pool (a dbresolver primary and every replica) gets its own series.
+			var host, name string
+			if database.config != nil {
+				host, name = database.config.HostName, database.config.Database
+			}
+
+			metrics.SetGauge("app_sql_open_connections", float64(stats.OpenConnections),
+				"hostname", host, "database", name)
+			metrics.SetGauge("app_sql_inUse_connections", float64(stats.InUse),
+				"hostname", host, "database", name)
 
 			select {
 			case <-time.After(frequency * time.Second):

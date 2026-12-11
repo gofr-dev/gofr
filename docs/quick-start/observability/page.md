@@ -178,13 +178,13 @@ GoFr publishes metrics to port: _2121_ on _/metrics_ endpoint in Prometheus form
 
 - app_sql_open_connections
 - gauge
-- Number of open SQL connections
+- Number of open SQL connections, labeled by `hostname` and `database`
 
 ---
 
 - app_sql_inUse_connections
 - gauge
-- Number of inUse SQL connections
+- Number of inUse SQL connections, labeled by `hostname` and `database`
 
 ---
 
