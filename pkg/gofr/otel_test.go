@@ -21,6 +21,7 @@ import (
 	"gofr.dev/pkg/gofr/http/middleware"
 	"gofr.dev/pkg/gofr/logging"
 	"gofr.dev/pkg/gofr/service"
+	"gofr.dev/pkg/gofr/testutil"
 	"gofr.dev/pkg/gofr/traces/exporters"
 )
 
@@ -415,6 +416,8 @@ func Test_App_tracerRatio(t *testing.T) {
 		{name: "explicit zero disables sampling", value: "0", expected: 0},
 		{name: "unparsable value falls back to 1, not 0", value: "10%", expected: 1},
 		{name: "non-numeric value falls back to 1, not 0", value: "abc", expected: 1},
+		{name: "NaN falls back to 1", value: "NaN", expected: 1},
+		{name: "lowercase nan falls back to 1", value: "nan", expected: 1},
 	}
 
 	for _, tt := range tests {
@@ -427,6 +430,26 @@ func Test_App_tracerRatio(t *testing.T) {
 			require.InDelta(t, tt.expected, app.tracerRatio(), 0)
 		})
 	}
+}
+
+// Test_App_tracerRatio_NaNLogsError covers the operator-visible half: strconv
+// parses "NaN" without error, so it needs its own rejection and error log.
+func Test_App_tracerRatio_NaNLogsError(t *testing.T) {
+	app := &App{
+		Config:    config.NewMockConfig(map[string]string{"TRACER_RATIO": "NaN"}),
+		container: &container.Container{},
+	}
+
+	var ratio float64
+
+	out := testutil.StderrOutputForFunc(func() {
+		app.container.Logger = logging.NewMockLogger(logging.ERROR)
+		ratio = app.tracerRatio()
+	})
+
+	require.InDelta(t, 1, ratio, 0)
+	require.Contains(t, out, "invalid TRACER_RATIO")
+	require.Contains(t, out, "NaN")
 }
 
 // TestOtelErrorHandler_RedactsTheEndpoint covers the runtime half of the
