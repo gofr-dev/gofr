@@ -675,3 +675,61 @@ func TestStorageAdapter_StatObject_HiddenNameListingIsNotAFile(t *testing.T) {
 		assert.Nil(t, info, name)
 	}
 }
+
+// makeDir and StatObject share one control connection, which is not safe for concurrent use.
+// Run under -race, this fails when either of them stops serializing on cmdMu.
+func TestStorageAdapter_MakeDirAndStatObject_Concurrent(t *testing.T) {
+	const (
+		workers    = 4
+		iterations = 10
+	)
+
+	fs, root := newDirTestFS(t, "/base")
+
+	adapter, ok := fs.Provider.(*storageAdapter)
+	require.True(t, ok)
+
+	require.NoError(t, os.Mkdir(filepath.Join(root, "seed"), 0o700))
+
+	errs := make(chan error, 2*workers*iterations)
+
+	var wg sync.WaitGroup
+
+	for w := range workers {
+		wg.Add(2)
+
+		go func() {
+			defer wg.Done()
+
+			for i := range iterations {
+				errs <- adapter.makeDir(t.Context(), fmt.Sprintf("made-%d-%d", w, i))
+			}
+		}()
+
+		go func() {
+			defer wg.Done()
+
+			for range iterations {
+				info, err := adapter.StatObject(t.Context(), "seed")
+				if err == nil && !info.IsDir {
+					err = errNotADirectory
+				}
+
+				errs <- err
+			}
+		}()
+	}
+
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		require.NoError(t, err)
+	}
+
+	for w := range workers {
+		for i := range iterations {
+			requireDir(t, filepath.Join(root, fmt.Sprintf("made-%d-%d", w, i)))
+		}
+	}
+}
