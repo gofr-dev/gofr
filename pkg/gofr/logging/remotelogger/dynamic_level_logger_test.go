@@ -2,6 +2,7 @@ package remotelogger
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -76,7 +77,7 @@ func Test_fetchAndUpdateLogLevel_InvalidResponse(t *testing.T) {
 
 	remoteService := service.NewHTTPService(mockServer.URL, logger, nil)
 
-	level, err := fetchAndUpdateLogLevel(remoteService, logging.DEBUG)
+	level, err := fetchAndUpdateLogLevel(context.Background(), remoteService, logging.DEBUG)
 
 	assert.Equal(t, logging.DEBUG, level, "Test_fetchAndUpdateLogLevel_InvalidResponse, Failed.\n")
 
@@ -98,7 +99,7 @@ func serveLevel(t *testing.T, level string) service.HTTP {
 
 // Old code: slices.Contains matched only upper-case names, so "debug" returned INFO with nil error.
 func Test_fetchAndUpdateLogLevel_LowercaseLevel(t *testing.T) {
-	level, err := fetchAndUpdateLogLevel(serveLevel(t, "debug"), logging.INFO)
+	level, err := fetchAndUpdateLogLevel(context.Background(), serveLevel(t, "debug"), logging.INFO)
 
 	require.NoError(t, err)
 	assert.Equal(t, logging.DEBUG, level)
@@ -106,7 +107,7 @@ func Test_fetchAndUpdateLogLevel_LowercaseLevel(t *testing.T) {
 
 // Old code returned a nil error for an unknown level, so nothing could be logged.
 func Test_fetchAndUpdateLogLevel_UnknownLevel(t *testing.T) {
-	level, err := fetchAndUpdateLogLevel(serveLevel(t, "verbose"), logging.INFO)
+	level, err := fetchAndUpdateLogLevel(context.Background(), serveLevel(t, "verbose"), logging.INFO)
 
 	require.ErrorIs(t, err, errUnknownLogLevel)
 	assert.Equal(t, logging.INFO, level)
@@ -114,7 +115,7 @@ func Test_fetchAndUpdateLogLevel_UnknownLevel(t *testing.T) {
 }
 
 func Test_fetchAndUpdateLogLevel_EmptyLevel(t *testing.T) {
-	level, err := fetchAndUpdateLogLevel(serveLevel(t, ""), logging.WARN)
+	level, err := fetchAndUpdateLogLevel(context.Background(), serveLevel(t, ""), logging.WARN)
 
 	require.NoError(t, err)
 	assert.Equal(t, logging.WARN, level)
@@ -152,7 +153,7 @@ func Test_fetchAndUpdateLogLevel_InvalidLogLevel(t *testing.T) {
 
 	remoteService2 := service.NewHTTPService(mockServer.URL, logger, nil)
 
-	level, err := fetchAndUpdateLogLevel(remoteService2, logging.DEBUG)
+	level, err := fetchAndUpdateLogLevel(context.Background(), remoteService2, logging.DEBUG)
 
 	assert.Equal(t, logging.DEBUG, level, "Test_fetchAndUpdateLogLevel_InvalidResponse, Failed.\n")
 
