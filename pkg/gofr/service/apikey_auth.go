@@ -33,7 +33,7 @@ func NewAPIKeyConfig(apiKey string) (Options, error) {
 func (a *APIKeyConfig) addAuthorizationHeader(_ context.Context, headers map[string]string) (map[string]string, error) {
 	headers = cloneHeaders(headers)
 
-	if _, exists := headers[xAPIKeyHeader]; exists {
+	if _, exists := lookupHeader(headers, xAPIKeyHeader); exists {
 		return headers, AuthErr{Message: headerExistsMessage(xAPIKeyHeader)}
 	}
 

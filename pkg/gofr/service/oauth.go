@@ -182,7 +182,7 @@ func tokenFetchContext() context.Context {
 func (p *oauthTokenProvider) addAuthorizationHeader(ctx context.Context, headers map[string]string) (map[string]string, error) {
 	headers = cloneHeaders(headers)
 
-	if headers[AuthHeader] != "" {
+	if existing, _ := lookupHeader(headers, AuthHeader); existing != "" {
 		return nil, AuthErr{Message: headerExistsMessage(AuthHeader)}
 	}
 
@@ -191,7 +191,7 @@ func (p *oauthTokenProvider) addAuthorizationHeader(ctx context.Context, headers
 		return nil, err
 	}
 
-	headers[AuthHeader] = fmt.Sprintf("%v %v", token.Type(), token.AccessToken)
+	setHeader(headers, AuthHeader, fmt.Sprintf("%v %v", token.Type(), token.AccessToken))
 
 	return headers, nil
 }
