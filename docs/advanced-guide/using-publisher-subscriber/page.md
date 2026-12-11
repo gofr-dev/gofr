@@ -345,6 +345,9 @@ docker run -d \
 | `NATS_CONSUMER` | Name of the NATS consumer | No | - | `my-consumer` |
 | `NATS_CREDS_FILE` | Path to the credentials file for authentication | No | - | `/path/to/creds.json` |
 
+`PUBSUB_BROKER` may carry credentials in the URL (for example `nats://user:password@host:4222`). In logs and in the
+health check details GoFr shows the URL with the credentials replaced by `REDACTED` (`nats://REDACTED@host:4222`).
+
 #### Usage
 
 When subscribing or publishing using NATS JetStream, make sure to use the appropriate subject name that matches your stream configuration.

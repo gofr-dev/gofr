@@ -14,6 +14,10 @@ To connect to `Elasticsearch`, you need to provide the following environment var
 - `USERNAME`: The username for connecting to the database.
 - `PASSWORD`: The password for the specified user.
 
+Prefer `USERNAME` and `PASSWORD` over credentials inside an address. If an address does carry credentials (for example
+`http://user:password@host:9200`), logs and the health check details show it with the credentials replaced by
+`REDACTED` (`http://REDACTED@host:9200`).
+
 ## Setup
 
 GoFr supports injecting Elasticsearch with an interface that defines the 

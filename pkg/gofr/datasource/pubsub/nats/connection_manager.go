@@ -85,9 +85,11 @@ func (cm *ConnectionManager) Connect() error {
 		opts = append(opts, nats.UserCredentials(cm.config.CredsFile))
 	}
 
+	server := redactServerURL(cm.config.Server)
+
 	connInterface, err := cm.natsConnector.Connect(cm.config.Server, opts...)
 	if err != nil {
-		cm.logger.Debugf("Failed to connect to NATS server at %v: %v", cm.config.Server, err)
+		cm.logger.Debugf("Failed to connect to NATS server at %v: %v", server, redactServerError(err, cm.config.Server))
 		return err
 	}
 
@@ -101,7 +103,7 @@ func (cm *ConnectionManager) Connect() error {
 
 	cm.conn = connInterface
 	cm.jStream = js
-	cm.logger.Logf("Successfully connected to NATS server at %v", cm.config.Server)
+	cm.logger.Logf("Successfully connected to NATS server at %v", server)
 
 	return nil
 }
@@ -161,12 +163,14 @@ func (cm *ConnectionManager) Health() datasource.Health {
 		}
 	}
 
+	server := redactServerURL(cm.config.Server)
+
 	status := cm.conn.Status()
 	if status == nats.CONNECTED {
 		return datasource.Health{
 			Status: datasource.StatusUp,
 			Details: map[string]any{
-				"server": cm.config.Server,
+				"server": server,
 			},
 		}
 	}
@@ -174,7 +178,7 @@ func (cm *ConnectionManager) Health() datasource.Health {
 	return datasource.Health{
 		Status: datasource.StatusDown,
 		Details: map[string]any{
-			"server": cm.config.Server,
+			"server": server,
 		},
 	}
 }
