@@ -295,11 +295,13 @@ func TestMetricsPath(t *testing.T) {
 		// stay uncacheable -- see TestMetrics_CatchAllIsNotARouteAtRoot.
 		{"route at root is cacheable", "/", []string{"/"}, "", true},
 		{"root with no route is never cacheable", "/", nil, "", false},
-		{"/static prefix is never cacheable", "/static/app/x", []string{"/static/{rest}"}, "/static/app/x", false},
-		// The two below MATCH a route, so the template would win were the
-		// extension not checked -- that is the branch they exist to pin.
-		{"static extension beats the template", "/assets/logo.css", []string{"/assets/{f}"}, "/assets/logo.css", false},
-		{"uppercase static extension too", "/assets/LOGO.CSS", []string{"/assets/{f}"}, "/assets/LOGO.CSS", false},
+		// An exact Path route keeps its template whatever the extension or
+		// prefix (gofr#4861); only prefix (static directory) routes are labeled
+		// per file -- see TestMetricsPath_PrefixRouteKeepsPerFileLabel.
+		{"exact /static route keeps its template", "/static/app", []string{"/static/{x}"}, "/static/{x}", true},
+		{"exact route under /statistics keeps its template", "/statistics/7", []string{"/statistics/{id}"}, "/statistics/{id}", true},
+		{"exact route keeps its template whatever the extension", "/reports/1.pdf", []string{"/reports/{id}"}, "/reports/{id}", true},
+		{"uppercase extension too", "/reports/1.PDF", []string{"/reports/{id}"}, "/reports/{id}", true},
 		{"graphql is matched and templated", "/graphql", []string{"/graphql"}, "/graphql", true},
 	}
 
@@ -311,6 +313,61 @@ func TestMetricsPath(t *testing.T) {
 			assert.Equal(t, tc.wantTemplated, templated, "cacheable only for a route template")
 		})
 	}
+}
+
+// capturedPrefixPath is capturedPath for a PathPrefix route, which is how
+// AddStaticFiles registers a static directory.
+func capturedPrefixPath(t *testing.T, target, prefix string) (path string, templated bool) {
+	t.Helper()
+
+	capture := func(_ http.ResponseWriter, r *http.Request) { path, templated = metricsPath(r) }
+
+	router := mux.NewRouter()
+	router.NewRoute().Methods(http.MethodGet).PathPrefix(prefix).HandlerFunc(capture)
+
+	router.ServeHTTP(httptest.NewRecorder(),
+		httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, http.NoBody))
+
+	return path, templated
+}
+
+// TestMetricsPath_PrefixRouteKeepsPerFileLabel pins the behavior gofr#4861 must
+// not remove: a static directory (a prefix route) is still labeled per file.
+func TestMetricsPath_PrefixRouteKeepsPerFileLabel(t *testing.T) {
+	tests := []struct {
+		desc, target, prefix, wantPath string
+	}{
+		{"static file under a prefix route", "/assets/logo.css", "/assets/", "/assets/logo.css"},
+		{"/static prefix route", "/static/app/x", "/static/", "/static/app/x"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			path, templated := capturedPrefixPath(t, tc.target, tc.prefix)
+
+			assert.Equal(t, tc.wantPath, path)
+			assert.False(t, templated, "a prefix route answers any path, so its label is caller-controlled")
+		})
+	}
+}
+
+// TestMetrics_TemplatedExtensionSurvivesFullBudget is gofr#4861: a matched
+// templated route serving a file-like URL must not be folded into
+// __unmatched__ once the untemplated budget is spent.
+func TestMetrics_TemplatedExtensionSurvivesFullBudget(t *testing.T) {
+	untemplatedLabels.reset()
+	defer untemplatedLabels.reset()
+
+	rec := &cardRecorder{}
+	router := mux.NewRouter()
+	router.Use(Metrics(rec, WithCardinalityLimit(2000), WithUnmatchedLimit(0)))
+	router.NewRoute().Methods(http.MethodGet).Path("/reports/{id}").
+		HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+
+	router.ServeHTTP(httptest.NewRecorder(),
+		httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/reports/9.pdf", http.NoBody))
+
+	assert.Equal(t, map[[3]string]int{{"/reports/{id}", http.MethodGet, "200"}: 1}, rec.series())
 }
 
 // TestMetricsOptRecorderIsUsedAndStillRecords pins that the faster path is taken

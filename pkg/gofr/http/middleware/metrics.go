@@ -300,6 +300,11 @@ func metricLabels(path, method string, status int, templated bool, limit int64) 
 // bounded route: it is templated, so it never spends the untemplated budget and
 // is never folded into __unmatched__. Its label is still "" after the trailing
 // slash is trimmed (Test_MetricsContractTrailingSlashTrimming).
+//
+// The static-asset extension and "/static" fallbacks apply to prefix routes
+// only (static directories, the catch-all). An exact Path route such as
+// /reports/{id} keeps its template even for /reports/1.pdf (gofr#4861), so it
+// stays one bounded series instead of one per URL.
 func metricsPath(r *http.Request) (path string, templated bool) {
 	route := routemark.Matched(r)
 
@@ -313,10 +318,16 @@ func metricsPath(r *http.Request) (path string, templated bool) {
 		path = r.URL.Path
 	}
 
-	ext := strings.ToLower(filepath.Ext(r.URL.Path))
-	switch ext {
-	case ".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".svg", ".txt", ".html", ".json", ".woff", ".woff2", ".ttf", ".eot", ".pdf":
-		path, templated = r.URL.Path, false
+	// An exact Path route answers one bounded template, so neither the file
+	// extension nor a "/static" prefix may replace it (gofr#4861); both exist
+	// for static directories, which are prefix routes.
+	exact := templated && isExactPathRoute(route)
+
+	if !exact {
+		switch strings.ToLower(filepath.Ext(r.URL.Path)) {
+		case ".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".svg", ".txt", ".html", ".json", ".woff", ".woff2", ".ttf", ".eot", ".pdf":
+			path, templated = r.URL.Path, false
+		}
 	}
 
 	// A prefix route at "/" (a static directory served from the root) answers
@@ -324,7 +335,7 @@ func metricsPath(r *http.Request) (path string, templated bool) {
 	// route at "/" answers only "/".
 	rootPrefix := path == "/" && !isExactPathRoute(route)
 
-	if routemark.IsCatchAll(route) || rootPrefix || strings.HasPrefix(path, "/static") {
+	if routemark.IsCatchAll(route) || rootPrefix || (!exact && strings.HasPrefix(path, "/static")) {
 		path, templated = r.URL.Path, false
 	}
 

@@ -369,7 +369,8 @@ METRICS_UNMATCHED_LIMIT=0
 ```
 
 At `0`, static files are also recorded as `__unmatched__`. A route registered at `/` is a registered route and
-keeps its own series, with an empty `path` label.
+keeps its own series, with an empty `path` label. So does a route registered with a path template, such as
+`/reports/{id}` serving `/reports/1.pdf`: its label is the template whatever the file extension.
 
 ### Example Dashboard
 
