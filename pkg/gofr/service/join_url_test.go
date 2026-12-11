@@ -37,10 +37,12 @@ func TestJoinServiceURL(t *testing.T) {
 // the server as the same request. The old code built url + "/" + path, so "/users" went out as "//users", and
 // it trimmed a trailing slash inside the query ("a?x=b/" went out as "a?x=b").
 func TestHTTPService_JoinsAddressAndPathWithOneSlash(t *testing.T) {
-	uris := make(chan string, 3)
+	type seen struct{ path, x string }
+
+	uris := make(chan seen, 3)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		uris <- r.RequestURI
+		uris <- seen{r.URL.Path, r.URL.Query().Get("x")}
 
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -57,11 +59,12 @@ func TestHTTPService_JoinsAddressAndPathWithOneSlash(t *testing.T) {
 
 	close(uris)
 
-	var got []string
+	var got []seen
 
 	for u := range uris {
 		got = append(got, u)
 	}
 
-	assert.Equal(t, []string{"/users", "/users", "/a?x=b/"}, got)
+	// The client re-encodes the query, so the slash reaches the server as %2F; compare the decoded value.
+	assert.Equal(t, []seen{{"/users", ""}, {"/users", ""}, {"/a", "b/"}}, got)
 }

@@ -166,7 +166,7 @@ GoFr provides its user with additional configurational options while registering
 
   **Important**: `ConnectionPoolConfig` must be applied **first** when using multiple options, as it needs access to the underlying HTTP client transport.
 
-> The auth options below look for an existing `Authorization` (or `X-API-KEY`) header without regard to letter case, so a call that already sets `authorization` gets the "already exists" error rather than a second header. Two keys in one map that differ only in case are not supported.
+> The auth options below look for an existing `Authorization` (or `X-API-KEY`) header without regard to letter case, so a call that already sets `authorization` gets the "already exists" error rather than a second header (for OAuth and file-token auth, only when the value is non-empty; an empty value is replaced). Two keys in one map that differ only in case are not supported.
 
 - **APIKeyConfig** - This option allows the user to set the `API-Key` Based authentication as the default auth for downstream HTTP Service.
 
