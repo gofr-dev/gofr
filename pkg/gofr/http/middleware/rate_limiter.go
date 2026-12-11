@@ -180,13 +180,16 @@ func (o *rateLimiterOptions) storeFor(config RateLimiterConfig, m metrics) RateL
 
 	store := NewMemoryRateLimiterStore(config).(*memoryRateLimiterStore)
 
+	// Resolved once here: errorLogger lazily writes o.logger, which request goroutines must not race on.
+	logger := o.errorLogger()
+
 	store.onOverflow = func(ctx context.Context) {
 		if m != nil {
 			m.IncrementCounter(ctx, "app_http_rate_limit_max_keys_exceeded_total")
 		}
 
 		if store.overflowLogged.CompareAndSwap(false, true) {
-			o.errorLogger().Errorf("rate limiter key limit %d reached; "+
+			logger.Errorf("rate limiter key limit %d reached; "+
 				"new clients are not rate limited until stale keys are removed", store.maxKeys)
 		}
 	}

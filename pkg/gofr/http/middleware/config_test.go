@@ -56,7 +56,11 @@ func TestGetConfigs_ValidCORSValueIsKept(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			mockConfig := config.NewMockConfig(map[string]string{tc.key: tc.value})
+			// An explicit origin keeps credentials=true from tripping the wildcard-origin warning.
+			mockConfig := config.NewMockConfig(map[string]string{
+				tc.key:                      tc.value,
+				keyAccessControlAllowOrigin: "https://app.example.com",
+			})
 
 			logs := testutil.StdoutOutputForFunc(func() {
 				middlewareConfigs := GetConfigs(mockConfig, logging.NewMockLogger(logging.WARN))

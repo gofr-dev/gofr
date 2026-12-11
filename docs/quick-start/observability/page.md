@@ -284,6 +284,12 @@ GoFr publishes metrics to port: _2121_ on _/metrics_ endpoint in Prometheus form
 
 ---
 
+- app_http_rate_limit_max_keys_exceeded_total
+- counter
+- Number of requests let through unlimited because the default in-memory rate limiter reached its `MaxKeys` limit
+
+---
+
 - app_http_circuit_breaker_state
 - gauge
 - Current state of the circuit breaker (0 for Closed, 1 for Open). Used for historical timeline visualization.
