@@ -282,6 +282,8 @@ func main() {
 > - The implementation automatically retries connection if the initial connection fails
 > - **Automatic parent directory creation**: When creating files in nested paths (e.g., `dir1/subdir/file.txt`), parent directories are automatically created, matching local filesystem behavior
 > - **Content type detection**: Content types are automatically detected based on file extensions (e.g., `.json` → `application/json`, `.txt` → `text/plain`)
+> - **Large files**: Files are uploaded in 4 MiB ranges, so writing, copying and renaming work for files of any size the share allows. A file being written is held in memory until `Close`
+> - **Failed uploads**: If the upload in `Close` or in a copy fails, the store removes the file it created or emptied for that write or copy and returns the error. A failed `Rename` keeps the original file
 
 ## Cloud-Specific Operations
 
