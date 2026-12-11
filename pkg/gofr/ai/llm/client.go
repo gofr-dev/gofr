@@ -512,15 +512,21 @@ func (c *Client) postJSON(ctx context.Context, path string, body []byte) ([]byte
 	if err != nil {
 		return nil, err
 	}
+
+	if !isSuccess(resp.StatusCode) {
+		// Bound the error body (statusError truncates it anyway) and close without draining, as
+		// Stream does, so a misbehaving endpoint cannot make us read an endless error page.
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrBodyLen+1))
+		_ = resp.Body.Close()
+
+		return nil, c.statusError(resp.StatusCode, data)
+	}
+
 	defer drain(resp)
 
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errRequestFailed, err)
-	}
-
-	if !isSuccess(resp.StatusCode) {
-		return nil, c.statusError(resp.StatusCode, data)
 	}
 
 	return data, nil

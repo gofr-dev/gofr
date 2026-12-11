@@ -18,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"gofr.dev/pkg/gofr/ai"
 	"gofr.dev/pkg/gofr/datasource"
@@ -577,6 +578,46 @@ func TestClient_HealthCheck_UnknownProviderReportsReason(t *testing.T) {
 
 	assert.Equal(t, datasource.StatusDown, h.Status)
 	assert.Contains(t, h.Details["error"], "unknown provider")
+}
+
+// endlessBody serves up to 8 MiB of bytes, counting what was read and whether it was closed.
+type endlessBody struct {
+	read   int64
+	closed bool
+}
+
+func (b *endlessBody) Read(p []byte) (int, error) {
+	if b.read >= 8<<20 {
+		return 0, io.EOF
+	}
+
+	b.read += int64(len(p))
+
+	return len(p), nil
+}
+
+func (b *endlessBody) Close() error {
+	b.closed = true
+
+	return nil
+}
+
+func TestClient_postJSON_ErrorBodyIsCapped(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	body := &endlessBody{}
+
+	// 400 is not retriable, so exactly one call is made.
+	svc := service.NewMockHTTP(ctrl)
+	svc.EXPECT().PostWithHeaders(gomock.Any(), chatCompletionsPath, gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(&http.Response{StatusCode: http.StatusBadRequest, Body: body}, nil)
+
+	c := &Client{Provider: OpenAI, svc: svc}
+
+	_, err := c.postJSON(t.Context(), chatCompletionsPath, []byte(`{}`))
+
+	require.ErrorIs(t, err, errUnexpectedStatus)
+	assert.LessOrEqual(t, body.read, int64(8192), "error body must not be read or drained past a small cap")
+	assert.True(t, body.closed)
 }
 
 func TestClient_ResolveBaseURLFromConfig(t *testing.T) {
