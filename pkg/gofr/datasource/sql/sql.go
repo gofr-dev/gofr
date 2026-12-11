@@ -466,7 +466,7 @@ func getDBConfig(configs config.Config) *DBConfig {
 		HostName:    configs.Get("DB_HOST"),
 		User:        configs.Get("DB_USER"),
 		Password:    configs.Get("DB_PASSWORD"),
-		Port:        configs.GetOrDefault("DB_PORT", strconv.Itoa(defaultDBPort)),
+		Port:        configs.GetOrDefault("DB_PORT", defaultPortFor(configs.Get("DB_DIALECT"))),
 		Database:    configs.Get("DB_NAME"),
 		MaxOpenConn: maxOpenConn,
 		MaxIdleConn: maxIdleConn,
@@ -475,6 +475,18 @@ func getDBConfig(configs config.Config) *DBConfig {
 		Charset:   configs.Get("DB_CHARSET"),
 		tlsCACert: configs.Get("DB_TLS_CA_CERT"),
 		hideArgs:  hideArgs(configs.Get(redactArgsKey)),
+	}
+}
+
+// defaultPortFor returns the port a dialect's server listens on by default, used when DB_PORT is unset.
+func defaultPortFor(dialect string) string {
+	switch dialect {
+	case dialectPostgres, supabaseDialect:
+		return "5432"
+	case cockroachDB:
+		return "26257"
+	default:
+		return strconv.Itoa(defaultDBPort)
 	}
 }
 
