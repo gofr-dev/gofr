@@ -137,7 +137,8 @@ func TestMQTT_New_PersistentWithoutClientIDLogsError(t *testing.T) {
 }
 
 func TestMQTT_New_PersistentWithQoS0LogsWarning(t *testing.T) {
-	out := testutil.StderrOutputForFunc(func() {
+	// The mock logger writes WARN to stdout; only ERROR and above go to stderr.
+	out := testutil.StdoutOutputForFunc(func() {
 		New(&Config{Protocol: "tcp", Hostname: "localhost", Port: 1, PersistentSession: true, FixedClientID: "orders-1",
 			KeepAlive: time.Second}, logging.NewMockLogger(logging.WARN), nil)
 	})
