@@ -1152,8 +1152,9 @@ func TestStorageAdapter_StatObject_EmptyDirectory(t *testing.T) {
 
 	info, err := adapter.StatObject(t.Context(), "empty")
 
-	require.ErrorIs(t, err, errObjectNotFound)
-	assert.Nil(t, info)
+	require.NoError(t, err)
+	assert.True(t, info.IsDir)
+	assert.Equal(t, "empty", info.Name)
 }
 
 func TestStorageAdapter_ListWithPrefix(t *testing.T) {
@@ -1717,5 +1718,396 @@ func TestStorageAdapter_ConcurrentSharedConnOperations(t *testing.T) {
 				require.NoError(t, statErrs[i], "StatObject #%d", i)
 			}
 		})
+	}
+}
+
+const (
+	fakeFeatMLST   = "211-Features:\r\n MLST type*;size*;modify*;\r\n211 End"
+	fakeMLSTLogs   = "250-Listing\r\n Type=dir;Size=4096;Modify=20240102030405; logs\r\n250 End"
+	fakeMLSTAppLog = "250-Listing\r\n Type=file;Size=12;Modify=20240102030405; app.log\r\n250 End"
+)
+
+func TestStorageAdapter_StatObject_Root(t *testing.T) {
+	fs, _ := newDirTestFS(t, "")
+
+	adapter, ok := fs.Provider.(*storageAdapter)
+	require.True(t, ok)
+
+	for _, name := range []string{".", "/"} {
+		info, err := adapter.StatObject(t.Context(), name)
+
+		require.NoError(t, err, name)
+		assert.True(t, info.IsDir, name)
+	}
+}
+
+func TestStorageAdapter_StatObject_UsesMLST(t *testing.T) {
+	port := startFakeFTPServer(t, map[string]string{
+		"USER": "230 logged in",
+		"FEAT": fakeFeatMLST,
+		"TYPE": "200 binary",
+		"MLST": fakeMLSTLogs,
+	})
+
+	adapter := &storageAdapter{cfg: getTestConfig(port)}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	info, err := adapter.StatObject(t.Context(), "logs")
+
+	require.NoError(t, err)
+	assert.True(t, info.IsDir)
+	assert.Equal(t, "logs", info.Name)
+	assert.Equal(t, int64(4096), info.Size)
+	assert.False(t, info.LastModified.IsZero())
+}
+
+func TestStorageAdapter_StatObject_MLSTFile(t *testing.T) {
+	port := startFakeFTPServer(t, map[string]string{
+		"USER": "230 logged in",
+		"FEAT": fakeFeatMLST,
+		"TYPE": "200 binary",
+		"MLST": fakeMLSTAppLog,
+	})
+
+	adapter := &storageAdapter{cfg: getTestConfig(port)}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	info, err := adapter.StatObject(t.Context(), "app.log")
+
+	require.NoError(t, err)
+	assert.False(t, info.IsDir)
+	assert.Equal(t, int64(12), info.Size)
+}
+
+func TestStorageAdapter_StatObject_MLSTNotFound(t *testing.T) {
+	port := startFakeFTPServer(t, map[string]string{
+		"USER": "230 logged in",
+		"FEAT": fakeFeatMLST,
+		"TYPE": "200 binary",
+		"MLST": "550 No such file or directory",
+	})
+
+	adapter := &storageAdapter{cfg: getTestConfig(port)}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	info, err := adapter.StatObject(t.Context(), "nope")
+
+	require.ErrorIs(t, err, errObjectNotFound)
+	assert.Nil(t, info)
+}
+
+func TestStorageAdapter_MakeDir_MLSTServer(t *testing.T) {
+	port := startFakeFTPServer(t, map[string]string{
+		"USER": "230 logged in",
+		"FEAT": fakeFeatMLST,
+		"TYPE": "200 binary",
+		"MKD":  "550 exists",
+		"MLST": fakeMLSTLogs,
+	})
+
+	adapter := &storageAdapter{cfg: getTestConfig(port)}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	// MKD is refused, but MLST shows a directory by that name, so the call succeeds.
+	require.NoError(t, adapter.makeDir(t.Context(), "logs"))
+}
+
+func TestStorageAdapter_MakeDir_Failure(t *testing.T) {
+	port := startFakeFTPServer(t, map[string]string{
+		"USER": "230 logged in",
+		"FEAT": fakeFeatMLST,
+		"TYPE": "200 binary",
+		"MKD":  "550 permission denied",
+		"MLST": "550 No such file or directory",
+	})
+
+	adapter := &storageAdapter{cfg: getTestConfig(port)}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	err := adapter.makeDir(t.Context(), "logs")
+
+	require.ErrorIs(t, err, errFailedToMakeDir)
+}
+
+func TestStorageAdapter_MakeDir_NameIsFile(t *testing.T) {
+	port := startFakeFTPServer(t, map[string]string{
+		"USER": "230 logged in",
+		"FEAT": fakeFeatMLST,
+		"TYPE": "200 binary",
+		"MKD":  "550 exists",
+		"MLST": fakeMLSTAppLog,
+	})
+
+	adapter := &storageAdapter{cfg: getTestConfig(port)}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	require.ErrorIs(t, adapter.makeDir(t.Context(), "app.log"), errNotADirectory)
+}
+
+// startFakeListFTPServer starts a server without MLST that answers LIST over a passive data
+// connection. lists maps the LIST argument ("" for the working directory) to the listing; a
+// path not in lists gets a 550 reply.
+func startFakeListFTPServer(t *testing.T, lists map[string]string) int {
+	t.Helper()
+
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+
+			go serveFakeListFTP(t, conn, lists)
+		}
+	}()
+
+	addr, ok := ln.Addr().(*net.TCPAddr)
+	require.True(t, ok)
+
+	return addr.Port
+}
+
+func serveFakeListFTP(t *testing.T, conn net.Conn, lists map[string]string) {
+	t.Helper()
+
+	defer conn.Close()
+
+	_, _ = io.WriteString(conn, "220 ready\r\n")
+
+	var data net.Listener
+
+	lines := bufio.NewScanner(conn)
+	for lines.Scan() {
+		verb, arg, _ := strings.Cut(lines.Text(), " ")
+
+		switch verb {
+		case "QUIT":
+			_, _ = io.WriteString(conn, "221 bye\r\n")
+
+			return
+		case "USER":
+			_, _ = io.WriteString(conn, "230 logged in\r\n")
+		case "TYPE":
+			_, _ = io.WriteString(conn, "200 binary\r\n")
+		case "EPSV":
+			data = openFakeDataListener(t, conn)
+		case "LIST":
+			serveFakeList(conn, data, lists, arg)
+
+			data = nil
+		default:
+			_, _ = io.WriteString(conn, "502 not implemented\r\n")
+		}
+	}
+}
+
+func openFakeDataListener(t *testing.T, conn net.Conn) net.Listener {
+	t.Helper()
+
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		_, _ = io.WriteString(conn, "425 no data connection\r\n")
+
+		return nil
+	}
+
+	addr, ok := l.Addr().(*net.TCPAddr)
+	if !ok {
+		_ = l.Close()
+		_, _ = io.WriteString(conn, "425 no data connection\r\n")
+
+		return nil
+	}
+
+	_, _ = fmt.Fprintf(conn, "229 Entering Extended Passive Mode (|||%d|)\r\n", addr.Port)
+
+	return l
+}
+
+func serveFakeList(conn net.Conn, data net.Listener, lists map[string]string, arg string) {
+	if data == nil {
+		_, _ = io.WriteString(conn, "425 no data connection\r\n")
+
+		return
+	}
+
+	defer data.Close()
+
+	dc, err := data.Accept()
+	if err != nil {
+		_, _ = io.WriteString(conn, "425 no data connection\r\n")
+
+		return
+	}
+
+	listing, ok := lists[arg]
+	if !ok {
+		_ = dc.Close()
+		_, _ = io.WriteString(conn, "550 No such file or directory\r\n")
+
+		return
+	}
+
+	_, _ = io.WriteString(conn, "150 listing\r\n")
+	_, _ = io.WriteString(dc, listing)
+	_ = dc.Close()
+	_, _ = io.WriteString(conn, "226 done\r\n")
+}
+
+// vsftpd, which has no MLST, hides dot-entries from a directory LIST by default but answers a
+// LIST naming the file, so Stat of a dotfile must not report it missing.
+func TestStorageAdapter_StatObject_DotfileHiddenFromParentList(t *testing.T) {
+	port := startFakeListFTPServer(t, map[string]string{
+		"":     "-rw-r--r--   1 u g   12 Jan  2 03:04 app.log\r\n",
+		".env": "-rw-r--r--   1 u g   34 Jan  2 03:04 .env\r\n",
+	})
+
+	adapter := &storageAdapter{cfg: getTestConfig(port)}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	info, err := adapter.StatObject(t.Context(), ".env")
+
+	require.NoError(t, err)
+	assert.False(t, info.IsDir)
+	assert.Equal(t, ".env", info.Name)
+	assert.Equal(t, int64(34), info.Size)
+}
+
+// A hidden dot-directory lists its children, which must not be mistaken for the directory.
+func TestStorageAdapter_StatObject_HiddenDotDirIsNotItsChild(t *testing.T) {
+	port := startFakeListFTPServer(t, map[string]string{
+		"":       "-rw-r--r--   1 u g   12 Jan  2 03:04 app.log\r\n",
+		".cache": "-rw-r--r--   1 u g    5 Jan  2 03:04 blob\r\n",
+		".none":  "",
+	})
+
+	adapter := &storageAdapter{cfg: getTestConfig(port)}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	for _, name := range []string{".cache", ".none", ".missing"} {
+		info, err := adapter.StatObject(t.Context(), name)
+
+		require.ErrorIs(t, err, errObjectNotFound, name)
+		assert.Nil(t, info, name)
+	}
+}
+
+// The root is listed with a bare LIST. Sent as "LIST /", the request would get a 550 from a
+// server whose only listing is the working directory.
+func TestStorageAdapter_StatObject_RootSlashListsWorkingDirectory(t *testing.T) {
+	port := startFakeListFTPServer(t, map[string]string{
+		"": "-rw-r--r--   1 u g   12 Jan  2 03:04 app.log\r\n",
+	})
+
+	adapter := &storageAdapter{cfg: getTestConfig(port)}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	info, err := adapter.StatObject(t.Context(), "/")
+
+	require.NoError(t, err)
+	assert.True(t, info.IsDir)
+}
+
+func TestStorageAdapter_StatObject_TrailingSlashAndBaseName(t *testing.T) {
+	port := startFakeFTPServer(t, map[string]string{
+		"USER": "230 logged in",
+		"FEAT": fakeFeatMLST,
+		"TYPE": "200 binary",
+		// Some servers report the full path as the entry name.
+		"MLST": "250-Listing\r\n Type=dir;Size=4096;Modify=20240102030405; /srv/data/sub/logs\r\n250 End",
+	})
+
+	adapter := &storageAdapter{cfg: getTestConfig(port)}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	for _, name := range []string{"sub/logs", "sub/logs/"} {
+		info, err := adapter.StatObject(t.Context(), name)
+
+		require.NoError(t, err, name)
+		assert.Equal(t, "logs", info.Name, name)
+		assert.True(t, info.IsDir, name)
+	}
+}
+
+// A hidden name that answers with a folder, or with several entries, is a directory listing
+// and not the file.
+func TestStorageAdapter_StatObject_HiddenNameListingIsNotAFile(t *testing.T) {
+	port := startFakeListFTPServer(t, map[string]string{
+		"":      "-rw-r--r--   1 u g   12 Jan  2 03:04 app.log\r\n",
+		".dir":  "drwxr-xr-x   2 u g 4096 Jan  2 03:04 .dir\r\n",
+		".many": "-rw-r--r--   1 u g   34 Jan  2 03:04 .many\r\n-rw-r--r--   1 u g    5 Jan  2 03:04 other\r\n",
+	})
+
+	adapter := &storageAdapter{cfg: getTestConfig(port)}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	for _, name := range []string{".dir", ".many"} {
+		info, err := adapter.StatObject(t.Context(), name)
+
+		require.ErrorIs(t, err, errObjectNotFound, name)
+		assert.Nil(t, info, name)
+	}
+}
+
+// makeDir and StatObject share one control connection, which is not safe for concurrent use.
+// Run under -race, this fails when either of them stops serializing on cmdMu.
+func TestStorageAdapter_MakeDirAndStatObject_Concurrent(t *testing.T) {
+	const (
+		workers    = 4
+		iterations = 10
+	)
+
+	fs, root := newDirTestFS(t, "/base")
+
+	adapter, ok := fs.Provider.(*storageAdapter)
+	require.True(t, ok)
+
+	require.NoError(t, os.Mkdir(filepath.Join(root, "seed"), 0o700))
+
+	errs := make(chan error, 2*workers*iterations)
+
+	var wg sync.WaitGroup
+
+	for w := range workers {
+		wg.Add(2)
+
+		go func() {
+			defer wg.Done()
+
+			for i := range iterations {
+				errs <- adapter.makeDir(t.Context(), fmt.Sprintf("made-%d-%d", w, i))
+			}
+		}()
+
+		go func() {
+			defer wg.Done()
+
+			for range iterations {
+				info, err := adapter.StatObject(t.Context(), "seed")
+				if err == nil && !info.IsDir {
+					err = errNotADirectory
+				}
+
+				errs <- err
+			}
+		}()
+	}
+
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		require.NoError(t, err)
+	}
+
+	for w := range workers {
+		for i := range iterations {
+			requireDir(t, filepath.Join(root, fmt.Sprintf("made-%d-%d", w, i)))
+		}
 	}
 }

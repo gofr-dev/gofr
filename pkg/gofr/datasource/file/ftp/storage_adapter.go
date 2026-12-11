@@ -35,6 +35,8 @@ var (
 	errFailedToListDirectory   = errors.New("failed to list directory")
 	errWriterAlreadyClosed     = errors.New("writer already closed")
 	errFTPConfigInvalid        = errors.New("invalid FTP configuration: host and port are required")
+	errNotADirectory           = errors.New("path exists and is not a directory")
+	errFailedToMakeDir         = errors.New("failed to create directory")
 )
 
 // notFoundError is the type of errObjectNotFound. It also matches os.ErrNotExist, so the
@@ -409,7 +411,7 @@ func (s *storageAdapter) CopyObject(_ context.Context, source, dest string) erro
 	return nil
 }
 
-// StatObject returns metadata for the given object.
+// StatObject returns metadata for the given object or directory. A trailing "/" is ignored.
 func (s *storageAdapter) StatObject(_ context.Context, name string) (*file.ObjectInfo, error) {
 	if name == "" {
 		return nil, errEmptyObjectName
@@ -420,30 +422,148 @@ func (s *storageAdapter) StatObject(_ context.Context, name string) (*file.Objec
 		return nil, err
 	}
 
-	objectPath := s.buildPath(name)
+	trimmed := strings.TrimSuffix(name, "/")
+	objectPath := s.buildPath(trimmed)
 
-	entries, err := s.list(conn, objectPath)
+	s.cmdMu.Lock()
+	entry, err := statEntry(conn, objectPath)
+	s.cmdMu.Unlock()
+
 	if err != nil {
-		if isFTPNotFoundError(err) {
+		if isFTPNotFoundError(err) || errors.Is(err, errObjectNotFound) {
 			return nil, fmt.Errorf("%w %q: %w", errObjectNotFound, name, err)
 		}
 
 		return nil, fmt.Errorf("%w for %q: %w", errFailedToGetObjectAttrs, name, err)
 	}
 
-	if len(entries) == 0 {
-		return nil, fmt.Errorf("%w %q", errObjectNotFound, name)
-	}
-
-	entry := entries[0]
-
 	return &file.ObjectInfo{
-		Name:         entry.Name,
+		Name:         path.Base(trimmed),
 		Size:         safeUint64ToInt64(entry.Size),
 		ContentType:  getContentType(entry),
 		LastModified: entry.Time,
 		IsDir:        entry.Type == ftp.EntryTypeFolder,
 	}, nil
+}
+
+// statEntry returns the entry for objectPath itself, never one of its children. It asks the
+// server with MLST and, when the server has no MLST, lists the parent directory and picks the
+// entry by base name. The caller must hold cmdMu.
+func statEntry(conn *ftp.ServerConn, objectPath string) (*ftp.Entry, error) {
+	clean := path.Clean(objectPath)
+
+	// The root has no parent entry to match, so listing it proves it exists.
+	if clean == "." || clean == "/" {
+		return statRoot(conn, clean)
+	}
+
+	// Without MLST support GetEntry answers 502 locally, without sending a command.
+	entry, err := conn.GetEntry(clean)
+	if err == nil {
+		return entry, nil
+	}
+
+	if isFTPNotFoundError(err) {
+		return nil, err
+	}
+
+	return statFromParent(conn, clean)
+}
+
+// statRoot returns a directory entry for the root when the server lists it.
+func statRoot(conn *ftp.ServerConn, root string) (*ftp.Entry, error) {
+	listPath := root
+	if root == "." {
+		listPath = ""
+	}
+
+	if _, err := conn.List(listPath); err != nil {
+		return nil, err
+	}
+
+	return &ftp.Entry{Name: root, Type: ftp.EntryTypeFolder}, nil
+}
+
+// statFromParent lists the parent directory and returns the entry named like clean's base.
+func statFromParent(conn *ftp.ServerConn, clean string) (*ftp.Entry, error) {
+	parent := path.Dir(clean)
+	if parent == "." {
+		parent = ""
+	}
+
+	entries, err := conn.List(parent)
+	if err != nil {
+		return nil, err
+	}
+
+	base := path.Base(clean)
+
+	for _, e := range entries {
+		if e.Name == base {
+			return e, nil
+		}
+	}
+
+	if strings.HasPrefix(base, ".") {
+		return statHiddenFile(conn, clean, base)
+	}
+
+	return nil, errObjectNotFound
+}
+
+// statHiddenFile lists clean itself. Some servers without MLST, vsftpd by default among them,
+// leave dot-entries out of a directory listing but answer a LIST that names the file. Only a
+// single non-folder entry with base's name counts, because listing a directory returns its
+// children.
+func statHiddenFile(conn *ftp.ServerConn, clean, base string) (*ftp.Entry, error) {
+	entries, err := conn.List(clean)
+	if err != nil && !isFTPNotFoundError(err) {
+		return nil, err
+	}
+
+	if err != nil || len(entries) != 1 {
+		return nil, errObjectNotFound
+	}
+
+	e := entries[0]
+	if e.Type == ftp.EntryTypeFolder || path.Base(e.Name) != base {
+		return nil, errObjectNotFound
+	}
+
+	e.Name = base
+
+	return e, nil
+}
+
+// makeDir creates the directory with MKD. A directory that already exists is not an error,
+// so concurrent callers and MkdirAll over existing parents succeed; a file with that name is.
+func (s *storageAdapter) makeDir(_ context.Context, name string) error {
+	conn, err := s.serverConn()
+	if err != nil {
+		return err
+	}
+
+	dirPath := s.buildPath(name)
+
+	s.cmdMu.Lock()
+	defer s.cmdMu.Unlock()
+
+	mkdErr := conn.MakeDir(dirPath)
+	if mkdErr == nil {
+		return nil
+	}
+
+	// MKD is refused for an existing path too, so ask the server what is there.
+	entry, err := statEntry(conn, dirPath)
+	if err != nil {
+		return fmt.Errorf("%w %q: %w", errFailedToMakeDir, name, mkdErr)
+	}
+
+	if entry.Type != ftp.EntryTypeFolder {
+		return fmt.Errorf("%w: %q", errNotADirectory, name)
+	}
+
+	return nil
 }
 
 // ListObjects lists all objects with the given prefix.

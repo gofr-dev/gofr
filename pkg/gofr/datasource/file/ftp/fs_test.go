@@ -1,9 +1,14 @@
 package ftp
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -462,5 +467,360 @@ func TestFileSystem_ConcurrentOperations(t *testing.T) {
 
 		require.NoError(t, res.entryErr, "ReadDir #%d", i)
 		assert.Len(t, res.entries, workers)
+	}
+}
+
+// newDirTestFS returns a connected FTP file system rooted at remoteDir on a test server.
+// When remoteDir is "/base", the directory is created under the server root first.
+func newDirTestFS(t *testing.T, remoteDir string) (fs *fileSystem, root string) {
+	t.Helper()
+
+	server, tmpDir, cleanup := setupTestFTPServer(t)
+	t.Cleanup(cleanup)
+
+	root = tmpDir
+
+	if remoteDir != "" {
+		root = filepath.Join(tmpDir, remoteDir)
+		require.NoError(t, os.MkdirAll(root, 0o700))
+	}
+
+	cfg := getTestConfig(server.Port)
+	cfg.RemoteDir = remoteDir
+
+	adapter := &storageAdapter{cfg: cfg}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	fs = &fileSystem{CommonFileSystem: &file.CommonFileSystem{
+		Provider:     adapter,
+		Location:     "test",
+		ProviderName: "FTP",
+	}}
+
+	return fs, root
+}
+
+func requireDir(t *testing.T, p string) {
+	t.Helper()
+
+	info, err := os.Stat(p)
+	require.NoError(t, err)
+	assert.True(t, info.IsDir(), "%s should be a directory", p)
+}
+
+func TestFileSystem_Mkdir_CreatesDirectory(t *testing.T) {
+	fs, root := newDirTestFS(t, "/base")
+
+	require.NoError(t, fs.Mkdir("reports", os.ModePerm))
+
+	requireDir(t, filepath.Join(root, "reports"))
+}
+
+func TestFileSystem_Mkdir_RootRemoteDir(t *testing.T) {
+	fs, root := newDirTestFS(t, "")
+
+	require.NoError(t, fs.Mkdir("reports", os.ModePerm))
+
+	requireDir(t, filepath.Join(root, "reports"))
+}
+
+func TestFileSystem_Mkdir_ExistingDirectory(t *testing.T) {
+	fs, root := newDirTestFS(t, "/base")
+
+	require.NoError(t, os.Mkdir(filepath.Join(root, "reports"), 0o700))
+
+	require.NoError(t, fs.Mkdir("reports", os.ModePerm))
+	require.NoError(t, fs.Mkdir("reports/", os.ModePerm))
+
+	requireDir(t, filepath.Join(root, "reports"))
+}
+
+func TestFileSystem_Mkdir_ExistingFile(t *testing.T) {
+	fs, root := newDirTestFS(t, "/base")
+
+	createTestFile(t, root, "reports", []byte("data"))
+
+	require.ErrorIs(t, fs.Mkdir("reports", os.ModePerm), errNotADirectory)
+
+	info, err := os.Stat(filepath.Join(root, "reports"))
+	require.NoError(t, err)
+	assert.False(t, info.IsDir())
+}
+
+func TestFileSystem_Mkdir_EmptyName(t *testing.T) {
+	fs, _ := newDirTestFS(t, "/base")
+
+	require.Error(t, fs.Mkdir("", os.ModePerm))
+	require.Error(t, fs.MkdirAll("", os.ModePerm))
+}
+
+func TestFileSystem_Mkdir_NotConnected(t *testing.T) {
+	fs := &fileSystem{CommonFileSystem: &file.CommonFileSystem{
+		Provider:     &storageAdapter{cfg: &Config{}},
+		ProviderName: "FTP",
+	}}
+
+	require.ErrorIs(t, fs.Mkdir("reports", os.ModePerm), errFTPClientNotInitialized)
+	require.ErrorIs(t, fs.MkdirAll("a/b", os.ModePerm), errFTPClientNotInitialized)
+}
+
+func TestFileSystem_Mkdir_InvalidProvider(t *testing.T) {
+	fs := &fileSystem{CommonFileSystem: &file.CommonFileSystem{ProviderName: "FTP"}}
+
+	require.ErrorIs(t, fs.Mkdir("reports", os.ModePerm), errInvalidProvider)
+	require.ErrorIs(t, fs.MkdirAll("a/b", os.ModePerm), errInvalidProvider)
+}
+
+func TestFileSystem_MkdirAll_Nested(t *testing.T) {
+	fs, root := newDirTestFS(t, "/base")
+
+	require.NoError(t, fs.MkdirAll("a/b/c", os.ModePerm))
+
+	requireDir(t, filepath.Join(root, "a"))
+	requireDir(t, filepath.Join(root, "a", "b"))
+	requireDir(t, filepath.Join(root, "a", "b", "c"))
+}
+
+func TestFileSystem_MkdirAll_RootRemoteDir(t *testing.T) {
+	fs, root := newDirTestFS(t, "")
+
+	require.NoError(t, fs.MkdirAll("/a/b/", os.ModePerm))
+
+	requireDir(t, filepath.Join(root, "a", "b"))
+}
+
+func TestFileSystem_MkdirAll_ExistingParents(t *testing.T) {
+	fs, root := newDirTestFS(t, "/base")
+
+	require.NoError(t, os.Mkdir(filepath.Join(root, "a"), 0o700))
+
+	require.NoError(t, fs.MkdirAll("a/b", os.ModePerm))
+	require.NoError(t, fs.MkdirAll("a/b", os.ModePerm))
+
+	requireDir(t, filepath.Join(root, "a", "b"))
+}
+
+func TestFileSystem_MkdirAll_FileInPath(t *testing.T) {
+	fs, root := newDirTestFS(t, "/base")
+
+	createTestFile(t, root, "a", []byte("data"))
+
+	require.ErrorIs(t, fs.MkdirAll("a/b", os.ModePerm), errNotADirectory)
+}
+
+func TestFileSystem_MkdirAll_NoComponents(t *testing.T) {
+	fs, _ := newDirTestFS(t, "/base")
+
+	require.NoError(t, fs.MkdirAll("/", os.ModePerm))
+}
+
+func TestFileSystem_Stat_NonEmptyDirectory(t *testing.T) {
+	fs, root := newDirTestFS(t, "/base")
+
+	require.NoError(t, os.Mkdir(filepath.Join(root, "logs"), 0o700))
+	createTestFile(t, root, "logs/app.log", make([]byte, 1200))
+
+	info, err := fs.Stat("logs")
+
+	require.NoError(t, err)
+	assert.True(t, info.IsDir())
+	assert.NotEqual(t, int64(1200), info.Size())
+	assert.False(t, info.ModTime().IsZero())
+}
+
+func TestFileSystem_Stat_EmptyDirectory(t *testing.T) {
+	fs, root := newDirTestFS(t, "/base")
+
+	require.NoError(t, os.Mkdir(filepath.Join(root, "empty"), 0o700))
+
+	info, err := fs.Stat("empty")
+
+	require.NoError(t, err)
+	assert.True(t, info.IsDir())
+}
+
+func TestFileSystem_Stat_DirHoldingSameNameFile(t *testing.T) {
+	fs, root := newDirTestFS(t, "/base")
+
+	require.NoError(t, os.Mkdir(filepath.Join(root, "logs"), 0o700))
+	createTestFile(t, root, "logs/logs", []byte("x"))
+
+	info, err := fs.Stat("logs")
+
+	require.NoError(t, err)
+	assert.True(t, info.IsDir())
+}
+
+func TestFileSystem_Stat_FileAndMissing(t *testing.T) {
+	fs, root := newDirTestFS(t, "/base")
+
+	require.NoError(t, os.Mkdir(filepath.Join(root, "logs"), 0o700))
+	createTestFile(t, root, "logs/app.log", make([]byte, 1200))
+
+	info, err := fs.Stat("logs/app.log")
+
+	require.NoError(t, err)
+	assert.False(t, info.IsDir())
+	assert.Equal(t, int64(1200), info.Size())
+	assert.Equal(t, "logs/app.log", info.Name())
+
+	_, err = fs.Stat("nope")
+	require.ErrorIs(t, err, file.ErrFileNotFound)
+
+	_, err = fs.Stat("logs/nope")
+	require.ErrorIs(t, err, file.ErrFileNotFound)
+}
+
+// startRecordingFTPServer starts a server that logs in any user and answers MKD with 257. It
+// returns the port and a function that reads the MKD arguments received so far.
+func startRecordingFTPServer(t *testing.T) (port int, mkdArgs func() []string) {
+	t.Helper()
+
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = ln.Close() })
+
+	var (
+		mu   sync.Mutex
+		args []string
+	)
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+
+			go serveRecordingFTP(conn, &mu, &args)
+		}
+	}()
+
+	addr, ok := ln.Addr().(*net.TCPAddr)
+	require.True(t, ok)
+
+	return addr.Port, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return append([]string(nil), args...)
+	}
+}
+
+func serveRecordingFTP(conn net.Conn, mu *sync.Mutex, args *[]string) {
+	defer conn.Close()
+
+	_, _ = io.WriteString(conn, "220 ready\r\n")
+
+	lines := bufio.NewScanner(conn)
+	for lines.Scan() {
+		verb, arg, _ := strings.Cut(lines.Text(), " ")
+
+		switch verb {
+		case "QUIT":
+			_, _ = io.WriteString(conn, "221 bye\r\n")
+
+			return
+		case "USER":
+			_, _ = io.WriteString(conn, "230 logged in\r\n")
+		case "TYPE":
+			_, _ = io.WriteString(conn, "200 binary\r\n")
+		case "MKD":
+			mu.Lock()
+
+			*args = append(*args, arg)
+
+			mu.Unlock()
+
+			_, _ = io.WriteString(conn, "257 created\r\n")
+		default:
+			_, _ = io.WriteString(conn, "502 not implemented\r\n")
+		}
+	}
+}
+
+// newRecordingFS returns a file system on a recording server and the reader of its MKD arguments.
+func newRecordingFS(t *testing.T, remoteDir string) (fs *fileSystem, mkdArgs func() []string) {
+	t.Helper()
+
+	port, mkdArgs := startRecordingFTPServer(t)
+
+	cfg := getTestConfig(port)
+	cfg.RemoteDir = remoteDir
+
+	adapter := &storageAdapter{cfg: cfg}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	return &fileSystem{CommonFileSystem: &file.CommonFileSystem{
+		Provider:     adapter,
+		Location:     "test",
+		ProviderName: "FTP",
+	}}, mkdArgs
+}
+
+func TestFileSystem_Mkdir_SendsCleanedPath(t *testing.T) {
+	tests := []struct{ name, in, want string }{
+		{"dot and trailing slash", "a/./b/", "a/b"},
+		{"double slash and parent", "a//b/../c", "a/c"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fs, mkdArgs := newRecordingFS(t, "")
+
+			require.NoError(t, fs.Mkdir(tc.in, os.ModePerm))
+
+			assert.Equal(t, []string{tc.want}, mkdArgs())
+		})
+	}
+}
+
+func TestFileSystem_MkdirAll_SendsEachComponentOnce(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want []string
+	}{
+		{"dot and parent components are skipped", "a/./b/../c/", []string{"a", "a/b", "a/b/c"}},
+		{"empty components are skipped", "a//b//", []string{"a", "a/b"}},
+		{"repeated leading slashes keep one", "//a//b//", []string{"/a", "/a/b"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fs, mkdArgs := newRecordingFS(t, "")
+
+			require.NoError(t, fs.MkdirAll(tc.in, os.ModePerm))
+
+			assert.Equal(t, tc.want, mkdArgs())
+		})
+	}
+}
+
+// Every other operation hands a name to the server as buildPath makes it: a leading slash is
+// kept, and with a RemoteDir it is joined under it. Mkdir and MkdirAll must do the same.
+func TestFileSystem_Mkdir_LeadingSlashMatchesBuildPath(t *testing.T) {
+	tests := []struct {
+		remoteDir string
+		wantMkdir string
+		wantAll   []string
+	}{
+		{"", "/abs", []string{"/abs", "/abs/q"}},
+		{"/base", "/base/abs", []string{"/base/abs", "/base/abs/q"}},
+	}
+
+	for _, tc := range tests {
+		t.Run("remote dir "+tc.remoteDir, func(t *testing.T) {
+			fs, mkdArgs := newRecordingFS(t, tc.remoteDir)
+
+			require.NoError(t, fs.Mkdir("/abs", os.ModePerm))
+			assert.Equal(t, []string{tc.wantMkdir}, mkdArgs())
+
+			fs, mkdArgs = newRecordingFS(t, tc.remoteDir)
+
+			require.NoError(t, fs.MkdirAll("/abs/q", os.ModePerm))
+			assert.Equal(t, tc.wantAll, mkdArgs())
+		})
 	}
 }
