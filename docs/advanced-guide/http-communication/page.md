@@ -110,6 +110,8 @@ func Customer(ctx *gofr.Context) (any, error) {
 	paymentSvc := ctx.GetHTTPService("payment")
 
 	// Use the Get method to call the GET /user endpoint of payments service
+	// `path` may start with `/` or not; the address and path are joined with one `/`, and a trailing `/`
+	// on the path is dropped unless the path carries a query.
 	resp, err := paymentSvc.Get(ctx, "user", nil)
 	if err != nil {
 		return nil, err
