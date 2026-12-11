@@ -41,7 +41,7 @@ GoFr reads tracing config from environment variables. The relevant keys (verifie
 | `TRACE_EXPORTER` | One of `otlp`, `jaeger`, `gcp`, `zipkin`, `gofr` | unset (tracing disabled) |
 | `TRACER_URL` | Endpoint for the chosen exporter. `gcp` requires a schemeless `host:port` | unset |
 | `TRACER_INSECURE` | Plaintext transport for a schemeless `TRACER_URL` (`host:port`); `false` uses TLS. Ignored when `TRACER_URL` has a scheme — except for `gcp`, which rejects a scheme at startup rather than ignoring it | `true` |
-| `TRACER_HOST` | **Deprecated** — use `TRACER_URL`. Used when `TRACER_URL` is unset | unset |
+| `TRACER_HOST` | **Deprecated** — use `TRACER_URL`. Used by the `otlp`, `jaeger` and `zipkin` exporters when `TRACER_URL` is unset | unset |
 | `TRACER_PORT` | **Deprecated** — use `TRACER_URL`. Used with `TRACER_HOST` when `TRACER_URL` is unset | `4317` for `otlp` and `jaeger`, `9411` otherwise |
 | `TRACER_RATIO` | Head-based sampling ratio (0.0–1.0) | `1` |
 | `TRACER_HEADERS` | Custom OTLP headers, `Key1=Value1,Key2=Value2` | unset |
