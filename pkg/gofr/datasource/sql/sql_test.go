@@ -734,6 +734,54 @@ func TestSQL_getDBConnectionString_PostgresQuoting(t *testing.T) {
 	}
 }
 
+func TestSQL_getDBConnectionString_PostgresSSLRootCert(t *testing.T) {
+	const base = "host=host port=5432 user=user password=pw dbname=test sslmode=verify-full"
+
+	testCases := []struct {
+		desc    string
+		dialect string
+		caCert  string
+		expOut  string
+	}{
+		{desc: "postgres with a CA cert", dialect: "postgres", caCert: "/certs/ca.crt",
+			expOut: base + " sslrootcert=/certs/ca.crt"},
+		{desc: "supabase with a CA cert", dialect: "supabase", caCert: "/certs/ca.crt",
+			expOut: base + " sslrootcert=/certs/ca.crt"},
+		{desc: "postgres without a CA cert", dialect: "postgres", expOut: base},
+		{desc: "supabase without a CA cert", dialect: "supabase", expOut: base},
+		{desc: "path with a space and a quote", dialect: "postgres", caCert: `/my certs/it's.crt`,
+			expOut: base + ` sslrootcert='/my certs/it\'s.crt'`},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			connString, err := getDBConnectionString(&DBConfig{
+				Dialect: tc.dialect, HostName: "host", User: "user", Password: "pw",
+				Port: "5432", Database: "test", SSLMode: "verify-full", tlsCACert: tc.caCert,
+			})
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.expOut, connString)
+
+			if tc.caCert != "" {
+				parsed, perr := pq.NewConfig(connString)
+				require.NoError(t, perr)
+				assert.Equal(t, tc.caCert, parsed.SSLRootCert)
+			}
+		})
+	}
+}
+
+func TestSQL_getDBConfig_TLSCACert(t *testing.T) {
+	withCert := getDBConfig(config.NewMockConfig(map[string]string{
+		"DB_DIALECT": "postgres", "DB_TLS_CA_CERT": "/certs/ca.crt",
+	}))
+	withoutCert := getDBConfig(config.NewMockConfig(map[string]string{"DB_DIALECT": "postgres"}))
+
+	assert.Equal(t, "/certs/ca.crt", withCert.tlsCACert)
+	assert.Empty(t, withoutCert.tlsCACert)
+}
+
 // TestSQL_getDBConnectionString_PostgresParsedBack runs the connection string through the
 // parser lib/pq itself uses, so the quoting is checked against something other than our own
 // expectation, and asserts the values survive the trip.
