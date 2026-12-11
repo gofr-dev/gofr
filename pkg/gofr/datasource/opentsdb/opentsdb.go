@@ -159,7 +159,7 @@ func (c *Client) registerMetrics() {
 func (c *Client) Connect() {
 	c.registerMetrics()
 
-	span := c.addTrace(context.Background(), "Connect")
+	_, span := c.addTrace(context.Background(), "Connect")
 
 	if span != nil {
 		span.SetAttributes(attribute.Int64(fmt.Sprintf("opentsdb.%v", "Connect"), 0))
@@ -185,14 +185,16 @@ func (c *Client) Connect() {
 	c.logger.Logf("connected to OpenTSDB at %s", c.endpoint)
 }
 
-func (c *Client) PutDataPoints(ctx context.Context, datas any, queryParam string, resp any) error {
-	span := c.addTrace(ctx, "PutDataPoints")
+func (c *Client) PutDataPoints(ctx context.Context, datas any, queryParam string, resp any) (err error) {
+	ctx, span := c.addTrace(ctx, "PutDataPoints")
 
 	status := statusFailed
 
 	message := "Put request failed"
 
-	defer sendOperationStats(ctx, c.logger, c.metrics, c.config.Host, time.Now(), "PutDataPoints", &status, &message, span)
+	defer func(start time.Time) {
+		sendOperationStats(ctx, c.logger, c.metrics, c.config.Host, start, "PutDataPoints", &status, &message, span, err)
+	}(time.Now())
 
 	putResp, ok := resp.(*PutResponse)
 	if !ok {
@@ -204,7 +206,7 @@ func (c *Client) PutDataPoints(ctx context.Context, datas any, queryParam string
 		return fmt.Errorf("%w: Must be []DataPoint", errInvalidParam)
 	}
 
-	err := validateDataPoint(datapoints)
+	err = validateDataPoint(datapoints)
 	if err != nil {
 		message = err.Error()
 		return err
@@ -236,14 +238,16 @@ func (c *Client) PutDataPoints(ctx context.Context, datas any, queryParam string
 	return nil
 }
 
-func (c *Client) QueryDataPoints(ctx context.Context, parameters, resp any) error {
-	span := c.addTrace(ctx, "QueryDataPoints")
+func (c *Client) QueryDataPoints(ctx context.Context, parameters, resp any) (err error) {
+	ctx, span := c.addTrace(ctx, "QueryDataPoints")
 
 	status := statusFailed
 
 	message := "QueryDatapoints request failed"
 
-	defer sendOperationStats(ctx, c.logger, c.metrics, c.config.Host, time.Now(), "Query", &status, &message, span)
+	defer func(start time.Time) {
+		sendOperationStats(ctx, c.logger, c.metrics, c.config.Host, start, "Query", &status, &message, span, err)
+	}(time.Now())
 
 	param, ok := parameters.(*QueryParam)
 	if !ok {
@@ -279,14 +283,16 @@ func (c *Client) QueryDataPoints(ctx context.Context, parameters, resp any) erro
 	return nil
 }
 
-func (c *Client) QueryLatestDataPoints(ctx context.Context, parameters, resp any) error {
-	span := c.addTrace(ctx, "QueryLastDataPoints")
+func (c *Client) QueryLatestDataPoints(ctx context.Context, parameters, resp any) (err error) {
+	ctx, span := c.addTrace(ctx, "QueryLastDataPoints")
 
 	status := statusFailed
 
 	message := "QueryLatestDataPoints request failed"
 
-	defer sendOperationStats(ctx, c.logger, c.metrics, c.config.Host, time.Now(), "QueryLastDataPoints", &status, &message, span)
+	defer func(start time.Time) {
+		sendOperationStats(ctx, c.logger, c.metrics, c.config.Host, start, "QueryLastDataPoints", &status, &message, span, err)
+	}(time.Now())
 
 	param, ok := parameters.(*QueryLastParam)
 	if !ok {
@@ -324,14 +330,16 @@ func (c *Client) QueryLatestDataPoints(ctx context.Context, parameters, resp any
 	return nil
 }
 
-func (c *Client) QueryAnnotation(ctx context.Context, queryAnnoParam map[string]any, resp any) error {
-	span := c.addTrace(ctx, "QueryAnnotation")
+func (c *Client) QueryAnnotation(ctx context.Context, queryAnnoParam map[string]any, resp any) (err error) {
+	ctx, span := c.addTrace(ctx, "QueryAnnotation")
 
 	status := statusFailed
 
 	message := "QueryAnnotation request failed"
 
-	defer sendOperationStats(ctx, c.logger, c.metrics, c.config.Host, time.Now(), "QueryAnnotation", &status, &message, span)
+	defer func(start time.Time) {
+		sendOperationStats(ctx, c.logger, c.metrics, c.config.Host, start, "QueryAnnotation", &status, &message, span, err)
+	}(time.Now())
 
 	annResp, ok := resp.(*AnnotationResponse)
 	if !ok {
@@ -358,7 +366,7 @@ func (c *Client) QueryAnnotation(ctx context.Context, queryAnnoParam map[string]
 
 	annoEndpoint := fmt.Sprintf("%s%s?%s", c.endpoint, annotationPath, buffer.String())
 
-	if err := c.sendRequest(ctx, http.MethodGet, annoEndpoint, "", annResp); err != nil {
+	if err = c.sendRequest(ctx, http.MethodGet, annoEndpoint, "", annResp); err != nil {
 		message = fmt.Sprintf("error processing AnnotationQuery request: %s", err.Error())
 		return err
 	}
@@ -383,14 +391,16 @@ func (c *Client) DeleteAnnotation(ctx context.Context, annotation, resp any) err
 	return c.operateAnnotation(ctx, annotation, resp, http.MethodDelete, "DeleteAnnotation")
 }
 
-func (c *Client) GetAggregators(ctx context.Context, resp any) error {
-	span := c.addTrace(ctx, "GetAggregators")
+func (c *Client) GetAggregators(ctx context.Context, resp any) (err error) {
+	ctx, span := c.addTrace(ctx, "GetAggregators")
 
 	status := statusFailed
 
 	message := "GetAggregators request failed"
 
-	defer sendOperationStats(ctx, c.logger, c.metrics, c.config.Host, time.Now(), "GetAggregators", &status, &message, span)
+	defer func(start time.Time) {
+		sendOperationStats(ctx, c.logger, c.metrics, c.config.Host, start, "GetAggregators", &status, &message, span, err)
+	}(time.Now())
 
 	aggreResp, ok := resp.(*AggregatorsResponse)
 	if !ok {
@@ -399,7 +409,7 @@ func (c *Client) GetAggregators(ctx context.Context, resp any) error {
 
 	aggregatorsEndpoint := fmt.Sprintf("%s%s", c.endpoint, aggregatorPath)
 
-	if err := c.sendRequest(ctx, http.MethodGet, aggregatorsEndpoint, "", aggreResp); err != nil {
+	if err = c.sendRequest(ctx, http.MethodGet, aggregatorsEndpoint, "", aggreResp); err != nil {
 		message = fmt.Sprintf("error retrieving aggregators from url: %s", aggregatorsEndpoint)
 		return err
 	}
@@ -412,14 +422,16 @@ func (c *Client) GetAggregators(ctx context.Context, resp any) error {
 	return nil
 }
 
-func (c *Client) HealthCheck(ctx context.Context) (any, error) {
-	span := c.addTrace(ctx, "HealthCheck")
+func (c *Client) HealthCheck(ctx context.Context) (_ any, err error) {
+	ctx, span := c.addTrace(ctx, "HealthCheck")
 
 	status := statusFailed
 
 	message := "HealthCheck request failed"
 
-	defer sendOperationStats(ctx, c.logger, c.metrics, c.config.Host, time.Now(), "HealthCheck", &status, &message, span)
+	defer func(start time.Time) {
+		sendOperationStats(ctx, c.logger, c.metrics, c.config.Host, start, "HealthCheck", &status, &message, span, err)
+	}(time.Now())
 
 	h := Health{
 		Details: make(map[string]any),

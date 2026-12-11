@@ -60,7 +60,7 @@ func TestSendOperationStatsEmitsMetrics(t *testing.T) {
 	status := statusSuccess
 	message := "ok"
 
-	sendOperationStats(context.Background(), mockLogger, mockMetrics, "localhost:4242", time.Now(), "Query", &status, &message, nil)
+	sendOperationStats(context.Background(), mockLogger, mockMetrics, "localhost:4242", time.Now(), "Query", &status, &message, nil, nil)
 }
 
 func TestSendRequestSuccess(t *testing.T) {

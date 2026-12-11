@@ -287,18 +287,20 @@ func statusError(code int, body []byte) error {
 	return fmt.Errorf("%w, status code: %d", errResp, code)
 }
 
-func (c *Client) version(ctx context.Context, verResp *VersionResponse) error {
-	span := c.addTrace(ctx, "Version")
+func (c *Client) version(ctx context.Context, verResp *VersionResponse) (err error) {
+	ctx, span := c.addTrace(ctx, "Version")
 
 	status := statusFailed
 
 	message := "version request failed"
 
-	defer sendOperationStats(ctx, c.logger, c.metrics, c.config.Host, time.Now(), "Version", &status, &message, span)
+	defer func(start time.Time) {
+		sendOperationStats(ctx, c.logger, c.metrics, c.config.Host, start, "Version", &status, &message, span, err)
+	}(time.Now())
 
 	verEndpoint := fmt.Sprintf("%s%s", c.endpoint, versionPath)
 
-	if err := c.sendRequest(ctx, http.MethodGet, verEndpoint, "", verResp); err != nil {
+	if err = c.sendRequest(ctx, http.MethodGet, verEndpoint, "", verResp); err != nil {
 		message = fmt.Sprintf("error while processing request at URL %s: %s", verEndpoint, err)
 		return err
 	}
@@ -357,14 +359,16 @@ func queryParserHelper(logger Logger, obj genericResponse,
 	})
 }
 
-func (c *Client) operateAnnotation(ctx context.Context, queryAnnotation, resp any, method, operation string) error {
-	span := c.addTrace(ctx, operation)
+func (c *Client) operateAnnotation(ctx context.Context, queryAnnotation, resp any, method, operation string) (err error) {
+	ctx, span := c.addTrace(ctx, operation)
 
 	status := statusFailed
 
 	message := fmt.Sprintf("%v request failed", operation)
 
-	defer sendOperationStats(ctx, c.logger, c.metrics, c.config.Host, time.Now(), operation, &status, &message, span)
+	defer func(start time.Time) {
+		sendOperationStats(ctx, c.logger, c.metrics, c.config.Host, start, operation, &status, &message, span, err)
+	}(time.Now())
 
 	annotation, ok := queryAnnotation.(*Annotation)
 	if !ok {
