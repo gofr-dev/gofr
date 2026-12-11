@@ -29,8 +29,9 @@ Registration of multiple dependent services is quite easier, which is a common u
 
 Other provided options can be added additionally to coat the basic HTTP client with features like circuit-breaker and
 custom health check and add to the functionality of the HTTP service.
-The design choice for this was made such as many options as required can be added and are order agnostic,
-i.e. the order of the options is not important.
+As many options as required can be added. Options are applied in the order given, and each option wraps the ones
+registered before it, so the order changes behavior: `ConnectionPoolConfig` goes first, and see [Retries](#retries)
+and the [circuit breaker guide](/docs/advanced-guide/circuit-breaker) for the order of retries and the breaker.
 
 > Service names are to be kept unique to one service.
 
