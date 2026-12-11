@@ -2,9 +2,11 @@ package ftp
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -226,6 +228,91 @@ func TestRemoveAll_RemoteDirSlash(t *testing.T) {
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	assert.Empty(t, entries)
+}
+
+// With RemoteDir "/", the root case must walk the login directory ("."), not the server's real
+// root "/". The login directory is moved into a subdirectory of the server root, so listing "/"
+// would delete outside.txt and the subdirectory itself.
+func TestRemoveAll_RemoteDirSlashStaysInLoginDir(t *testing.T) {
+	fs, adapter, dir := newRemoveAllFS(t)
+	adapter.cfg.RemoteDir = "/"
+
+	mkHostDir(t, dir, "login/d")
+	createTestFile(t, dir, "login/d/b.txt", []byte("b"))
+	createTestFile(t, dir, "login/a.txt", []byte("a"))
+	createTestFile(t, dir, "outside.txt", []byte("o"))
+
+	conn, err := adapter.serverConn()
+	require.NoError(t, err)
+	require.NoError(t, conn.ChangeDir("login"))
+
+	require.NoError(t, fs.RemoveAll(""))
+
+	_, err = os.Stat(filepath.Join(dir, "outside.txt"))
+	require.NoError(t, err, "a file outside the login directory must stay")
+
+	entries, err := os.ReadDir(filepath.Join(dir, "login"))
+	require.NoError(t, err, "the login directory must still exist")
+	assert.Empty(t, entries)
+}
+
+// The root walk has no final RMD to re-report a failure, so removeEntry's own error is what
+// makes RemoveAll("") fail when a nested entry cannot be deleted.
+func TestRemoveAll_RootNestedDeleteFailureIsReported(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+
+	fs, _, dir := newRemoveAllFS(t)
+
+	mkHostDir(t, dir, "top/ro")
+	createTestFile(t, dir, "top/ro/f.txt", []byte("x"))
+	require.NoError(t, os.Chmod(filepath.Join(dir, "top", "ro"), 0o555))
+
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "top", "ro"), 0o755) })
+
+	require.ErrorIs(t, fs.RemoveAll(""), errFailedToDeleteObject)
+
+	_, err := os.Stat(filepath.Join(dir, "top", "ro", "f.txt"))
+	require.NoError(t, err, "the file must still be there")
+}
+
+// RemoveAll and Stat share one control connection, so they must not interleave commands.
+// Meant for the race detector: without the cmdMu hold in removeAll the two goroutines use the
+// connection at once.
+func TestRemoveAll_ConcurrentWithStat(t *testing.T) {
+	fs, adapter, dir := newRemoveAllFS(t)
+
+	for i := range 20 {
+		mkHostDir(t, dir, fmt.Sprintf("logs/d%d", i))
+		createTestFile(t, dir, fmt.Sprintf("logs/d%d/f.txt", i), []byte("x"))
+	}
+
+	createTestFile(t, dir, "keep.txt", []byte("k"))
+
+	var wg sync.WaitGroup
+
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+
+		assert.NoError(t, fs.RemoveAll("logs"))
+	}()
+
+	go func() {
+		defer wg.Done()
+
+		for range 20 {
+			_, err := adapter.StatObject(context.Background(), "keep.txt")
+			assert.NoError(t, err)
+		}
+	}()
+
+	wg.Wait()
+
+	_, err := os.Stat(filepath.Join(dir, "logs"))
+	assert.True(t, os.IsNotExist(err), "logs must be gone, got %v", err)
 }
 
 func TestRemoveAll_InvalidProvider(t *testing.T) {
