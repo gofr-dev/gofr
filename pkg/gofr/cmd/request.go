@@ -2,10 +2,14 @@ package cmd
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Request is an abstraction over the actual command with flags. This abstraction is useful because it allows us
@@ -96,34 +100,107 @@ func (r *Request) Params(key string) []string {
 	return strings.Split(value, ",")
 }
 
+// errBindTarget is returned by Bind when its argument is not a non-nil pointer to a struct.
+var errBindTarget = errors.New("bind target must be a non-nil pointer to a struct")
+
+// errBindKind is returned by Bind when a flag names a field of a kind Bind cannot set.
+var errBindKind = errors.New("unsupported field kind")
+
+// Bind copies the flags onto the exported fields of the struct i points to, matching the flag name to
+// the field name exactly. It supports string, bool, signed and unsigned integers, floats and
+// time.Duration. It returns an error if i is not a non-nil pointer to a struct, if a value cannot be
+// parsed into its field, or if a flag names a field of an unsupported kind; every such error is reported.
 func (r *Request) Bind(i any) error {
 	// pointer to struct - addressable
 	ps := reflect.ValueOf(i)
-	// struct
-	s := ps.Elem()
-
-	if s.Kind() != reflect.Struct {
-		return nil
+	if ps.Kind() != reflect.Pointer || ps.IsNil() || ps.Elem().Kind() != reflect.Struct {
+		return fmt.Errorf("%w, got %T", errBindTarget, i)
 	}
 
-	for k, v := range r.params {
+	s := ps.Elem()
+
+	keys := make([]string, 0, len(r.params))
+	for k := range r.params {
+		keys = append(keys, k)
+	}
+
+	sort.Strings(keys) // deterministic order for the joined error
+
+	var errs []error
+
+	for _, k := range keys {
 		f := s.FieldByName(k)
 		// A Value can be changed only if it is addressable and not unexported struct field
 		if !f.IsValid() || !f.CanSet() {
 			continue
 		}
-		//nolint:exhaustive // Bind supports only basic field kinds.
-		switch f.Kind() {
-		case reflect.String:
-			f.SetString(v)
-		case reflect.Bool:
-			if v == trueString {
-				f.SetBool(true)
-			}
-		case reflect.Int:
-			n, _ := strconv.Atoi(v)
-			f.SetInt(int64(n))
+
+		if err := setField(f, r.params[k]); err != nil {
+			errs = append(errs, fmt.Errorf("flag %q: %w", k, err))
 		}
+	}
+
+	return errors.Join(errs...)
+}
+
+// setField parses v into f according to the field's kind.
+func setField(f reflect.Value, v string) error {
+	if f.Type() == reflect.TypeOf(time.Duration(0)) {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return err
+		}
+
+		f.SetInt(int64(d))
+
+		return nil
+	}
+
+	//nolint:exhaustive // Bind supports only basic field kinds.
+	switch f.Kind() {
+	case reflect.String:
+		f.SetString(v)
+	case reflect.Bool:
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return err
+		}
+
+		f.SetBool(b)
+	default:
+		return setNumber(f, v)
+	}
+
+	return nil
+}
+
+// setNumber parses v into a numeric field and rejects every other kind.
+func setNumber(f reflect.Value, v string) error {
+	//nolint:exhaustive // Bind supports only basic field kinds.
+	switch f.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		n, err := strconv.ParseInt(v, 10, f.Type().Bits())
+		if err != nil {
+			return err
+		}
+
+		f.SetInt(n)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		n, err := strconv.ParseUint(v, 10, f.Type().Bits())
+		if err != nil {
+			return err
+		}
+
+		f.SetUint(n)
+	case reflect.Float32, reflect.Float64:
+		n, err := strconv.ParseFloat(v, f.Type().Bits())
+		if err != nil {
+			return err
+		}
+
+		f.SetFloat(n)
+	default:
+		return fmt.Errorf("%w %s", errBindKind, f.Kind())
 	}
 
 	return nil

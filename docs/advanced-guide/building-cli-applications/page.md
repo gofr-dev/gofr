@@ -55,6 +55,7 @@ func main() {
 - **`gofr.AddDescription(desc)`**: Add help description
 - **`gofr.AddHelp(help)`**: Add detailed help text
 - **`ctx.Param(name)`**: Get command parameters
+- **`ctx.Bind(&v)`**: Bind flags to the exported fields of a struct, matched by exact field name (`-Count=3` sets `Count`). `v` must be a non-nil pointer to a struct. Supported field kinds are string, bool, signed and unsigned integers, floats and `time.Duration`. A value that cannot be parsed, or a flag that names a field of an unsupported kind, makes `Bind` return an error.
 - **`ctx.Out.Println()`**: Print to stdout
 - **`ctx.Logger`**: Access logging
 
