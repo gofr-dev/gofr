@@ -337,7 +337,7 @@ This document lists all the configuration options supported by the GoFr framewor
 
 -  DB_PORT
 -  Port of the database server.
--  3306
+-  3306 for mysql, 5432 for postgres and supabase, 26257 for cockroachdb
 
 ---
 

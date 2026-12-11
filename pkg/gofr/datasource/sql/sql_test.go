@@ -342,6 +342,36 @@ func TestGetConnDuration(t *testing.T) {
 	}
 }
 
+func TestGetDBConfig_DefaultPortFollowsDialect(t *testing.T) {
+	tests := []struct {
+		name    string
+		dialect string
+		port    string
+		expPort string
+	}{
+		{"mysql default", dialectMysql, "", "3306"},
+		{"unset dialect default", "", "", "3306"},
+		{"sqlite default", sqlite, "", "3306"},
+		{"postgres default", dialectPostgres, "", "5432"},
+		{"supabase default", supabaseDialect, "", "5432"},
+		{"cockroachdb default", cockroachDB, "", "26257"},
+		{"explicit port wins", dialectPostgres, "6000", "6000"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			conf := map[string]string{"DB_DIALECT": tc.dialect}
+			if tc.port != "" {
+				conf["DB_PORT"] = tc.port
+			}
+
+			cfg := getDBConfig(config.NewMockConfig(conf))
+
+			assert.Equal(t, tc.expPort, cfg.Port)
+		})
+	}
+}
+
 func TestGetDBConfig_RedactArgs(t *testing.T) {
 	testCases := []struct {
 		desc         string
