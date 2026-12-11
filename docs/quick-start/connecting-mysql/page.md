@@ -143,6 +143,34 @@ DB_DIALECT=postgres
 DB_SSL_MODE=disable #(optional, defaults to disable)
 ```
 
+### Hosted PostgreSQL
+
+A hosted PostgreSQL database uses the same `postgres` dialect, so no local container is needed. When the provider accepts only TLS connections, set `DB_SSL_MODE` to `require`, because it defaults to `disable`. Use `verify-full` to also check the server certificate.
+
+The following example connects to a [Prisma Postgres](https://www.prisma.io/postgres) database. Running `npx create-db@latest` creates a temporary one and prints its connection string. For another provider, take the host, user, password and database name from its connection string.
+
+```dotenv
+# configs/.env
+APP_NAME=test-service
+HTTP_PORT=8000
+
+DB_HOST=db.prisma.io
+DB_USER=your_database_user
+DB_PASSWORD=your_database_password
+DB_NAME=postgres
+DB_PORT=5432
+DB_DIALECT=postgres
+DB_SSL_MODE=require
+```
+
+Create the `customers` table with `psql` and the same connection string:
+
+```bash
+psql "postgres://your_database_user:your_database_password@db.prisma.io:5432/postgres?sslmode=require" -c "CREATE TABLE customers (id SERIAL PRIMARY KEY, name VARCHAR(255) NOT NULL);"
+```
+
+Use the provider's direct connection host, as in this example. GoFr's PostgreSQL driver (`lib/pq`) prepares a query that has arguments and runs it in two separate round trips. Through a connection pooler in transaction mode, such a query can fail intermittently with `pq: unnamed prepared statement does not exist`.
+
 ## Supabase
 
 [Supabase](https://supabase.com) is an open-source Firebase alternative that provides a PostgreSQL database with additional features. GoFr supports connecting to Supabase databases with specialized configuration.
@@ -303,7 +331,7 @@ Now when we access {% new-tab-link title="http://localhost:9000/customer" href="
 }
 ```
 
-**Note:** When using PostgreSQL or Supabase, you may need to use `$1` instead of `?` in SQL queries, depending on your driver configuration.
+**Note:** PostgreSQL does not accept `?` as a placeholder. With `DB_DIALECT=postgres`, write the insert as `INSERT INTO customers (name) VALUES ($1)`. With `?`, the request fails with `pq: syntax error at or near ")"`. The `supabase` and `cockroachdb` dialects connect through the same driver.
 
 ## Enabling Read/Write Splitting in MySQL (DBResolver)
 GoFr provides built-in support for read/write splitting using its `DBRESOLVER` module for **MySQL**.
