@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -16,13 +17,18 @@ type Request struct {
 	params map[string]string
 }
 
-const trueString = "true"
+const (
+	trueString    = "true"
+	helpFlagShort = "-h"
+	helpFlagLong  = "--help"
+)
 
 // TODO - use statement to parse the request to populate the flags and params.
 
 // NewRequest creates a Request from a list of arguments. This way we can simulate running a command without actually
 // doing it. It makes the code more testable this way.
-func NewRequest(args []string) *Request {
+// Options named in valueOptions take the next argument as their value, so "--name Alice" sets name to "Alice".
+func NewRequest(args []string, valueOptions ...string) *Request {
 	r := Request{
 		flags:  make(map[string]bool),
 		params: make(map[string]string),
@@ -33,14 +39,24 @@ func NewRequest(args []string) *Request {
 		argsLen2 = 2
 	)
 
+	pending := ""
+
 	for _, arg := range args {
 		if arg == "" {
 			continue // This takes cares of cases where command has multiple space in between.
 		}
 
 		if arg[0] != '-' {
+			if pending != "" {
+				r.params[pending] = arg
+			}
+
+			pending = ""
+
 			continue
 		}
+
+		pending = ""
 
 		if len(arg) == 1 {
 			continue
@@ -57,6 +73,7 @@ func NewRequest(args []string) *Request {
 		case argsLen1:
 			// Support -t -a etc.
 			r.params[values[0]] = trueString
+			pending = valueOption(arg, values[0], valueOptions)
 		case argsLen2:
 			// Support -a=b
 			r.params[values[0]] = values[1]
@@ -64,6 +81,14 @@ func NewRequest(args []string) *Request {
 	}
 
 	return &r
+}
+
+func valueOption(arg, name string, valueOptions []string) string {
+	if arg == helpFlagShort || arg == helpFlagLong || !slices.Contains(valueOptions, name) {
+		return ""
+	}
+
+	return name
 }
 
 // Param returns the value of the parameter for key.
