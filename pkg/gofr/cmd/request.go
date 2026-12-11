@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -26,7 +27,8 @@ const (
 
 // NewRequest creates a Request from a list of arguments. This way we can simulate running a command without actually
 // doing it. It makes the code more testable this way.
-func NewRequest(args []string) *Request {
+// Options named in valueOptions take the next argument as their value, so "--name Alice" sets name to "Alice".
+func NewRequest(args []string, valueOptions ...string) *Request {
 	r := Request{
 		flags:  make(map[string]bool),
 		params: make(map[string]string),
@@ -38,7 +40,6 @@ func NewRequest(args []string) *Request {
 	)
 
 	pending := ""
-	hasCommand := false
 
 	for _, arg := range args {
 		if arg == "" {
@@ -46,9 +47,7 @@ func NewRequest(args []string) *Request {
 		}
 
 		if arg[0] != '-' {
-			if pending == "" {
-				hasCommand = true
-			} else {
+			if pending != "" {
 				r.params[pending] = arg
 			}
 
@@ -74,7 +73,7 @@ func NewRequest(args []string) *Request {
 		case argsLen1:
 			// Support -t -a etc.
 			r.params[values[0]] = trueString
-			pending = awaitingValue(arg, values[0], hasCommand)
+			pending = valueOption(arg, values[0], valueOptions)
 		case argsLen2:
 			// Support -a=b
 			r.params[values[0]] = values[1]
@@ -84,8 +83,8 @@ func NewRequest(args []string) *Request {
 	return &r
 }
 
-func awaitingValue(arg, name string, hasCommand bool) string {
-	if !hasCommand || name == "" || arg == helpFlagShort || arg == helpFlagLong {
+func valueOption(arg, name string, valueOptions []string) string {
+	if arg == helpFlagShort || arg == helpFlagLong || !slices.Contains(valueOptions, name) {
 		return ""
 	}
 

@@ -409,48 +409,70 @@ func Test_Run_ReturnsErroredTrueOnUnknownCommand(t *testing.T) {
 	assert.True(t, failed, "cmd.Run should report failure for an unknown command")
 }
 
-func Test_Run_SpaceSeparatedOptionValue(t *testing.T) {
-	os.Args = []string{"", "greet", "--name", "Alice"}
-
-	c := cmd{}
-
-	c.addRoute("greet",
-		func(c *Context) (any, error) {
-			assert.Equal(t, "Alice", c.Request.Param("name"))
-			c.Logger.Info("handler called")
-
-			return nil, nil
-		},
-		AddDescription("Greets a user"),
-	)
-
-	logs := testutil.StdoutOutputForFunc(func() {
-		c.Run(container.NewContainer(config.NewEnvFile("", logging.NewMockLogger(logging.DEBUG))))
-	})
-
-	assert.Contains(t, logs, "handler called")
-}
-
-func Test_parseArgs_OptionValues(t *testing.T) {
-	tests := []struct {
-		name       string
-		args       []string
-		subCommand string
+func Test_Run_OptionValues(t *testing.T) {
+	testCases := []struct {
+		desc    string
+		args    []string
+		pattern string
+		options []Options
+		params  map[string]string
 	}{
-		{"value is not part of the subcommand", []string{"greet", "--name", "Alice"}, " greet"},
-		{"flag before subcommand", []string{"-v", "greet"}, " greet"},
-		{"subcommand words around option value", []string{"user", "--name", "Alice", "add"}, " user add"},
-		{"word after option with equals stays in subcommand", []string{"greet", "--env=prod", "extra"}, " greet extra"},
-		{"word after help flag stays in subcommand", []string{"greet", "--name", "--help", "extra"}, " greet extra"},
-		{"word after lone dash stays in subcommand", []string{"greet", "-", "extra"}, " greet extra"},
-		{"word after double dash stays in subcommand", []string{"greet", "--", "extra"}, " greet extra"},
+		{"declared value option reads the next word", []string{"greet", "--name", "Alice"},
+			"greet", []Options{AddValueOptions("name")}, map[string]string{"name": "Alice"}},
+		{"declared value option before the command", []string{"--name", "Alice", "greet"},
+			"greet", []Options{AddValueOptions("name")}, map[string]string{"name": "Alice"}},
+		{"undeclared flag before a subcommand word", []string{"migrate", "--dry-run", "up"},
+			"migrate up", nil, map[string]string{"dry-run": "true"}},
+		{"undeclared flag before an argument", []string{"add", "--verbose", "file.txt"},
+			"add", nil, map[string]string{"verbose": "true"}},
+		{"undeclared short flag inside the command", []string{"user", "-v", "add"},
+			"user add", nil, map[string]string{"v": "true"}},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			subCommand, _, _ := parseArgs(tt.args)
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			os.Args = append([]string{""}, tc.args...)
 
-			assert.Equal(t, tt.subCommand, subCommand)
+			called := false
+			c := cmd{}
+
+			c.addRoute(tc.pattern, func(c *Context) (any, error) {
+				called = true
+
+				for k, v := range tc.params {
+					assert.Equal(t, v, c.Request.Param(k))
+				}
+
+				return nil, nil
+			}, tc.options...)
+
+			c.Run(container.NewContainer(config.NewEnvFile("", logging.NewMockLogger(logging.DEBUG))))
+
+			assert.True(t, called)
 		})
 	}
+}
+
+func Test_Run_ValueOptionsAreScopedToTheirRoute(t *testing.T) {
+	os.Args = []string{"", "add", "--name", "file.txt"}
+
+	c := cmd{}
+	called := ""
+
+	c.addRoute("greet", func(*Context) (any, error) {
+		called = "greet"
+		return nil, nil
+	}, AddValueOptions("name"))
+
+	c.addRoute("add", func(c *Context) (any, error) {
+		called = "add"
+
+		assert.Equal(t, "true", c.Request.Param("name"))
+
+		return nil, nil
+	})
+
+	c.Run(container.NewContainer(config.NewEnvFile("", logging.NewMockLogger(logging.DEBUG))))
+
+	assert.Equal(t, "add", called)
 }

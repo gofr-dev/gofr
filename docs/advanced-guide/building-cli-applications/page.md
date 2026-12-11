@@ -42,7 +42,7 @@ func main() {
 			name = "World"
 		}
 		return fmt.Sprintf("Hello, %s!", name), nil
-	})
+	}, gofr.AddValueOptions("name"))
 
 	app.Run()
 }
@@ -54,6 +54,7 @@ func main() {
 - **`app.SubCommand(name, handler, options...)`**: Add a subcommand
 - **`gofr.AddDescription(desc)`**: Add help description
 - **`gofr.AddHelp(help)`**: Add detailed help text
+- **`gofr.AddValueOptions(names...)`**: Declare options that take the next word as their value (`--name Alice`). Other options stay flags set to `"true"`; `--name=Alice` always works
 - **`ctx.Param(name)`**: Get command parameters
 - **`ctx.Out.Println()`**: Print to stdout
 - **`ctx.Logger`**: Access logging

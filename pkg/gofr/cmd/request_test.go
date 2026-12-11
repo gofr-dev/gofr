@@ -154,82 +154,44 @@ func TestNewRequest_OptionParsing(t *testing.T) {
 				"env": "prod",
 			},
 		},
-		{
-			name: "long option takes space separated value",
-			args: []string{"greet", "--name", "Alice"},
-			expectedParams: map[string]string{
-				"name": "Alice",
-			},
-		},
-		{
-			name: "short option takes space separated value",
-			args: []string{"greet", "-n", "Alice"},
-			expectedParams: map[string]string{
-				"n": "Alice",
-			},
-		},
-		{
-			name: "space separated value skips empty arguments",
-			args: []string{"greet", "--name", "", "Alice"},
-			expectedParams: map[string]string{
-				"name": "Alice",
-			},
-		},
-		{
-			name: "option before command stays a flag",
-			args: []string{"-v", "greet"},
-			expectedParams: map[string]string{
-				"v": trueString,
-			},
-		},
-		{
-			name: "flag followed by option with value",
-			args: []string{"greet", "--verbose", "--name", "Alice"},
-			expectedParams: map[string]string{
-				"verbose": trueString,
-				"name":    "Alice",
-			},
-		},
-		{
-			name: "option with equals does not take next argument",
-			args: []string{"greet", "--env=prod", "extra"},
-			expectedParams: map[string]string{
-				"env": "prod",
-			},
-		},
-		{
-			name: "help flag does not take next argument",
-			args: []string{"greet", "--help", "extra"},
-			expectedParams: map[string]string{
-				"help": trueString,
-			},
-		},
-		{
-			name:           "lone dash does not take next argument",
-			args:           []string{"greet", "-", "Alice"},
-			expectedParams: map[string]string{},
-		},
-		{
-			name: "double dash does not take next argument",
-			args: []string{"greet", "--", "Alice"},
-			expectedParams: map[string]string{
-				"": trueString,
-			},
-		},
-		{
-			name: "values containing equals from the issue",
-			args: []string{"fetch", "--url=http://x/?a=1&b=2", "--token=YWJjZA=="},
-			expectedParams: map[string]string{
-				"url":   "http://x/?a=1&b=2",
-				"token": "YWJjZA==",
-			},
-		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			r := NewRequest(tt.args)
 			assert.Equal(t, tt.expectedParams, r.params)
+		})
+	}
+}
+
+func TestRequest_ValueOptions(t *testing.T) {
+	testCases := []struct {
+		desc         string
+		args         []string
+		valueOptions []string
+		params       map[string]string
+	}{
+		{"declared option takes the next word", []string{"greet", "--name", "Alice"},
+			[]string{"name"}, map[string]string{"name": "Alice"}},
+		{"declared short option takes the next word", []string{"greet", "-n", "Alice"},
+			[]string{"n"}, map[string]string{"n": "Alice"}},
+		{"declared option followed by an option stays true", []string{"greet", "--name", "-v"},
+			[]string{"name"}, map[string]string{"name": "true", "v": "true"}},
+		{"declared option at the end stays true", []string{"greet", "--name"},
+			[]string{"name"}, map[string]string{"name": "true"}},
+		{"equals form is unchanged", []string{"greet", "--name=Bob", "Alice"},
+			[]string{"name"}, map[string]string{"name": "Bob"}},
+		{"undeclared option stays true", []string{"add", "--verbose", "file.txt"},
+			nil, map[string]string{"verbose": "true"}},
+		{"help flag never takes a value", []string{"greet", "-h", "Alice"},
+			[]string{"h"}, map[string]string{"h": "true"}},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			r := NewRequest(tc.args, tc.valueOptions...)
+
+			assert.Equal(t, tc.params, r.params)
 		})
 	}
 }
