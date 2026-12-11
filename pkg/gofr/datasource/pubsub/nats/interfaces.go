@@ -57,7 +57,6 @@ type SubscriptionManagerInterface interface {
 		topic string,
 		js jetstream.JetStream,
 		cfg *Config,
-		logger pubsub.Logger,
 		metrics Metrics) (*pubsub.Message, error)
 	Close()
 }

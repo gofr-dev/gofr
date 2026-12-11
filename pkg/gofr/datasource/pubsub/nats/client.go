@@ -107,7 +107,7 @@ func (c *Client) Subscribe(ctx context.Context, topic string) (*pubsub.Message, 
 
 		js, err := c.connManager.jetStream()
 		if err == nil {
-			return c.subManager.Subscribe(ctx, topic, js, c.Config, c.logger, c.metrics)
+			return c.subManager.Subscribe(ctx, topic, js, c.Config, c.metrics)
 		}
 
 		c.logger.Debugf("Waiting for NATS connection to be established for topic %s", topic)

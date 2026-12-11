@@ -24,6 +24,7 @@ import (
 type MockConnInterface struct {
 	ctrl     *gomock.Controller
 	recorder *MockConnInterfaceMockRecorder
+	isgomock struct{}
 }
 
 // MockConnInterfaceMockRecorder is the mock recorder for MockConnInterface.
@@ -58,7 +59,7 @@ func (mr *MockConnInterfaceMockRecorder) Close() *gomock.Call {
 // JetStream mocks base method.
 func (m *MockConnInterface) JetStream() (jetstream.JetStream, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "jStream")
+	ret := m.ctrl.Call(m, "JetStream")
 	ret0, _ := ret[0].(jetstream.JetStream)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
@@ -67,7 +68,7 @@ func (m *MockConnInterface) JetStream() (jetstream.JetStream, error) {
 // JetStream indicates an expected call of JetStream.
 func (mr *MockConnInterfaceMockRecorder) JetStream() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "jStream", reflect.TypeOf((*MockConnInterface)(nil).JetStream))
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "JetStream", reflect.TypeOf((*MockConnInterface)(nil).JetStream))
 }
 
 // NATSConn mocks base method.
@@ -98,31 +99,32 @@ func (mr *MockConnInterfaceMockRecorder) Status() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Status", reflect.TypeOf((*MockConnInterface)(nil).Status))
 }
 
-// MockNATSConnector is a mock of Connector interface.
-type MockNATSConnector struct {
+// MockConnector is a mock of Connector interface.
+type MockConnector struct {
 	ctrl     *gomock.Controller
-	recorder *MockNATSConnectorMockRecorder
+	recorder *MockConnectorMockRecorder
+	isgomock struct{}
 }
 
-// MockNATSConnectorMockRecorder is the mock recorder for MockNATSConnector.
-type MockNATSConnectorMockRecorder struct {
-	mock *MockNATSConnector
+// MockConnectorMockRecorder is the mock recorder for MockConnector.
+type MockConnectorMockRecorder struct {
+	mock *MockConnector
 }
 
-// NewMockNATSConnector creates a new mock instance.
-func NewMockNATSConnector(ctrl *gomock.Controller) *MockNATSConnector {
-	mock := &MockNATSConnector{ctrl: ctrl}
-	mock.recorder = &MockNATSConnectorMockRecorder{mock}
+// NewMockConnector creates a new mock instance.
+func NewMockConnector(ctrl *gomock.Controller) *MockConnector {
+	mock := &MockConnector{ctrl: ctrl}
+	mock.recorder = &MockConnectorMockRecorder{mock}
 	return mock
 }
 
 // EXPECT returns an object that allows the caller to indicate expected use.
-func (m *MockNATSConnector) EXPECT() *MockNATSConnectorMockRecorder {
+func (m *MockConnector) EXPECT() *MockConnectorMockRecorder {
 	return m.recorder
 }
 
 // Connect mocks base method.
-func (m *MockNATSConnector) Connect(arg0 string, arg1 ...nats.Option) (ConnInterface, error) {
+func (m *MockConnector) Connect(arg0 string, arg1 ...nats.Option) (ConnInterface, error) {
 	m.ctrl.T.Helper()
 	varargs := []any{arg0}
 	for _, a := range arg1 {
@@ -135,16 +137,17 @@ func (m *MockNATSConnector) Connect(arg0 string, arg1 ...nats.Option) (ConnInter
 }
 
 // Connect indicates an expected call of Connect.
-func (mr *MockNATSConnectorMockRecorder) Connect(arg0 any, arg1 ...any) *gomock.Call {
+func (mr *MockConnectorMockRecorder) Connect(arg0 any, arg1 ...any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	varargs := append([]any{arg0}, arg1...)
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Connect", reflect.TypeOf((*MockNATSConnector)(nil).Connect), varargs...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Connect", reflect.TypeOf((*MockConnector)(nil).Connect), varargs...)
 }
 
 // MockJetStreamCreator is a mock of JetStreamCreator interface.
 type MockJetStreamCreator struct {
 	ctrl     *gomock.Controller
 	recorder *MockJetStreamCreatorMockRecorder
+	isgomock struct{}
 }
 
 // MockJetStreamCreatorMockRecorder is the mock recorder for MockJetStreamCreator.
@@ -183,6 +186,7 @@ func (mr *MockJetStreamCreatorMockRecorder) New(conn any) *gomock.Call {
 type MockJetStreamClient struct {
 	ctrl     *gomock.Controller
 	recorder *MockJetStreamClientMockRecorder
+	isgomock struct{}
 }
 
 // MockJetStreamClientMockRecorder is the mock recorder for MockJetStreamClient.
@@ -305,6 +309,7 @@ func (mr *MockJetStreamClientMockRecorder) Subscribe(ctx, subject, handler any) 
 type MockConnectionManagerInterface struct {
 	ctrl     *gomock.Controller
 	recorder *MockConnectionManagerInterfaceMockRecorder
+	isgomock struct{}
 }
 
 // MockConnectionManagerInterfaceMockRecorder is the mock recorder for MockConnectionManagerInterface.
@@ -364,20 +369,6 @@ func (mr *MockConnectionManagerInterfaceMockRecorder) Health() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Health", reflect.TypeOf((*MockConnectionManagerInterface)(nil).Health))
 }
 
-// IsConnected mocks base method.
-func (m *MockConnectionManagerInterface) isConnected() bool {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "isConnected")
-	ret0, _ := ret[0].(bool)
-	return ret0
-}
-
-// IsConnected indicates an expected call of IsConnected.
-func (mr *MockConnectionManagerInterfaceMockRecorder) IsConnected() *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "isConnected", reflect.TypeOf((*MockConnectionManagerInterface)(nil).isConnected))
-}
-
 // Publish mocks base method.
 func (m *MockConnectionManagerInterface) Publish(ctx context.Context, subject string, message []byte, metrics Metrics) error {
 	m.ctrl.T.Helper()
@@ -392,8 +383,22 @@ func (mr *MockConnectionManagerInterfaceMockRecorder) Publish(ctx, subject, mess
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Publish", reflect.TypeOf((*MockConnectionManagerInterface)(nil).Publish), ctx, subject, message, metrics)
 }
 
+// isConnected mocks base method.
+func (m *MockConnectionManagerInterface) isConnected() bool {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "isConnected")
+	ret0, _ := ret[0].(bool)
+	return ret0
+}
+
+// isConnected indicates an expected call of isConnected.
+func (mr *MockConnectionManagerInterfaceMockRecorder) isConnected() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "isConnected", reflect.TypeOf((*MockConnectionManagerInterface)(nil).isConnected))
+}
+
 // jetStream mocks base method.
-func (m *MockConnectionManagerInterface) JetStream() (jetstream.JetStream, error) {
+func (m *MockConnectionManagerInterface) jetStream() (jetstream.JetStream, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "jetStream")
 	ret0, _ := ret[0].(jetstream.JetStream)
@@ -401,24 +406,17 @@ func (m *MockConnectionManagerInterface) JetStream() (jetstream.JetStream, error
 	return ret0, ret1
 }
 
-// JetStream mocks base method.
-func (m *MockConnectionManagerInterface) jetStream() (jetstream.JetStream, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "jStream")
-	ret0, _ := ret[0].(jetstream.JetStream)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-func (mr *MockConnectionManagerInterfaceMockRecorder) JetStream() *gomock.Call {
+// jetStream indicates an expected call of jetStream.
+func (mr *MockConnectionManagerInterfaceMockRecorder) jetStream() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "jStream", reflect.TypeOf((*MockConnectionManagerInterface)(nil).jetStream))
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "jetStream", reflect.TypeOf((*MockConnectionManagerInterface)(nil).jetStream))
 }
 
 // MockSubscriptionManagerInterface is a mock of SubscriptionManagerInterface interface.
 type MockSubscriptionManagerInterface struct {
 	ctrl     *gomock.Controller
 	recorder *MockSubscriptionManagerInterfaceMockRecorder
+	isgomock struct{}
 }
 
 // MockSubscriptionManagerInterfaceMockRecorder is the mock recorder for MockSubscriptionManagerInterface.
@@ -451,24 +449,25 @@ func (mr *MockSubscriptionManagerInterfaceMockRecorder) Close() *gomock.Call {
 }
 
 // Subscribe mocks base method.
-func (m *MockSubscriptionManagerInterface) Subscribe(ctx context.Context, topic string, js jetstream.JetStream, cfg *Config, logger pubsub.Logger, metrics Metrics) (*pubsub.Message, error) {
+func (m *MockSubscriptionManagerInterface) Subscribe(ctx context.Context, topic string, js jetstream.JetStream, cfg *Config, metrics Metrics) (*pubsub.Message, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Subscribe", ctx, topic, js, cfg, logger, metrics)
+	ret := m.ctrl.Call(m, "Subscribe", ctx, topic, js, cfg, metrics)
 	ret0, _ := ret[0].(*pubsub.Message)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // Subscribe indicates an expected call of Subscribe.
-func (mr *MockSubscriptionManagerInterfaceMockRecorder) Subscribe(ctx, topic, js, cfg, logger, metrics any) *gomock.Call {
+func (mr *MockSubscriptionManagerInterfaceMockRecorder) Subscribe(ctx, topic, js, cfg, metrics any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Subscribe", reflect.TypeOf((*MockSubscriptionManagerInterface)(nil).Subscribe), ctx, topic, js, cfg, logger, metrics)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Subscribe", reflect.TypeOf((*MockSubscriptionManagerInterface)(nil).Subscribe), ctx, topic, js, cfg, metrics)
 }
 
 // MockStreamManagerInterface is a mock of StreamManagerInterface interface.
 type MockStreamManagerInterface struct {
 	ctrl     *gomock.Controller
 	recorder *MockStreamManagerInterfaceMockRecorder
+	isgomock struct{}
 }
 
 // MockStreamManagerInterfaceMockRecorder is the mock recorder for MockStreamManagerInterface.
