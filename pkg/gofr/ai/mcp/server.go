@@ -142,7 +142,7 @@ func (s *Server) handleToolsCall(ctx context.Context, params json.RawMessage) (a
 
 	spec, ok := s.lookup(p.Name)
 	if !ok {
-		return nil, &rpcError{Code: codeMethodNotFound, Message: "unknown tool"}
+		return nil, &rpcError{Code: codeInvalidParams, Message: "unknown tool"}
 	}
 
 	if s.hook != nil {

@@ -200,7 +200,7 @@ func TestServer_ToolsCall(t *testing.T) {
 			name:        "unknown-tool",
 			tools:       &fakeTools{specs: []ai.ToolSpec{readTool()}},
 			body:        `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"nope","arguments":{}}}`,
-			wantRPCCode: codeMethodNotFound,
+			wantRPCCode: codeInvalidParams,
 		},
 		{
 			name: "tool returns error is reported in band",
