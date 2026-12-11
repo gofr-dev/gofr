@@ -117,7 +117,7 @@ const (
 	saveScreenSeq     = "?47h"
 	altScreenSeq      = "?1049h"
 	exitAltScreenSeq  = "?1049l"
-	setWindowTitleSeq = "2;%s"
+	setWindowTitleSeq = "2;%s\a" // OSC sequences end with BEL (widest terminal support) or ST.
 	showCursorSeq     = "?25h"
 	hideCursorSeq     = "?25l"
 )
@@ -252,7 +252,12 @@ func (o *Out) DeleteLines(n int) {
 	fmt.Fprintf(o.out, csi+deleteLineSeq, n)
 }
 
-// SetWindowTitle sets the terminal window title.
+// SetWindowTitle sets the terminal window title. It does nothing when the output is not a terminal,
+// so the escape sequence does not end up in redirected output.
 func (o *Out) SetWindowTitle(title string) {
+	if !o.isTerminal {
+		return
+	}
+
 	fmt.Fprintf(o.out, osc+setWindowTitleSeq, title)
 }
