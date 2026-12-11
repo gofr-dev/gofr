@@ -2,6 +2,7 @@ package exporters
 
 import (
 	"context"
+	"strings"
 	"sync"
 
 	metricSdk "go.opentelemetry.io/otel/sdk/metric"
@@ -27,13 +28,20 @@ var (
 
 // Register adds a named exporter builder. It must be called before the
 // application container is created — typically from an init() function in the
-// exporter's package, triggered by a blank import. Registering an existing name
-// overrides it.
+// exporter's package, triggered by a blank import. Names are matched
+// case-insensitively and surrounding spaces are ignored. Registering an existing
+// name overrides it.
 func Register(name string, b Builder) {
 	registryMu.Lock()
 	defer registryMu.Unlock()
 
-	registry[name] = b
+	registry[normalizeName(name)] = b
+}
+
+// normalizeName mirrors how Build resolves METRICS_EXPORTER, so a registered
+// name is always reachable.
+func normalizeName(s string) string {
+	return strings.ToLower(strings.TrimSpace(s))
 }
 
 // knownExternalExporters maps exporter names that live in optional submodules to
@@ -58,13 +66,15 @@ var knownExternalExporters = map[string]string{
 // from the environment, and it must live in that vendor's submodule -- the core
 // module takes no dependency on any cloud SDK.
 //
+// Names are matched case-insensitively; surrounding spaces are ignored.
+//
 // Experimental: paired with Builder, whose shape may change in a future minor
 // release.
 func RegisterResourceDetector(name string, d resource.Detector) {
 	registryMu.Lock()
 	defer registryMu.Unlock()
 
-	detectors[name] = d
+	detectors[normalizeName(name)] = d
 }
 
 func lookup(name string) (Builder, bool) {
