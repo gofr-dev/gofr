@@ -128,6 +128,8 @@ func TestOpenTSDB_FailedCallMarksSpanError(t *testing.T) {
 		{
 			desc: "QueryDataPoints request failure",
 			call: func(t *testing.T, c *Client, mockHTTP *MockhttpClient) error {
+				t.Helper()
+
 				mockHTTP.EXPECT().Do(gomock.Any()).Return(nil, errRequestFailed).Times(1)
 
 				param := &QueryParam{Start: 1700000000, Queries: []SubQuery{{Aggregator: "sum", Metric: "cpu"}}}
@@ -139,6 +141,8 @@ func TestOpenTSDB_FailedCallMarksSpanError(t *testing.T) {
 		{
 			desc: "HealthCheck dial failure",
 			call: func(t *testing.T, c *Client, _ *MockhttpClient) error {
+				t.Helper()
+
 				orig := dialContext
 
 				t.Cleanup(func() { dialContext = orig })
@@ -154,6 +158,8 @@ func TestOpenTSDB_FailedCallMarksSpanError(t *testing.T) {
 		{
 			desc: "PostAnnotation request failure",
 			call: func(t *testing.T, c *Client, mockHTTP *MockhttpClient) error {
+				t.Helper()
+
 				mockHTTP.EXPECT().Do(gomock.Any()).Return(nil, errRequestFailed).Times(1)
 
 				return c.PostAnnotation(t.Context(), &Annotation{StartTime: 1700000000, Description: "d"}, &AnnotationResponse{})
