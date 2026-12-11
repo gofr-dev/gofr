@@ -29,7 +29,8 @@ func WSHandlerUpgrade(c *container.Container, wsManager *websocket.Manager) func
 				conn, err := wsManager.WebSocketUpgrader.Upgrade(w, r, nil)
 				if err != nil {
 					c.Errorf("Failed to upgrade to WebSocket: %v", err)
-					http.Error(w, "Could not open WebSocket connection", http.StatusBadRequest)
+
+					// The upgrader has already written the error response (or called WithError).
 
 					return
 				}
