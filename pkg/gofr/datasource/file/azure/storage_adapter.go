@@ -671,7 +671,9 @@ func (*storageAdapter) uploadToDestination(ctx context.Context, dstClient *azfil
 	return nil
 }
 
-// countingReader counts the bytes read and keeps a premature end of body from looking like a clean EOF.
+// countingReader counts the bytes read from the source download. The SDK's chunk uploader treats
+// both io.EOF and io.ErrUnexpectedEOF as a clean end of stream, so a body that ends early is only
+// caught by comparing this count with the source's ContentLength after the upload.
 type countingReader struct {
 	r io.Reader
 	n int64
@@ -680,10 +682,6 @@ type countingReader struct {
 func (c *countingReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	c.n += int64(n)
-
-	if errors.Is(err, io.ErrUnexpectedEOF) {
-		err = fmt.Errorf("%w: %w", errSourceTruncated, err)
-	}
 
 	return n, err
 }
