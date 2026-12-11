@@ -166,7 +166,9 @@ func (c *Client) getResponse(ctx context.Context, putEndpoint string, datapoints
 	marshaled, err := json.Marshal(datapoints)
 	if err != nil {
 		*message = fmt.Sprintf("getPutBodyContents error: %s", err)
-		c.logger.Errorf(*message)
+		c.logger.Errorf("getPutBodyContents error: %v", err)
+
+		return nil, fmt.Errorf("failed to marshal datapoints: %w", err)
 	}
 
 	reqBodyCnt := string(marshaled)
