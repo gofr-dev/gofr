@@ -229,6 +229,8 @@ GOOGLE_NUM_GOROUTINES=10                // number of StreamingPull streams per t
 ```
 > **Note**: these limits apply **per subscribed topic** — each topic gets its own `Receive` flow controller, so an app subscribed to N topics can hold up to N × the configured messages/bytes and open N × the streams. `GOOGLE_NUM_GOROUTINES` is the number of StreamingPull streams, not the handler concurrency; GoFr drains one message per topic at a time, so raising it does not increase throughput today. `GOOGLE_MAX_OUTSTANDING_MESSAGES` bounds how many messages the client holds waiting to be delivered to the handler (the goroutine/memory floor), not concurrent handler invocations or unacknowledged messages.
 
+> **Note**: if the receive stream for a topic stops on a non-retryable error (for example, the subscription was deleted or the service account lost `pubsub.subscriptions.consume`), `Subscribe` returns an error. GoFr logs it, waits 2 seconds, and starts a new receiver. That receiver recreates `<GOOGLE_SUBSCRIPTION_NAME>-<topic>` if it no longer exists. Messages published while no subscription exists are not delivered.
+
 #### Docker setup
 ```shell
 docker pull gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
