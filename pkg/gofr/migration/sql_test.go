@@ -909,6 +909,62 @@ func TestSQLMigrator_RollbackSuccess(t *testing.T) {
 	})
 }
 
+func TestSQLMigrator_CheckAndCreateMigrationTable_RetriesDuplicateKey(t *testing.T) {
+	errDuplicate := errors.New(`pq: duplicate key value violates unique constraint "pg_type_typname_nsp_index"`)
+
+	testCases := []struct {
+		desc string
+		// failIdx is the index of the create statement whose first attempt fails with a duplicate key.
+		failIdx int
+	}{
+		{desc: "migrations table", failIdx: 0},
+		{desc: "locks table", failIdx: 1},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			t.Cleanup(ctrl.Finish)
+
+			mockContainer, mocks := container.NewMockContainer(t)
+			mockMigrator := NewMockmigrator(ctrl)
+			m := sqlMigrator{SQL: mockContainer.SQL, migrator: mockMigrator}
+
+			for i, q := range []string{createSQLGoFrMigrationsTable, createSQLGoFrMigrationLocksTable} {
+				if i == tc.failIdx {
+					mocks.SQL.ExpectExec(q).WillReturnError(errDuplicate)
+				}
+
+				mocks.SQL.ExpectExec(q).WillReturnResult(sqlmock.NewResult(0, 0))
+			}
+
+			mockMigrator.EXPECT().checkAndCreateMigrationTable(mockContainer).Return(nil)
+
+			require.NoError(t, m.checkAndCreateMigrationTable(mockContainer))
+			require.NoError(t, mocks.SQL.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestSQLMigrator_CheckAndCreateMigrationTable_DuplicateKeyTwice(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	t.Cleanup(ctrl.Finish)
+
+	errDuplicate := errors.New("duplicate key value violates unique constraint")
+
+	mockContainer, mocks := container.NewMockContainer(t)
+	m := sqlMigrator{SQL: mockContainer.SQL, migrator: NewMockmigrator(ctrl)}
+
+	// Exactly two attempts: the original and one retry, then the error is returned.
+	mocks.SQL.ExpectExec(createSQLGoFrMigrationsTable).WillReturnError(errDuplicate)
+	mocks.SQL.ExpectExec(createSQLGoFrMigrationsTable).WillReturnError(errDuplicate)
+
+	err := m.checkAndCreateMigrationTable(mockContainer)
+
+	require.ErrorIs(t, err, errDuplicate)
+	require.NoError(t, mocks.SQL.ExpectationsWereMet())
+}
+
 func TestSQLMigrator_UnlockError(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	t.Cleanup(ctrl.Finish)

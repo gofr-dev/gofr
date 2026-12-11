@@ -69,15 +69,29 @@ type sqlMigrator struct {
 }
 
 func (d sqlMigrator) checkAndCreateMigrationTable(c *container.Container) error {
-	if _, err := c.SQL.Exec(createSQLGoFrMigrationsTable); err != nil {
+	if err := d.createTable(c, createSQLGoFrMigrationsTable); err != nil {
 		return err
 	}
 
-	if _, err := c.SQL.Exec(createSQLGoFrMigrationLocksTable); err != nil {
+	if err := d.createTable(c, createSQLGoFrMigrationLocksTable); err != nil {
 		return err
 	}
 
 	return d.migrator.checkAndCreateMigrationTable(c)
+}
+
+// createTable runs a CREATE TABLE IF NOT EXISTS statement. Instances starting together can race on the
+// create and one gets a duplicate-key error (e.g. Postgres pg_type); the table then exists, so the
+// statement is retried once.
+func (sqlMigrator) createTable(c *container.Container, query string) error {
+	_, err := c.SQL.Exec(query)
+	if err != nil && isDuplicateKeyError(err) {
+		c.Debugf("SQL migration table create hit a duplicate key, retrying once: %v", err)
+
+		_, err = c.SQL.Exec(query)
+	}
+
+	return err
 }
 
 func (d sqlMigrator) getAppliedMigrations(c *container.Container) (map[int64]struct{}, error) {

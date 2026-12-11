@@ -214,6 +214,7 @@ When running multiple instances of your application (e.g., in Kubernetes or Dock
 1. **Automatic Coordination:** When multiple instances start simultaneously, they coordinate using distributed locks
 2. **One Runs, Others Wait:** The first instance to acquire the lock runs migrations, while others wait
 3. **Fast Path:** If migrations are already complete, instances return immediately without acquiring locks
+4. **Table Creation:** Each instance creates the migration tables before it takes the lock. If another instance creates them at the same moment and the database reports a duplicate key, GoFr retries the create once
 
 ### Lock Mechanism
 
