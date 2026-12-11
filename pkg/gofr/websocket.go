@@ -20,6 +20,8 @@ var (
 	ErrConnectionNotFound = errors.New("connection not found for service")
 )
 
+// OverrideWebsocketUpgrader replaces the WebSocket upgrader. A failing Upgrade should write its own
+// error response; if it writes nothing, GoFr answers 400 Bad Request.
 func (a *App) OverrideWebsocketUpgrader(wsUpgrader websocket.Upgrader) {
 	a.httpServer.ws.WebSocketUpgrader.Upgrader = wsUpgrader
 }

@@ -361,5 +361,5 @@ func (e *entity) Delete(c *Context) (any, error) {
 	}
 
 	// DELETE answers 204 No Content, which carries no body, so there is nothing to return.
-	return nil, nil //nolint:nilnil // a 204 response has no body
+	return nil, nil //nolint:nilnil
 }

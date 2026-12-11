@@ -1,7 +1,10 @@
 package middleware
 
 import (
+	"bufio"
 	"context"
+	"errors"
+	"net"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -11,6 +14,39 @@ import (
 	"gofr.dev/pkg/gofr/internal/routemark"
 	"gofr.dev/pkg/gofr/websocket"
 )
+
+var errHijackUnsupported = errors.New("response writer does not support hijacking")
+
+// upgradeTracker records whether an Upgrader wrote a response or hijacked the connection, so a
+// failed upgrade that answered nothing can still get a fallback status.
+type upgradeTracker struct {
+	http.ResponseWriter
+	responded bool
+}
+
+func (t *upgradeTracker) WriteHeader(code int) {
+	t.responded = true
+	t.ResponseWriter.WriteHeader(code)
+}
+
+func (t *upgradeTracker) Write(b []byte) (int, error) {
+	t.responded = true
+
+	return t.ResponseWriter.Write(b)
+}
+
+func (t *upgradeTracker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	h, ok := t.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errHijackUnsupported
+	}
+
+	t.responded = true
+
+	return h.Hijack()
+}
+
+func (t *upgradeTracker) Unwrap() http.ResponseWriter { return t.ResponseWriter }
 
 // WSHandlerUpgrade middleware upgrades the incoming http request to a websocket connection using websocket upgrader.
 //
@@ -26,11 +62,19 @@ func WSHandlerUpgrade(c *container.Container, wsManager *websocket.Manager) func
 	return func(inner http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if gorillaWebsocket.IsWebSocketUpgrade(r) && routemark.IsWebSocket(routemark.Matched(r)) {
-				conn, err := wsManager.WebSocketUpgrader.Upgrade(w, r, nil)
+				tw := &upgradeTracker{ResponseWriter: w}
+
+				conn, err := wsManager.WebSocketUpgrader.Upgrade(tw, r, nil)
 				if err != nil {
 					c.Errorf("Failed to upgrade to WebSocket: %v", err)
 
-					// The upgrader has already written the error response (or called WithError).
+					// gorilla's upgrader writes its own error response, so GoFr adds none. A custom
+					// upgrader that wrote nothing would otherwise leave the client an empty 200.
+					if tw.responded {
+						return
+					}
+
+					http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 
 					return
 				}
