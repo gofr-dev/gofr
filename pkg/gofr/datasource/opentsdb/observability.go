@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -44,6 +45,7 @@ func sendOperationStats(
 	operation string,
 	status, message *string,
 	span trace.Span,
+	opErr error,
 ) {
 	duration := time.Since(start)
 
@@ -56,6 +58,12 @@ func sendOperationStats(
 
 	if span != nil {
 		span.SetAttributes(attribute.Int64(fmt.Sprintf("opentsdb.%v.duration", operation), duration.Microseconds()))
+
+		if opErr != nil {
+			span.RecordError(opErr)
+			span.SetStatus(codes.Error, opErr.Error())
+		}
+
 		span.End()
 	}
 
@@ -79,56 +87,74 @@ func sendOperationStats(
 	}
 }
 
-func addTracer(ctx context.Context, tracer trace.Tracer, operation, typeName string) trace.Span {
+func addTracer(ctx context.Context, tracer trace.Tracer, operation, typeName string) (context.Context, trace.Span) {
 	if tracer == nil {
-		return nil
+		return ctx, nil
 	}
 
-	_, span := tracer.Start(ctx, fmt.Sprintf("opentsdb-%s", operation))
+	ctx, span := tracer.Start(ctx, fmt.Sprintf("opentsdb-%s", operation))
 
 	span.SetAttributes(
 		attribute.String(fmt.Sprintf("opentsdb-%s.operation", typeName), operation),
 	)
 
-	return span
+	return ctx, span
 }
 
-func (c *Client) addTrace(ctx context.Context, operation string) trace.Span {
+func (c *Client) addTrace(ctx context.Context, operation string) (context.Context, trace.Span) {
 	return addTracer(ctx, c.tracer, operation, "Client")
 }
 
 func (*AggregatorsResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
-	return addTracer(ctx, tracer, operation, "AggregatorRes")
+	_, span := addTracer(ctx, tracer, operation, "AggregatorRes")
+
+	return span
 }
 
 func (*AnnotationResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
-	return addTracer(ctx, tracer, operation, "AnnotationRes")
+	_, span := addTracer(ctx, tracer, operation, "AnnotationRes")
+
+	return span
 }
 
 func (*QueryResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
-	return addTracer(ctx, tracer, operation, "QueryResponse")
+	_, span := addTracer(ctx, tracer, operation, "QueryResponse")
+
+	return span
 }
 
 func (*QueryRespItem) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
-	return addTracer(ctx, tracer, operation, "QueryRespItem")
+	_, span := addTracer(ctx, tracer, operation, "QueryRespItem")
+
+	return span
 }
 
 func (*QueryParam) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
-	return addTracer(ctx, tracer, operation, "QueryParam")
+	_, span := addTracer(ctx, tracer, operation, "QueryParam")
+
+	return span
 }
 
 func (*QueryLastParam) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
-	return addTracer(ctx, tracer, operation, "QueryLastParam")
+	_, span := addTracer(ctx, tracer, operation, "QueryLastParam")
+
+	return span
 }
 
 func (*QueryLastResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
-	return addTracer(ctx, tracer, operation, "QueryLastResponse")
+	_, span := addTracer(ctx, tracer, operation, "QueryLastResponse")
+
+	return span
 }
 
 func (*VersionResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
-	return addTracer(ctx, tracer, operation, "VersionResponse")
+	_, span := addTracer(ctx, tracer, operation, "VersionResponse")
+
+	return span
 }
 
 func (*PutResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
-	return addTracer(ctx, tracer, operation, "PutResponse")
+	_, span := addTracer(ctx, tracer, operation, "PutResponse")
+
+	return span
 }
