@@ -401,7 +401,7 @@ func (c *Client) operateAnnotation(ctx context.Context, queryAnnotation, resp an
 	status = statusSuccess
 	message = fmt.Sprintf("%s: %s annotation request to url %q processed successfully", operation, method, annoEndpoint)
 
-	c.logger.Log("%s request successful", operation)
+	c.logger.Logf("%s request successful", operation)
 
 	return nil
 }
