@@ -15,9 +15,9 @@ var (
 )
 
 const (
-	// restartBackoffMin and restartBackoffMax bound the wait before a stopped processor is re-created.
-	restartBackoffMin = time.Second
-	restartBackoffMax = 30 * time.Second
+	// minRestartBackoff and maxRestartBackoff bound the wait before a stopped processor is re-created.
+	minRestartBackoff = time.Second
+	maxRestartBackoff = 30 * time.Second
 
 	// healthyRunDuration is how long a processor must run before its failure counts as a fresh one.
 	// The SDK's partition ownership expires after a minute by default, so a run that long has
@@ -70,13 +70,13 @@ func (s sdkProcessor) NextPartitionClient(ctx context.Context) partitionReceiver
 // restartDelay returns how long to wait before re-creating the processor after the given number
 // of consecutive failures (0 for the first): 1s, doubling, capped at 30s.
 func restartDelay(failures int) time.Duration {
-	delay := restartBackoffMin
+	delay := minRestartBackoff
 
-	for i := 0; i < failures && delay < restartBackoffMax; i++ {
+	for i := 0; i < failures && delay < maxRestartBackoff; i++ {
 		delay *= 2
 	}
 
-	return min(delay, restartBackoffMax)
+	return min(delay, maxRestartBackoff)
 }
 
 // sleepCtx waits for d and reports false if ctx ended first.
