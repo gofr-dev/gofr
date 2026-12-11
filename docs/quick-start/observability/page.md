@@ -107,6 +107,8 @@ app.Logger().Fatal("Startup Failure: Mandatory SSL certificate missing.", "path"
 
 Logs are well-structured, they are of type JSON when exported to a file, such that they can be pushed to logging systems such as {% new-tab-link title="Loki" href="https://grafana.com/oss/loki/" /%}, Elasticsearch, etc.
 
+An argument that is an `error` is written as its `Error()` text, so with `err := errors.New("disk full")`, `ctx.Error("save failed:", err)` produces `"message":["save failed:","disk full"]`. An error type that implements `json.Marshaler` or `encoding.TextMarshaler` keeps its own encoding.
+
 ## Metrics
 
 Metrics enable performance monitoring by providing insights into response times, latency, throughput, resource utilization, tracking CPU, memory, and disk I/O consumption across services, facilitating capacity planning and scalability efforts.
