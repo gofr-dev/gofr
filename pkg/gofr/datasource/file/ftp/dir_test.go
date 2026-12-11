@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -485,6 +486,189 @@ func TestStorageAdapter_StatObject_HiddenDotDirIsNotItsChild(t *testing.T) {
 	require.NoError(t, adapter.Connect(t.Context()))
 
 	for _, name := range []string{".cache", ".none", ".missing"} {
+		info, err := adapter.StatObject(t.Context(), name)
+
+		require.ErrorIs(t, err, errObjectNotFound, name)
+		assert.Nil(t, info, name)
+	}
+}
+
+// startRecordingFTPServer starts a server that logs in any user and answers MKD with 257. It
+// returns the port and a function that reads the MKD arguments received so far.
+func startRecordingFTPServer(t *testing.T) (port int, mkdArgs func() []string) {
+	t.Helper()
+
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = ln.Close() })
+
+	var (
+		mu   sync.Mutex
+		args []string
+	)
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+
+			go serveRecordingFTP(conn, &mu, &args)
+		}
+	}()
+
+	addr, ok := ln.Addr().(*net.TCPAddr)
+	require.True(t, ok)
+
+	return addr.Port, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return append([]string(nil), args...)
+	}
+}
+
+func serveRecordingFTP(conn net.Conn, mu *sync.Mutex, args *[]string) {
+	defer conn.Close()
+
+	_, _ = io.WriteString(conn, "220 ready\r\n")
+
+	lines := bufio.NewScanner(conn)
+	for lines.Scan() {
+		verb, arg, _ := strings.Cut(lines.Text(), " ")
+
+		switch verb {
+		case "QUIT":
+			_, _ = io.WriteString(conn, "221 bye\r\n")
+
+			return
+		case "USER":
+			_, _ = io.WriteString(conn, "230 logged in\r\n")
+		case "TYPE":
+			_, _ = io.WriteString(conn, "200 binary\r\n")
+		case "MKD":
+			mu.Lock()
+
+			*args = append(*args, arg)
+
+			mu.Unlock()
+
+			_, _ = io.WriteString(conn, "257 created\r\n")
+		default:
+			_, _ = io.WriteString(conn, "502 not implemented\r\n")
+		}
+	}
+}
+
+// newRecordingFS returns a file system on a recording server and the reader of its MKD arguments.
+func newRecordingFS(t *testing.T, remoteDir string) (fs *fileSystem, mkdArgs func() []string) {
+	t.Helper()
+
+	port, mkdArgs := startRecordingFTPServer(t)
+
+	cfg := getTestConfig(port)
+	cfg.RemoteDir = remoteDir
+
+	adapter := &storageAdapter{cfg: cfg}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	return &fileSystem{CommonFileSystem: &file.CommonFileSystem{
+		Provider:     adapter,
+		Location:     "test",
+		ProviderName: "FTP",
+	}}, mkdArgs
+}
+
+func TestFileSystem_Mkdir_SendsCleanedPath(t *testing.T) {
+	tests := []struct{ name, in, want string }{
+		{"dot and trailing slash", "a/./b/", "a/b"},
+		{"double slash and parent", "a//b/../c", "a/c"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fs, mkdArgs := newRecordingFS(t, "")
+
+			require.NoError(t, fs.Mkdir(tc.in, os.ModePerm))
+
+			assert.Equal(t, []string{tc.want}, mkdArgs())
+		})
+	}
+}
+
+func TestFileSystem_MkdirAll_SendsEachComponentOnce(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want []string
+	}{
+		{"dot and parent components are skipped", "a/./b/../c/", []string{"a", "a/b", "a/b/c"}},
+		{"empty components are skipped", "//a//b//", []string{"a", "a/b"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fs, mkdArgs := newRecordingFS(t, "")
+
+			require.NoError(t, fs.MkdirAll(tc.in, os.ModePerm))
+
+			assert.Equal(t, tc.want, mkdArgs())
+		})
+	}
+}
+
+// The root is listed with a bare LIST. Sent as "LIST /", the request would get a 550 from a
+// server whose only listing is the working directory.
+func TestStorageAdapter_StatObject_RootSlashListsWorkingDirectory(t *testing.T) {
+	port := startFakeListFTPServer(t, map[string]string{
+		"": "-rw-r--r--   1 u g   12 Jan  2 03:04 app.log\r\n",
+	})
+
+	adapter := &storageAdapter{cfg: getTestConfig(port)}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	info, err := adapter.StatObject(t.Context(), "/")
+
+	require.NoError(t, err)
+	assert.True(t, info.IsDir)
+}
+
+func TestStorageAdapter_StatObject_TrailingSlashAndBaseName(t *testing.T) {
+	port := startFakeFTPServer(t, map[string]string{
+		"USER": "230 logged in",
+		"FEAT": fakeFeatMLST,
+		"TYPE": "200 binary",
+		// Some servers report the full path as the entry name.
+		"MLST": "250-Listing\r\n Type=dir;Size=4096;Modify=20240102030405; /srv/data/sub/logs\r\n250 End",
+	})
+
+	adapter := &storageAdapter{cfg: getTestConfig(port)}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	for _, name := range []string{"sub/logs", "sub/logs/"} {
+		info, err := adapter.StatObject(t.Context(), name)
+
+		require.NoError(t, err, name)
+		assert.Equal(t, "logs", info.Name, name)
+		assert.True(t, info.IsDir, name)
+	}
+}
+
+// A hidden name that answers with a folder, or with several entries, is a directory listing
+// and not the file.
+func TestStorageAdapter_StatObject_HiddenNameListingIsNotAFile(t *testing.T) {
+	port := startFakeListFTPServer(t, map[string]string{
+		"":      "-rw-r--r--   1 u g   12 Jan  2 03:04 app.log\r\n",
+		".dir":  "drwxr-xr-x   2 u g 4096 Jan  2 03:04 .dir\r\n",
+		".many": "-rw-r--r--   1 u g   34 Jan  2 03:04 .many\r\n-rw-r--r--   1 u g    5 Jan  2 03:04 other\r\n",
+	})
+
+	adapter := &storageAdapter{cfg: getTestConfig(port)}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	for _, name := range []string{".dir", ".many"} {
 		info, err := adapter.StatObject(t.Context(), name)
 
 		require.ErrorIs(t, err, errObjectNotFound, name)
