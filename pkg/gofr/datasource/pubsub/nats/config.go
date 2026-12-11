@@ -8,6 +8,10 @@ import (
 
 const batchSize = 100
 
+// defaultMaxWait is how long a fetch waits for messages when Config.MaxWait is not set.
+// It matches the value used in the documentation example.
+const defaultMaxWait = 5 * time.Second
+
 // Config defines the Client configuration.
 type Config struct {
 	Server      string
@@ -59,5 +63,19 @@ func validateConfigs(conf *Config) error {
 		return errConsumerNotProvided
 	}
 
+	if conf.MaxWait < 0 {
+		return errInvalidMaxWait
+	}
+
 	return nil
+}
+
+// fetchMaxWait returns the wait to pass to a fetch: MaxWait, or defaultMaxWait when it is not set.
+// nats.go rejects a zero wait, so the raw field must never reach FetchMaxWait.
+func (c *Config) fetchMaxWait() time.Duration {
+	if c.MaxWait > 0 {
+		return c.MaxWait
+	}
+
+	return defaultMaxWait
 }
