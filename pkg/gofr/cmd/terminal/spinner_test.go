@@ -72,6 +72,65 @@ func TestSpinner(t *testing.T) {
 	assert.NotEmpty(t, outputStr)
 }
 
+// waitDone fails the test if the spinner goroutine has not exited. Old code never exited: Ticker.Stop
+// does not close the channel the goroutine ranged over (and the type had no wg to wait on).
+func waitDone(t *testing.T, s *Spinner) {
+	t.Helper()
+
+	exited := make(chan struct{})
+
+	go func() {
+		s.wg.Wait()
+		close(exited)
+	}()
+
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("spinner goroutine did not exit")
+	}
+}
+
+func TestSpinner_StopEndsGoroutine(t *testing.T) {
+	b := &bytes.Buffer{}
+	spinner := &Spinner{frames: []string{"a"}, fps: time.Millisecond, outStream: &Out{out: b}}
+
+	spinner.Spin(t.Context())
+	spinner.Stop()
+	waitDone(t, spinner)
+
+	// the goroutine has exited, so nothing more is printed after Stop returned
+	n := b.Len()
+
+	time.Sleep(20 * time.Millisecond)
+
+	assert.Equal(t, n, b.Len())
+}
+
+func TestSpinner_ContextCancelEndsGoroutine(t *testing.T) {
+	b := &bytes.Buffer{}
+	spinner := &Spinner{frames: []string{"a"}, fps: time.Millisecond, outStream: &Out{out: b}}
+	ctx, cancel := context.WithCancel(t.Context())
+
+	spinner.Spin(ctx)
+	cancel()
+	waitDone(t, spinner)
+
+	assert.NotPanics(t, spinner.Stop)
+}
+
+func TestSpinner_StopTwice(t *testing.T) {
+	b := &bytes.Buffer{}
+	spinner := NewDotSpinner(&Out{out: b})
+
+	spinner.Spin(t.Context())
+
+	assert.NotPanics(t, func() {
+		spinner.Stop()
+		spinner.Stop()
+	})
+}
+
 func TestSpinner_contextDone(t *testing.T) {
 	b := &bytes.Buffer{}
 	out := &Out{out: b}

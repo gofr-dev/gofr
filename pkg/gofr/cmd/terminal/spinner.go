@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"context"
+	"sync"
 	"time"
 )
 
@@ -15,10 +16,13 @@ type Spinner struct {
 	// outStream is the Output stream to which the spinner frames are printed onto
 	outStream Output
 
-	// started denotes whether the spinner has started spinning and ticker
-	// is the time.Ticker for the continuous time update for the spinner.
-	started bool
-	ticker  *time.Ticker
+	// ticker is the time.Ticker for the continuous time update for the spinner.
+	ticker *time.Ticker
+	// done is closed by Stop to end the spinner goroutine, stopOnce makes Stop safe to call
+	// more than once, and wg lets Stop wait until the goroutine has printed its last frame.
+	done     chan struct{}
+	stopOnce sync.Once
+	wg       sync.WaitGroup
 }
 
 func NewDotSpinner(o Output) *Spinner {
@@ -48,21 +52,24 @@ func NewGlobeSpinner(o Output) *Spinner {
 func (s *Spinner) Spin(ctx context.Context) *Spinner {
 	t := time.NewTicker(s.fps)
 	s.ticker = t
-	s.started = true
+	s.done = make(chan struct{})
 	i := 0
 
 	s.outStream.HideCursor()
 
+	s.wg.Add(1)
+
 	go func() {
-		for range t.C {
+		defer s.wg.Done()
+		defer t.Stop()
+
+		for {
 			select {
 			case <-ctx.Done():
-				t.Stop()
-			default:
-				if !s.started {
-					break
-				}
-
+				return
+			case <-s.done:
+				return
+			case <-t.C:
 				s.outStream.Print("\r")
 				s.outStream.Printf("%s", s.frames[i%len(s.frames)])
 
@@ -74,11 +81,19 @@ func (s *Spinner) Spin(ctx context.Context) *Spinner {
 	return s
 }
 
+// Stop ends the spinner goroutine, waits for it to exit so no frame is printed afterwards, and
+// restores the cursor. It is safe to call more than once and after the context was canceled.
 func (s *Spinner) Stop() {
-	s.started = false
-	s.ticker.Stop()
+	s.stopOnce.Do(func() {
+		if s.done == nil {
+			return // Spin was never called
+		}
 
-	s.outStream.ClearLine()
-	s.outStream.ShowCursor()
-	s.outStream.CursorBack(1)
+		close(s.done)
+		s.wg.Wait()
+
+		s.outStream.ClearLine()
+		s.outStream.ShowCursor()
+		s.outStream.CursorBack(1)
+	})
 }
