@@ -543,7 +543,7 @@ The `RemoveAll` command deletes all subdirectories as well. If you delete the cu
 > Note: In S3, RemoveAll only supports deleting directories and will return an error if a file path (as indicated by a file extension) is provided for S3.
 > GCS, Azure File Storage and FTP handle both files and directories.
 >
-> On FTP, `RemoveAll` deletes the files and subdirectories under the path and then the directory itself, without changing the connection's working directory. `RemoveAll` on the store root (`""`, `"."` or `"/"`) empties `RemoteDir` but keeps it. A path that leads outside `RemoteDir` (`..`) returns an error.
+> On FTP, `RemoveAll` deletes the files and subdirectories under the path and then the directory itself, without changing the connection's working directory. `RemoveAll` on the store root (`""`, `"."` or `"/"`) empties `RemoteDir` but keeps it. A path that leads outside `RemoteDir` (`..`) returns an error. Servers that do not list hidden files (for example vsftpd's default) leave them in place, so `RemoveAll` returns an error for a directory that contains them.
 
 ```go
 err := ctx.File.RemoveAll("my_dir/my_text")
