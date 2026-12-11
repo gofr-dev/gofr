@@ -216,6 +216,8 @@ func reportSkippedMigrations(c *container.Container, keys []int64, applied map[i
 
 func runMigrations(ctx context.Context, c *container.Container, mg migrator, ds *Datasource, migrationsMap map[int64]Migrate,
 	keys []int64, lastMigration int64, ownerID string) {
+	base := *ds
+
 	for _, currentMigration := range keys {
 		if currentMigration <= lastMigration {
 			c.Infof("skipping migration %v", currentMigration)
@@ -252,6 +254,9 @@ func runMigrations(ctx context.Context, c *container.Container, mg migrator, ds 
 			return
 		default:
 		}
+
+		// Start every migration from the unwrapped handles so trackers are installed once per migration.
+		*ds = base
 
 		// Replacing the objects in datasource object only for those Datasources which support transactions.
 		ds.SQL = migrationInfo.SQLTx

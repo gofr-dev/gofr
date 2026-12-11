@@ -1249,6 +1249,38 @@ func Test_beginTransaction_PropagatesInnerError(t *testing.T) {
 	}
 }
 
+func TestRunMigrations_WrapsTrackersOncePerMigration(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockMigrator := NewMockmigrator(ctrl)
+	mockContainer, _ := container.NewMockContainer(t)
+
+	mockMigrator.EXPECT().beginTransaction(gomock.Any()).Return(transactionData{}, nil).Times(3)
+	mockMigrator.EXPECT().commitMigration(gomock.Any(), gomock.Any()).Return(nil).Times(3)
+
+	var seen []Mongo
+
+	record := func(d Datasource) error {
+		seen = append(seen, d.Mongo)
+
+		return nil
+	}
+
+	migrationMap := map[int64]Migrate{1: {UP: record}, 2: {UP: record}, 3: {UP: record}}
+	ds := &Datasource{Mongo: NewMockMongo(ctrl)}
+
+	runMigrations(t.Context(), mockContainer, mockMigrator, ds, migrationMap, []int64{1, 2, 3}, 0, "owner-1")
+
+	require.Len(t, seen, 3)
+
+	for i, m := range seen {
+		tracked, ok := m.(*trackedMongo)
+		require.Truef(t, ok, "migration %d should see a tracked Mongo", i+1)
+
+		_, nested := tracked.inner.(*trackedMongo)
+		assert.Falsef(t, nested, "migration %d Mongo is wrapped more than once", i+1)
+	}
+}
+
 func Test_isNil(t *testing.T) {
 	var (
 		nilPtr   *int
