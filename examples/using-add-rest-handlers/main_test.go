@@ -39,6 +39,10 @@ func TestIntegration_AddRESTHandlers(t *testing.T) {
 		{"success Get", http.MethodGet, "/user/10", nil, 200},
 		{"success Update", http.MethodPut, "/user/10",
 			[]byte(`{"name":"john doe", "age":99, "isEmployed": false}`), 200},
+		{"unchanged values on an existing row", http.MethodPut, "/user/10",
+			[]byte(`{"name":"john doe", "age":99, "isEmployed": false}`), 200},
+		{"Update of a missing id", http.MethodPut, "/user/999",
+			[]byte(`{"name":"john doe", "age":99, "isEmployed": false}`), 404},
 		{"success Delete", http.MethodDelete, "/user/10", nil, 204},
 	}
 

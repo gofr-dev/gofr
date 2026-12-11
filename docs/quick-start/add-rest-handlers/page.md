@@ -23,7 +23,7 @@ If the custom handlers ain't implemented on the struct, GoFr provides default ha
 - **Delete**  `/entity/{primary_key}` Deletes an existing record identified by the {primary_key} path parameter.
 
 `{primary_key}` is the snake_case name of the struct's first field, for example `id` for `ID` and `book_id` for `BookID`.
-GET and DELETE return `404 Not Found` when no row matches.
+GET, PUT and DELETE return `404 Not Found` when no row matches the primary key; PUT never creates a record.
 
 > [!NOTE]
 > The registered routes will have the same name as the given struct, but if we want to change route name, we can implement `RestPath` method in the struct:
