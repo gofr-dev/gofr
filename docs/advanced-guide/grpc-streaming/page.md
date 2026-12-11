@@ -410,6 +410,8 @@ Streaming operations are automatically logged with:
 - Duration
 - Error status (if any)
 
+Per-message entries (Send, Recv, SendMsg, RecvMsg, SendAndClose) are logged at DEBUG. The stream summary and every unary RPC are logged at INFO, whatever the method is called.
+
 ## Error Handling
 
 ### Common Streaming Errors

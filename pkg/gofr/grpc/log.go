@@ -280,14 +280,27 @@ func logGRPCEntry(logger Logger, logEntry *gRPCLog, method string) {
 	}
 
 	switch {
-	case method == debugMethod,
-		strings.Contains(method, "/Send"),
-		strings.Contains(method, "/Recv"),
-		strings.Contains(method, "/SendAndClose"):
+	case method == debugMethod, isStreamMessage(method):
 		logger.Debug(logEntry)
 	default:
 		logger.Info(logEntry)
 	}
+}
+
+// isStreamMessage reports whether method is a per-message stream entry (/pkg.Svc/Method/Send and
+// friends). Unary RPCs and stream summaries have only two slashes, so a method merely named
+// Send* or Recv* is not matched.
+func isStreamMessage(method string) bool {
+	if strings.Count(method, "/") < 3 {
+		return false
+	}
+
+	switch method[strings.LastIndex(method, "/")+1:] {
+	case "Send", "Recv", "SendMsg", "RecvMsg", "SendAndClose":
+		return true
+	}
+
+	return false
 }
 
 func recordGRPCMetrics(ctx context.Context, metrics Metrics, name string, duration time.Duration, method, streamType string) {
