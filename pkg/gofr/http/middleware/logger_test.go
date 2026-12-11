@@ -155,6 +155,29 @@ func Test_LoggingMiddlewareStringPanicHandling(t *testing.T) {
 	assert.Contains(t, logs, "gofr.dev/pkg/gofr/http/middleware.testStringPanicHandler")
 }
 
+// http.ErrAbortHandler is net/http's request to abort the response: no 500 envelope, no panic log,
+// and the panic is passed on so the server can close the connection.
+func TestLogging_ErrAbortHandlerRepanics(t *testing.T) {
+	var recovered any
+
+	rr := httptest.NewRecorder()
+
+	logs := testutil.StderrOutputForFunc(func() {
+		defer func() { recovered = recover() }()
+
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://dummy", http.NoBody)
+		handler := Logging(LogProbes{}, logging.NewMockLogger(logging.DEBUG))(
+			http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+
+		handler.ServeHTTP(rr, req)
+	})
+
+	assert.Equal(t, http.ErrAbortHandler, recovered)
+	assert.NotEqual(t, http.StatusInternalServerError, rr.Code)
+	assert.Empty(t, rr.Body.String())
+	assert.NotContains(t, logs, "abort Handler")
+}
+
 // Test handler that uses the middleware.
 func testStringPanicHandler(_ http.ResponseWriter, r *http.Request) {
 	panic(r.URL.Path)

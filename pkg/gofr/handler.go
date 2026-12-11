@@ -142,6 +142,12 @@ func (h handler) serveInline(c *Context, spanCtx trace.SpanContext) (result any,
 	func() {
 		defer func() {
 			if re := recover(); re != nil {
+				if isAbortPanic(re) {
+					// Not a failure: net/http's request to abort the response. This is the
+					// ServeHTTP goroutine, so net/http recovers it and closes the connection.
+					panic(http.ErrAbortHandler)
+				}
+
 				logPanic(h.container.Logger, re)
 
 				err = gofrHTTP.ErrorPanicRecovery{}
@@ -196,6 +202,7 @@ func (h handler) serveInline(c *Context, spanCtx trace.SpanContext) (result any,
 func (h handler) serveWithGoroutine(c *Context, spanCtx trace.SpanContext, r *http.Request) (result any, err error) {
 	done := make(chan handlerOutcome, 1)
 	panicked := make(chan struct{})
+	aborted := make(chan struct{})
 
 	// Snapshot the context to watch for cancellation before spawning the
 	// handler goroutine below. h.function may reassign c.Context while it
@@ -211,7 +218,7 @@ func (h handler) serveWithGoroutine(c *Context, spanCtx trace.SpanContext, r *ht
 		defer h.removeMultipartFiles(r)
 
 		defer func() {
-			panicRecoveryHandler(recover(), h.container.Logger, panicked)
+			panicRecoveryHandler(recover(), h.container.Logger, panicked, aborted)
 		}()
 
 		res, e := h.function(c)
@@ -237,6 +244,11 @@ func (h handler) serveWithGoroutine(c *Context, spanCtx trace.SpanContext, r *ht
 		handleWebSocketUpgrade(r)
 	case <-panicked:
 		err = gofrHTTP.ErrorPanicRecovery{}
+	case <-aborted:
+		// The handler goroutine cannot re-panic (nothing would recover it and the process would
+		// crash), so the abort is handed back here, on the ServeHTTP goroutine net/http recovers.
+		// When the timeout or a cancellation already won the select, the abort is dropped.
+		panic(http.ErrAbortHandler)
 	}
 
 	return result, err
@@ -321,8 +333,22 @@ func (a *App) catchAll() http.Handler {
 	})
 }
 
-func panicRecoveryHandler(re any, log logging.Logger, panicked chan struct{}) {
+// isAbortPanic reports whether a recovered panic value is http.ErrAbortHandler, net/http's
+// sentinel for aborting a response without a 500 or a panic log.
+func isAbortPanic(re any) bool {
+	err, ok := re.(error)
+
+	return ok && errors.Is(err, http.ErrAbortHandler)
+}
+
+func panicRecoveryHandler(re any, log logging.Logger, panicked, aborted chan struct{}) {
 	if re == nil {
+		return
+	}
+
+	if isAbortPanic(re) {
+		close(aborted)
+
 		return
 	}
 
