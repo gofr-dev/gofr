@@ -78,10 +78,12 @@ type Client struct {
 	apiKey  string
 	baseURL string
 	svc     service.HTTP
-	logger  service.Logger
-	metrics service.Metrics
-	config  config.Config
-	sem     chan struct{} // in-flight limiter; nil when MaxConcurrentRequests <= 0
+	// connectErr is why Connect built no service (unknown provider, no BaseURL); every call returns it.
+	connectErr error
+	logger     service.Logger
+	metrics    service.Metrics
+	config     config.Config
+	sem        chan struct{} // in-flight limiter; nil when MaxConcurrentRequests <= 0
 
 	healthMu     sync.Mutex
 	healthExpiry time.Time
@@ -128,15 +130,44 @@ func (c *Client) UseConfig(cfg any) {
 	c.resolve()
 }
 
+// logConnectErr logs the Connect failure at ERROR level. The framework logger has Errorf; a
+// service.Logger that only has Log still gets the message.
+func (c *Client) logConnectErr() {
+	if c.logger == nil {
+		return
+	}
+
+	if l, ok := c.logger.(interface{ Errorf(string, ...any) }); ok {
+		l.Errorf("%v", c.connectErr)
+
+		return
+	}
+
+	c.logger.Log(c.connectErr.Error())
+}
+
+// notConnected is the error a call returns when no service was built: the Connect failure if there
+// was one, otherwise errNotConnected (Connect was never called).
+func (c *Client) notConnected() error {
+	if c.connectErr != nil {
+		return c.connectErr
+	}
+
+	return errNotConnected
+}
+
 // Connect builds the instrumented HTTP service used for all provider calls. If the provider is
-// unknown and no BaseURL was set, no service is built so calls fail fast with a clear error.
+// unknown and no BaseURL was set, no service is built: the failure is logged at ERROR and every
+// call returns it (naming the provider), and health reports DOWN with the same error.
 func (c *Client) Connect() {
 	c.resolve()
 
+	c.connectErr = nil
+
 	if c.baseURL == "" {
-		if c.logger != nil {
-			c.logger.Log(fmt.Sprintf("%v: %q", errUnknownProvider, c.Provider))
-		}
+		c.connectErr = fmt.Errorf("%w: %q", errUnknownProvider, c.Provider)
+
+		c.logConnectErr()
 
 		return
 	}
@@ -203,7 +234,7 @@ func (c *Client) ModelName() string { return c.Model }
 // Chat sends a completion request and maps the provider response to an ai.Response.
 func (c *Client) Chat(ctx context.Context, messages []ai.Message, opts ...ai.Option) (*ai.Response, error) {
 	if c.svc == nil {
-		return nil, errNotConnected
+		return nil, c.notConnected()
 	}
 
 	release, err := c.acquire(ctx)
@@ -258,7 +289,7 @@ func (c *Client) Chat(ctx context.Context, messages []ai.Message, opts ...ai.Opt
 // embeddingsRequest; tracked in gofr-dev/gofr#3803.
 func (c *Client) Embed(ctx context.Context, input []string, _ ...ai.Option) (*ai.EmbeddingResponse, error) {
 	if c.svc == nil {
-		return nil, errNotConnected
+		return nil, c.notConnected()
 	}
 
 	release, err := c.acquire(ctx)
@@ -385,6 +416,10 @@ func (c *Client) probe(ctx context.Context) datasource.Health {
 	}
 
 	if c.svc == nil {
+		if c.connectErr != nil {
+			health.Details["error"] = c.connectErr.Error()
+		}
+
 		return health
 	}
 

@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 
 	"gofr.dev/pkg/gofr/ai"
 	"gofr.dev/pkg/gofr/datasource"
+	"gofr.dev/pkg/gofr/service"
 )
 
 type nopLogger struct{}
@@ -524,13 +526,57 @@ func TestClient_GenericKeyPreferredOverProviderKey(t *testing.T) {
 	assert.Equal(t, "generic", c.apiKey)
 }
 
-func TestClient_Connect_UnknownProviderNoBaseURL(t *testing.T) {
-	c := &Client{Provider: Provider("nope")}
-	c.UseLogger(nopLogger{})
+// recordingLogger records which logger method received a message.
+type recordingLogger struct {
+	logs   []string
+	errors []string
+}
+
+func (r *recordingLogger) Log(args ...any) { r.logs = append(r.logs, fmt.Sprint(args...)) }
+
+func (r *recordingLogger) Errorf(format string, args ...any) {
+	r.errors = append(r.errors, fmt.Sprintf(format, args...))
+}
+
+func unknownProviderClient(l service.Logger) *Client {
+	c := &Client{Provider: Provider("opneai")}
+	c.UseLogger(l)
 	c.Connect()
 
-	_, err := c.Chat(context.Background(), []ai.Message{{Role: ai.RoleUser, Content: "hi"}})
-	require.ErrorIs(t, err, errNotConnected)
+	return c
+}
+
+func TestClient_Connect_UnknownProvider_CallsNameProvider(t *testing.T) {
+	c := unknownProviderClient(nopLogger{})
+	msgs := []ai.Message{{Role: ai.RoleUser, Content: "hi"}}
+
+	_, chatErr := c.Chat(t.Context(), msgs)
+	_, embedErr := c.Embed(t.Context(), []string{"x"})
+	_, streamErr := c.Stream(t.Context(), msgs)
+
+	for _, err := range []error{chatErr, embedErr, streamErr} {
+		require.ErrorIs(t, err, errUnknownProvider)
+		assert.Contains(t, err.Error(), "opneai")
+	}
+}
+
+func TestClient_Connect_UnknownProvider_LogsError(t *testing.T) {
+	l := &recordingLogger{}
+
+	unknownProviderClient(l)
+
+	require.Len(t, l.errors, 1)
+	assert.Contains(t, l.errors[0], "opneai")
+	assert.Empty(t, l.logs)
+}
+
+func TestClient_HealthCheck_UnknownProviderReportsReason(t *testing.T) {
+	c := unknownProviderClient(nopLogger{})
+
+	h := c.HealthCheck(t.Context())
+
+	assert.Equal(t, datasource.StatusDown, h.Status)
+	assert.Contains(t, h.Details["error"], "unknown provider")
 }
 
 func TestClient_ResolveBaseURLFromConfig(t *testing.T) {

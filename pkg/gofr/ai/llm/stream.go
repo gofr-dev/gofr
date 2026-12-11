@@ -30,7 +30,7 @@ var (
 // stays open until Close is called.
 func (c *Client) Stream(ctx context.Context, messages []ai.Message, opts ...ai.Option) (ai.Streamer, error) {
 	if c.svc == nil {
-		return nil, errNotConnected
+		return nil, c.notConnected()
 	}
 
 	// Hold an in-flight slot for the whole stream: acquire here, and hand release to the streamer so

@@ -254,6 +254,10 @@ never appears in a log, error, span or health detail.
 The model registers as a datasource, so its reachability is reported on the health endpoint
 alongside your databases.
 
+An unknown `LLM_PROVIDER` with no `LLM_BASE_URL` logs an error at startup, every call returns
+`llm: unknown provider and no BaseURL set: "<name>"`, and health is DOWN with that error under
+`details.error`.
+
 ## Configuration
 
 Model name, endpoint and keys come from GoFr's existing config layer (environment / `.env`). No new
