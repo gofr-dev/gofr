@@ -1521,6 +1521,11 @@ func TestConnection_NextWriterHoldsLock(t *testing.T) {
 	server := setupWebSocketServer(t, func(wsConn *Connection) {
 		defer close(finished)
 
+		var readyOnce sync.Once
+
+		closeReady := func() { readyOnce.Do(func() { close(ready) }) }
+		defer closeReady() // never leave the client blocked if NextWriter fails
+
 		w, err := wsConn.NextWriter(websocket.TextMessage)
 		if err != nil {
 			t.Errorf("NextWriter: %v", err)
@@ -1535,7 +1540,7 @@ func TestConnection_NextWriterHoldsLock(t *testing.T) {
 			assert.NoError(t, wsConn.WriteMessage(websocket.TextMessage, []byte("second")))
 		}()
 
-		close(ready)
+		closeReady()
 		<-release
 
 		select {
