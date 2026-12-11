@@ -582,7 +582,7 @@ func TestHTTPServer_run_DoesNotServe(t *testing.T) {
 					certFile: "missing-cert.pem", keyFile: "missing-key.pem"}
 			},
 			setupMocks: func(l *container.MockLogger, port int) {
-				l.EXPECT().Logf("Starting server on port: %d", port)
+				l.EXPECT().Logf("Starting %s server on port: %d", "HTTPS", port)
 				l.EXPECT().Error(fmt.Errorf("%w : %v", errInvalidCertificateFile, "missing-cert.pem"))
 			},
 		},
@@ -595,8 +595,34 @@ func TestHTTPServer_run_DoesNotServe(t *testing.T) {
 					certFile: createTempCertFile(t), keyFile: createTempKeyFile(t)}
 			},
 			setupMocks: func(l *container.MockLogger, port int) {
-				l.EXPECT().Logf("Starting server on port: %d", port)
+				l.EXPECT().Logf("Starting %s server on port: %d", "HTTPS", port)
 				l.EXPECT().Errorf("error while listening to https server, err: %v", gomock.Any())
+			},
+		},
+		{
+			desc: "CERT_FILE set without KEY_FILE",
+			setup: func(t *testing.T) *httpServer {
+				t.Helper()
+
+				return &httpServer{router: gofrHTTP.NewRouter(), port: testutil.GetFreePort(t),
+					certFile: createTempCertFile(t)}
+			},
+			setupMocks: func(l *container.MockLogger, _ int) {
+				l.EXPECT().Error(fmt.Errorf("%w: CERT_FILE is set but KEY_FILE is empty, "+
+					"so the HTTPS server cannot start; set both or neither", errIncompleteTLSConfig))
+			},
+		},
+		{
+			desc: "KEY_FILE set without CERT_FILE",
+			setup: func(t *testing.T) *httpServer {
+				t.Helper()
+
+				return &httpServer{router: gofrHTTP.NewRouter(), port: testutil.GetFreePort(t),
+					keyFile: createTempKeyFile(t)}
+			},
+			setupMocks: func(l *container.MockLogger, _ int) {
+				l.EXPECT().Error(fmt.Errorf("%w: KEY_FILE is set but CERT_FILE is empty, "+
+					"so the HTTPS server cannot start; set both or neither", errIncompleteTLSConfig))
 			},
 		},
 		{
@@ -612,7 +638,7 @@ func TestHTTPServer_run_DoesNotServe(t *testing.T) {
 				return &httpServer{router: gofrHTTP.NewRouter(), port: listener.Addr().(*net.TCPAddr).Port}
 			},
 			setupMocks: func(l *container.MockLogger, port int) {
-				l.EXPECT().Logf("Starting server on port: %d", port)
+				l.EXPECT().Logf("Starting %s server on port: %d", "HTTP", port)
 				l.EXPECT().Errorf("error while listening to http server, err: %v", gomock.Any())
 			},
 		},
@@ -630,6 +656,60 @@ func TestHTTPServer_run_DoesNotServe(t *testing.T) {
 			s.run(&container.Container{Logger: logger})
 
 			require.NoError(t, s.Shutdown(t.Context()))
+		})
+	}
+}
+
+func TestHTTPServer_run_IncompleteTLSConfigPublishesNothing(t *testing.T) {
+	tests := []struct {
+		desc string
+		srv  *httpServer
+	}{
+		{desc: "only cert", srv: &httpServer{certFile: "cert.pem"}},
+		{desc: "only key", srv: &httpServer{keyFile: "key.pem"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			s := tc.srv
+			s.router = gofrHTTP.NewRouter()
+			s.ws = websocket.New()
+
+			logger := container.NewMockLogger(gomock.NewController(t))
+			logger.EXPECT().Error(gomock.Any())
+
+			s.run(&container.Container{Logger: logger})
+
+			assert.Nil(t, s.srv)
+		})
+	}
+}
+
+func TestCheckTLSConfig(t *testing.T) {
+	tests := []struct {
+		desc, certFile, keyFile string
+		wantErr                 bool
+	}{
+		{desc: "neither set"},
+		{desc: "both set", certFile: "c.pem", keyFile: "k.pem"},
+		{desc: "only cert", certFile: "c.pem", wantErr: true},
+		{desc: "only key", keyFile: "k.pem", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			err := checkTLSConfig(tc.certFile, tc.keyFile)
+
+			if !tc.wantErr {
+				require.NoError(t, err)
+				return
+			}
+
+			require.ErrorIs(t, err, errIncompleteTLSConfig)
+			assert.Contains(t, err.Error(), "CERT_FILE")
+			assert.Contains(t, err.Error(), "KEY_FILE")
+			assert.NotContains(t, err.Error(), "c.pem")
+			assert.NotContains(t, err.Error(), "k.pem")
 		})
 	}
 }
