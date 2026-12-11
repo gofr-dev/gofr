@@ -72,6 +72,12 @@ type DBConfig struct {
 	// (DB_CONN_MAX_IDLE_TIME). Zero never closes a connection for being idle.
 	connMaxIdleTime time.Duration
 
+	// MySQL TLS file paths (DB_TLS_CA_CERT, DB_TLS_CLIENT_CERT, DB_TLS_CLIENT_KEY), read through
+	// the app config so a non-env config source is honored.
+	tlsCACert     string
+	tlsClientCert string
+	tlsClientKey  string
+
 	// hideArgs masks query arguments in the debug query log (DB_REDACT_ARGS=true).
 	// The zero value shows them, so a DBConfig built outside getDBConfig keeps the
 	// existing behavior.
@@ -461,9 +467,13 @@ func getDBConfig(configs config.Config) *DBConfig {
 		MaxOpenConn: maxOpenConn,
 		MaxIdleConn: maxIdleConn,
 		// Supported for postgres, supabase, cockroachdb, and mysql
-		SSLMode:  configs.GetOrDefault("DB_SSL_MODE", sslModeDisable),
-		Charset:  configs.Get("DB_CHARSET"),
-		hideArgs: hideArgs(configs.Get(redactArgsKey)),
+		SSLMode: configs.GetOrDefault("DB_SSL_MODE", sslModeDisable),
+		Charset: configs.Get("DB_CHARSET"),
+
+		tlsCACert:     configs.Get("DB_TLS_CA_CERT"),
+		tlsClientCert: configs.Get("DB_TLS_CLIENT_CERT"),
+		tlsClientKey:  configs.Get("DB_TLS_CLIENT_KEY"),
+		hideArgs:      hideArgs(configs.Get(redactArgsKey)),
 	}
 }
 
@@ -783,7 +793,7 @@ func registerMySQLTLSConfig(dbConfig *DBConfig, logger datasource.Logger) error 
 		return nil // skip-verify doesn't need custom config
 	}
 
-	caCertPath := os.Getenv("DB_TLS_CA_CERT")
+	caCertPath := dbConfig.tlsCACert
 	if caCertPath == "" {
 		logger.Warn("DB_SSL_MODE=verify-ca requires DB_TLS_CA_CERT. Falling back to system CA pool")
 
@@ -797,7 +807,7 @@ func registerMySQLTLSConfig(dbConfig *DBConfig, logger datasource.Logger) error 
 	}
 
 	// Load custom CA certificate
-	caCert, err := os.ReadFile(caCertPath) //nolint:gosec // caCertPath is an operator-supplied configuration path, not user input
+	caCert, err := os.ReadFile(caCertPath)
 	if err != nil {
 		return fmt.Errorf("failed to read CA certificate from %s: %w", caCertPath, err)
 	}
@@ -814,8 +824,8 @@ func registerMySQLTLSConfig(dbConfig *DBConfig, logger datasource.Logger) error 
 	}
 
 	// Optional: Support client certificates (mutual TLS)
-	clientCertPath := os.Getenv("DB_TLS_CLIENT_CERT")
-	clientKeyPath := os.Getenv("DB_TLS_CLIENT_KEY")
+	clientCertPath := dbConfig.tlsClientCert
+	clientKeyPath := dbConfig.tlsClientKey
 
 	if clientCertPath != "" && clientKeyPath != "" {
 		clientCert, err := tls.LoadX509KeyPair(clientCertPath, clientKeyPath)
