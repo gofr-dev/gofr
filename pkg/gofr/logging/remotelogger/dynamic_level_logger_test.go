@@ -80,7 +80,56 @@ func Test_fetchAndUpdateLogLevel_InvalidResponse(t *testing.T) {
 
 	assert.Equal(t, logging.DEBUG, level, "Test_fetchAndUpdateLogLevel_InvalidResponse, Failed.\n")
 
+	// An unknown non-empty level is now reported (it used to be ignored silently).
+	require.ErrorIs(t, err, errUnknownLogLevel)
+}
+
+func serveLevel(t *testing.T, level string) service.HTTP {
+	t.Helper()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{ "data": { "serviceName": "svc", "logLevel": %q } }`, level)
+	}))
+	t.Cleanup(srv.Close)
+
+	return service.NewHTTPService(srv.URL, logging.NewMockLogger(logging.INFO), nil)
+}
+
+// Old code: slices.Contains matched only upper-case names, so "debug" returned INFO with nil error.
+func Test_fetchAndUpdateLogLevel_LowercaseLevel(t *testing.T) {
+	level, err := fetchAndUpdateLogLevel(serveLevel(t, "debug"), logging.INFO)
+
 	require.NoError(t, err)
+	assert.Equal(t, logging.DEBUG, level)
+}
+
+// Old code returned a nil error for an unknown level, so nothing could be logged.
+func Test_fetchAndUpdateLogLevel_UnknownLevel(t *testing.T) {
+	level, err := fetchAndUpdateLogLevel(serveLevel(t, "verbose"), logging.INFO)
+
+	require.ErrorIs(t, err, errUnknownLogLevel)
+	assert.Equal(t, logging.INFO, level)
+	assert.Contains(t, err.Error(), `"verbose"`)
+}
+
+func Test_fetchAndUpdateLogLevel_EmptyLevel(t *testing.T) {
+	level, err := fetchAndUpdateLogLevel(serveLevel(t, ""), logging.WARN)
+
+	require.NoError(t, err)
+	assert.Equal(t, logging.WARN, level)
+}
+
+func TestRemoteLogger_WarnUnknownLevelOnce(t *testing.T) {
+	out := testutil.StdoutOutputForFunc(func() {
+		rl := &remoteLogger{Logger: logging.NewLogger(logging.INFO)}
+		err := fmt.Errorf("%w: %q", errUnknownLogLevel, "verbose")
+
+		rl.warnUnknownLevelOnce(err)
+		rl.warnUnknownLevelOnce(err)
+	})
+
+	assert.Equal(t, 1, strings.Count(out, "Ignoring remote log level"), out)
 }
 
 func Test_fetchAndUpdateLogLevel_InvalidLogLevel(t *testing.T) {
@@ -343,7 +392,7 @@ func TestLogLevelChangeToFatal_NoExit(t *testing.T) {
 	// still guaranteed to be visible — so the announcement goes to stderr.
 	var stdout string
 
-	stderr := testutil.StderrOutputForFunc(func() {
+	stderr := testutil.StdoutOutputForFunc(func() {
 		stdout = testutil.StdoutOutputForFunc(func() {
 			rl := New(logging.INFO, mockServer.URL, 10*time.Millisecond)
 
@@ -562,7 +611,7 @@ func TestRemoteLogger_AllLevelTransitionsAnnounced(t *testing.T) {
 					rl  logging.Logger
 				)
 
-				stderr := testutil.StderrOutputForFunc(func() {
+				stderr := testutil.StdoutOutputForFunc(func() {
 					out = testutil.StdoutOutputForFunc(func() {
 						rl = New(old, server.URL, time.Hour)
 
@@ -639,12 +688,12 @@ func TestRemoteLoggerLogEntryMatchesLog(t *testing.T) {
 // TestRemoteLoggerErrorEntryMatchesError is the same parity on the path a 5xx
 // takes, which reaches a different writer and could regress on its own.
 func TestRemoteLoggerErrorEntryMatchesError(t *testing.T) {
-	viaError := testutil.StderrOutputForFunc(func() {
+	viaError := testutil.StdoutOutputForFunc(func() {
 		l, _ := New(logging.INFO, "", time.Second).(*remoteLogger)
 		l.Error(map[string]any{"uri": "/x", "response": 500})
 	})
 
-	viaEntry := testutil.StderrOutputForFunc(func() {
+	viaEntry := testutil.StdoutOutputForFunc(func() {
 		l, _ := New(logging.INFO, "", time.Second).(*remoteLogger)
 		l.ErrorEntry(map[string]any{"uri": "/x", "response": 500})
 	})

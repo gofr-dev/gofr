@@ -3,9 +3,11 @@ package remotelogger
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +22,9 @@ const (
 	colorYellow = 220 // For client errors (4xx)
 	colorRed    = 202 // For server errors (5xx)
 )
+
+// errUnknownLogLevel is returned when the remote endpoint sends a non-empty logLevel that is not a known level name.
+var errUnknownLogLevel = errors.New("unknown remote log level")
 
 // httpDebugMsg represents a structured HTTP debug log entry.
 // It implements PrettyPrint for colored output and json.Marshaler for JSON logs.
@@ -186,6 +191,9 @@ type remoteLogger struct {
 	levelFetchInterval time.Duration
 	mu                 sync.RWMutex
 	currentLevel       logging.Level
+	// lastUnknownLevel is the last unknown-level error already warned about, so a persistent
+	// bad value is reported once rather than on every poll. Guarded by mu.
+	lastUnknownLevel string
 	// enabler is the embedded logger's LogEnabled, resolved once in New. nil
 	// when the embedded logger does not implement it.
 	enabler logEnabler
@@ -273,12 +281,19 @@ func (r *remoteLogger) UpdateLogLevel() {
 		r.mu.RUnlock()
 
 		newLevel, err := fetchAndUpdateLogLevel(remoteService, currentLevel)
+		if errors.Is(err, errUnknownLogLevel) {
+			r.warnUnknownLevelOnce(err)
+
+			return
+		}
+
 		if err != nil {
 			r.Warnf("Failed to fetch log level: %v", err)
 			return
 		}
 
 		r.mu.Lock()
+		r.lastUnknownLevel = ""
 
 		if r.currentLevel != newLevel {
 			oldLevel := r.currentLevel
@@ -318,6 +333,20 @@ func (r *remoteLogger) UpdateLogLevel() {
 
 	for range ticker.C {
 		checkAndUpdateLevel()
+	}
+}
+
+// warnUnknownLevelOnce warns about an unknown remote level once per distinct value.
+func (r *remoteLogger) warnUnknownLevelOnce(err error) {
+	msg := err.Error()
+
+	r.mu.Lock()
+	seen := r.lastUnknownLevel == msg
+	r.lastUnknownLevel = msg
+	r.mu.Unlock()
+
+	if !seen {
+		r.Warnf("Ignoring remote log level: %v", err)
 	}
 }
 
@@ -376,9 +405,15 @@ func fetchAndUpdateLogLevel(remoteService service.HTTP, currentLevel logging.Lev
 
 	logLevels := []string{"DEBUG", "INFO", "NOTICE", "WARN", "ERROR", "FATAL"}
 
-	if slices.Contains(logLevels, response.Data.Level) && response.Data.ServiceName != "" {
-		newLevel := logging.GetLevelFromString(response.Data.Level)
-		return newLevel, nil
+	lvl := strings.ToUpper(strings.TrimSpace(response.Data.Level))
+
+	switch {
+	case lvl == "":
+		return currentLevel, nil
+	case !slices.Contains(logLevels, lvl):
+		return currentLevel, fmt.Errorf("%w: %q", errUnknownLogLevel, response.Data.Level)
+	case response.Data.ServiceName != "":
+		return logging.GetLevelFromString(lvl), nil
 	}
 
 	return currentLevel, nil
