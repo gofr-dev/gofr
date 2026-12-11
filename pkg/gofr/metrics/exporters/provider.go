@@ -15,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/resource"
 	semconv "go.opentelemetry.io/otel/semconv/v1.17.0"
 
+	"gofr.dev/pkg/gofr/internal/redact"
 	"gofr.dev/pkg/gofr/version"
 )
 
@@ -243,7 +244,9 @@ func pushReader(ctx context.Context, cfg *Config, logger Logger) metricSdk.Reade
 
 	r, err := build(ctx, cfg, logger)
 	if err != nil {
-		logger.Errorf("failed to initialize %q metrics exporter: %v; using prometheus-only metrics", cfg.Exporter, err)
+		logger.Errorf("failed to initialize %q metrics exporter: %v; using prometheus-only metrics",
+			cfg.Exporter, redact.EndpointInError(err, cfg.Endpoint))
+
 		return nil
 	}
 
