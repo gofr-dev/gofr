@@ -23,9 +23,14 @@ The CORS middleware provides the following overridable configs:
 - `ACCESS_CONTROL_ALLOW_ORIGIN`: Set the allowed origin(s) for cross-origin requests. By default, it allows all origins (`*`).
   Supports comma-separated values for multiple origins (e.g., `https://app.example.com,https://admin.example.com`).
   When multiple origins are configured, the middleware dynamically matches the request's `Origin` header and responds
-  with the matched origin, adding a `Vary: Origin` header for correct HTTP caching.
+  with the matched origin. Whenever an allow-list (one or more explicit origins) is configured, every response carries
+  a `Vary: Origin` header, including responses to origins that are not allowed or requests with no `Origin` header, so
+  shared caches never serve one origin's response to another. With the wildcard (`*`) no `Vary` header is sent.
 - `ACCESS_CONTROL_ALLOW_HEADERS`: Define the allowed request headers (e.g., Authorization, Content-Type).
 - `ACCESS_CONTROL_ALLOW_CREDENTIALS`: Set to true to allow credentials (cookies, HTTP authentication) in requests.
+  Browsers reject credentialed responses whose allowed origin is `*`, so list explicit origins in
+  `ACCESS_CONTROL_ALLOW_ORIGIN`; GoFr logs a startup warning when credentials are `true` and the origin is unset or
+  contains `*`. The behavior is otherwise unchanged.
 - `ACCESS_CONTROL_EXPOSE_HEADERS`: Specify additional headers exposed to the client.
 - `ACCESS_CONTROL_MAX_AGE`: Set the maximum time (in seconds) for preflight request caching.
 

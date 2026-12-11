@@ -1,9 +1,11 @@
 package middleware
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"gofr.dev/pkg/gofr/config"
 	"gofr.dev/pkg/gofr/logging"
@@ -138,6 +140,60 @@ func TestGetConfigs_InvalidCORSValueIsDroppedAndLogged(t *testing.T) {
 			assert.Contains(t, logs, tc.value, "the warning must name the offending value")
 		})
 	}
+}
+
+type warnfRecorder struct {
+	logs []string
+}
+
+func (w *warnfRecorder) Warnf(format string, args ...any) {
+	w.logs = append(w.logs, fmt.Sprintf(format, args...))
+}
+
+// Browsers reject a credentialed response whose Allow-Origin is "*", so that combination
+// can never work; it is reported at startup rather than failing silently in the browser.
+func TestGetConfigs_CredentialsWithWildcardOriginWarns(t *testing.T) {
+	tests := []struct {
+		name     string
+		origin   string
+		wantWarn bool
+	}{
+		{"origin unset defaults to wildcard", "", true},
+		{"explicit wildcard", "*", true},
+		{"wildcard among explicit origins", "https://a.example.com, *", true},
+		{"explicit origin", "https://a.example.com", false},
+		{"explicit origin list", "https://a.example.com,https://b.example.com", false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			values := map[string]string{keyAccessControlAllowCredentials: "true"}
+			if tc.origin != "" {
+				values[keyAccessControlAllowOrigin] = tc.origin
+			}
+
+			rec := &warnfRecorder{}
+
+			GetConfigs(config.NewMockConfig(values), rec)
+
+			if !tc.wantWarn {
+				assert.Empty(t, rec.logs)
+
+				return
+			}
+
+			require.Len(t, rec.logs, 1)
+			assert.Contains(t, rec.logs[0], keyAccessControlAllowCredentials)
+		})
+	}
+}
+
+func TestGetConfigs_WildcardOriginWithoutCredentialsDoesNotWarn(t *testing.T) {
+	rec := &warnfRecorder{}
+
+	GetConfigs(config.NewMockConfig(map[string]string{keyAccessControlAllowOrigin: "*"}), rec)
+
+	assert.Empty(t, rec.logs)
 }
 
 func TestGetConfigs_InvalidCORSValueWithoutLogger(t *testing.T) {
