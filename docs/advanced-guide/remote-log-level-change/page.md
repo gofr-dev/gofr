@@ -50,7 +50,7 @@ The remote log level endpoint should return a JSON response in the following for
 ```
 
 - **serviceName:** Identifies the service for which log levels are configured.
-- **logLevel:** The new log level user want to set for the specified service.
+- **logLevel:** The new log level user want to set for the specified service. It is matched case-insensitively and must be one of `DEBUG`, `INFO`, `NOTICE`, `WARN`, `ERROR` or `FATAL`. An unknown value is ignored and a warning is logged once.
 
 GoFr parses this response and adjusts log levels based on the provided configurations.
 
