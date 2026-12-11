@@ -1469,3 +1469,107 @@ func createLargeJSON() []byte {
 
 	return jsonData
 }
+
+// TestConnection_ConcurrentWriteJSONAndWriteMessage checks WriteJSON and WriteMessage are serialized.
+// On the old code the promoted gorilla WriteJSON bypassed writeMutex (race / "concurrent write" panic).
+func TestConnection_ConcurrentWriteJSONAndWriteMessage(t *testing.T) {
+	const n = 20
+
+	server := setupWebSocketServer(t, func(wsConn *Connection) {
+		var wg sync.WaitGroup
+
+		for i := 0; i < n; i++ {
+			wg.Add(2)
+
+			go func() {
+				defer wg.Done()
+
+				assert.NoError(t, wsConn.WriteJSON(map[string]int{"a": 1}))
+			}()
+
+			go func() {
+				defer wg.Done()
+
+				assert.NoError(t, wsConn.WriteMessage(websocket.TextMessage, []byte("x")))
+			}()
+		}
+
+		wg.Wait()
+	})
+	defer server.Close()
+
+	conn, resp := connectToWebSocket(t, server.URL)
+	defer conn.Close()
+
+	if resp != nil {
+		resp.Body.Close()
+	}
+
+	for i := 0; i < 2*n; i++ {
+		_, _, err := conn.ReadMessage()
+		require.NoError(t, err)
+	}
+}
+
+// TestConnection_NextWriterHoldsLock checks a NextWriter writer blocks other writes until closed.
+// On the old code WriteMessage proceeded while the writer was open.
+func TestConnection_NextWriterHoldsLock(t *testing.T) {
+	ready := make(chan struct{})
+	release := make(chan struct{})
+	finished := make(chan struct{})
+
+	server := setupWebSocketServer(t, func(wsConn *Connection) {
+		defer close(finished)
+
+		w, err := wsConn.NextWriter(websocket.TextMessage)
+		if err != nil {
+			t.Errorf("NextWriter: %v", err)
+			return
+		}
+
+		done := make(chan struct{})
+
+		go func() {
+			defer close(done)
+
+			assert.NoError(t, wsConn.WriteMessage(websocket.TextMessage, []byte("second")))
+		}()
+
+		close(ready)
+		<-release
+
+		select {
+		case <-done:
+			t.Error("WriteMessage returned while NextWriter writer was open")
+		default:
+		}
+
+		_, err = w.Write([]byte("first"))
+		assert.NoError(t, err)
+		assert.NoError(t, w.Close())
+		_ = w.Close() // a second Close must not unlock twice (would panic: unlock of unlocked mutex)
+
+		<-done
+	})
+	defer server.Close()
+
+	conn, resp := connectToWebSocket(t, server.URL)
+	defer conn.Close()
+
+	if resp != nil {
+		resp.Body.Close()
+	}
+
+	<-ready
+	close(release)
+
+	_, msg, err := conn.ReadMessage()
+	require.NoError(t, err)
+	assert.Equal(t, "first", string(msg))
+
+	_, msg, err = conn.ReadMessage()
+	require.NoError(t, err)
+	assert.Equal(t, "second", string(msg))
+
+	<-finished
+}
