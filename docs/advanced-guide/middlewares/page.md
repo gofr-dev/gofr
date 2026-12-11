@@ -114,7 +114,7 @@ It uses a token bucket algorithm for smooth rate limiting with configurable burs
 - **Token Bucket Algorithm**: Allows smooth rate limiting with configurable burst capacity
 - **Per-IP Rate Limiting**: Each client IP gets its own rate limit (configurable)
 - **Health Check Exemption**: `/.well-known/alive` and `/.well-known/health` endpoints are automatically exempt
-- **Prometheus Metrics**: Track rate limit violations via `app_http_rate_limit_exceeded_total` counter
+- **Prometheus Metrics**: Track rate limit violations via `app_http_rate_limit_exceeded_total` counter, and requests let through because `MaxKeys` was reached via `app_http_rate_limit_max_keys_exceeded_total`
 - **429 Status Code**: Returns standard HTTP 429 (Too Many Requests) when limit is exceeded
 
 ### Configuration
@@ -160,6 +160,13 @@ func main() {
 > `MaxKeys` of `0` selects the default of 100000 keys. A negative `MaxKeys` does not disable the limiter: when GoFr
 > builds the default in-memory store it falls back to the same default of 100000 and logs the correction at `ERROR`
 > level. A custom `Store` is responsible for its own bound.
+>
+> **When `MaxKeys` is reached**: the default in-memory store stops tracking new clients and lets their requests
+> through **without rate limiting** until stale keys are removed (cleanup runs every 5 minutes and removes keys idle for
+> 10 minutes). Clients already tracked stay limited. Each such request increments
+> `app_http_rate_limit_max_keys_exceeded_total`, and the first one in each window is logged at `ERROR` level
+> (`rate limiter key limit N reached; ...`), so the log does not flood. Size `MaxKeys` for your client population and
+> alert on this counter.
 >
 > A disabled limiter is only reported once, at startup. A zero `app_http_rate_limit_exceeded_total` therefore does not
 > prove the limiter is active: check the startup logs, or call `Validate()` so a bad config never reaches production.

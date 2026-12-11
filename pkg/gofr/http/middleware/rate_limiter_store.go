@@ -29,6 +29,11 @@ type memoryRateLimiterStore struct {
 	cleanupOnce sync.Once
 	stopOnce    sync.Once
 	config      RateLimiterConfig // Store config for consistency
+
+	// onOverflow, when set, is called for every request let through because maxKeys was reached.
+	onOverflow func(ctx context.Context)
+	// overflowLogged lets the overflow hook log once per window; each cleanup pass starts a new window.
+	overflowLogged atomic.Bool
 }
 
 type limiterEntry struct {
@@ -60,7 +65,7 @@ func NewMemoryRateLimiterStore(config RateLimiterConfig) RateLimiterStore {
 }
 
 // Allow checks if a request should be allowed based on the rate limit.
-func (m *memoryRateLimiterStore) Allow(_ context.Context, key string, _ RateLimiterConfig) (bool, time.Duration, error) {
+func (m *memoryRateLimiterStore) Allow(ctx context.Context, key string, _ RateLimiterConfig) (bool, time.Duration, error) {
 	now := time.Now().Unix()
 
 	// Use stored config for consistency across all keys
@@ -86,7 +91,11 @@ func (m *memoryRateLimiterStore) Allow(_ context.Context, key string, _ RateLimi
 			// Exceeded max keys - remove the entry we just added and fail open
 			m.limiters.Delete(key)
 			atomic.AddInt64(&m.keyCount, -1)
-			// Fail open to prevent service denial
+			// Fail open to prevent service denial, but make the overflow visible
+			if m.onOverflow != nil {
+				m.onOverflow(ctx)
+			}
+
 			return true, 0, nil
 		}
 	}
@@ -170,7 +179,10 @@ func (m *memoryRateLimiterStore) StopCleanup() {
 }
 
 // cleanup removes stale limiters that haven't been accessed recently.
+// It also ends the current overflow window, so the next overflow is logged again.
 func (m *memoryRateLimiterStore) cleanup(staleThreshold time.Duration) {
+	defer m.overflowLogged.Store(false)
+
 	cutoff := time.Now().Unix() - int64(staleThreshold.Seconds())
 
 	m.limiters.Range(func(key, value any) bool {

@@ -167,7 +167,9 @@ func (o *rateLimiterOptions) logMaxKeysFallback(maxKeys int64) {
 
 // storeFor returns config.Store, or builds the default in-memory store when none is
 // provided. That store replaces a negative MaxKeys with its default, which is logged.
-func (o *rateLimiterOptions) storeFor(config RateLimiterConfig) RateLimiterStore {
+// When the default store reaches MaxKeys, new clients are let through; each such request is
+// counted in app_http_rate_limit_max_keys_exceeded_total and the first one per window is logged.
+func (o *rateLimiterOptions) storeFor(config RateLimiterConfig, m metrics) RateLimiterStore {
 	if config.Store != nil {
 		return config.Store
 	}
@@ -176,7 +178,20 @@ func (o *rateLimiterOptions) storeFor(config RateLimiterConfig) RateLimiterStore
 		o.logMaxKeysFallback(config.MaxKeys)
 	}
 
-	return NewMemoryRateLimiterStore(config)
+	store := NewMemoryRateLimiterStore(config).(*memoryRateLimiterStore)
+
+	store.onOverflow = func(ctx context.Context) {
+		if m != nil {
+			m.IncrementCounter(ctx, "app_http_rate_limit_max_keys_exceeded_total")
+		}
+
+		if store.overflowLogged.CompareAndSwap(false, true) {
+			o.errorLogger().Errorf("rate limiter key limit %d reached; "+
+				"new clients are not rate limited until stale keys are removed", store.maxKeys)
+		}
+	}
+
+	return store
 }
 
 // RateLimiter creates a middleware that limits requests based on the configuration.
@@ -198,7 +213,7 @@ func RateLimiter(config RateLimiterConfig, m metrics, opts ...RateLimiterOption)
 		return func(next http.Handler) http.Handler { return next }
 	}
 
-	config.Store = options.storeFor(config)
+	config.Store = options.storeFor(config, m)
 
 	// Start cleanup routine with context.Background().
 	// The cleanup goroutine runs for the application lifetime.
