@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -617,6 +618,33 @@ func TestClient_postJSON_ErrorBodyIsCapped(t *testing.T) {
 
 	require.ErrorIs(t, err, errUnexpectedStatus)
 	assert.LessOrEqual(t, body.read, int64(8192), "error body must not be read or drained past a small cap")
+	assert.True(t, body.closed)
+}
+
+func TestClient_post_RetriedResponseBodyIsCapped(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	body := &endlessBody{}
+
+	// A 429 is retried; its body must be discarded with a small cap, not read to the end. The
+	// following 400 is not retriable, so the call ends there.
+	svc := service.NewMockHTTP(ctrl)
+	gomock.InOrder(
+		svc.EXPECT().PostWithHeaders(gomock.Any(), chatCompletionsPath, gomock.Any(), gomock.Any(), gomock.Any()).
+			Return(&http.Response{
+				StatusCode: http.StatusTooManyRequests,
+				Header:     http.Header{"Retry-After": []string{"0"}},
+				Body:       body,
+			}, nil),
+		svc.EXPECT().PostWithHeaders(gomock.Any(), chatCompletionsPath, gomock.Any(), gomock.Any(), gomock.Any()).
+			Return(&http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader("bad"))}, nil),
+	)
+
+	c := &Client{Provider: OpenAI, svc: svc}
+
+	_, err := c.postJSON(t.Context(), chatCompletionsPath, []byte(`{}`))
+
+	require.ErrorIs(t, err, errUnexpectedStatus)
+	assert.LessOrEqual(t, body.read, int64(8192), "a retried response body must not be drained past a small cap")
 	assert.True(t, body.closed)
 }
 

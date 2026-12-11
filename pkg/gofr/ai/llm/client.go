@@ -629,11 +629,14 @@ func cloneHealth(h datasource.Health) datasource.Health {
 	return datasource.Health{Status: h.Status, Details: details}
 }
 
+// drain discards at most maxErrBodyLen bytes of the body and closes it, so a gateway answering a
+// retried request with an endless body cannot make the caller read without bound. A fully read
+// body is already at EOF, so the cap costs nothing on the success path.
 func drain(resp *http.Response) {
 	if resp == nil {
 		return
 	}
 
-	_, _ = io.Copy(io.Discard, resp.Body)
+	_, _ = io.CopyN(io.Discard, resp.Body, maxErrBodyLen)
 	_ = resp.Body.Close()
 }
