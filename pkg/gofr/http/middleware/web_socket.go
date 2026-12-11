@@ -22,6 +22,10 @@ import (
 // The hub key is a server-generated ID, never the client-supplied Sec-WebSocket-Key: a repeated
 // or missing key used to overwrite another client's connection (or the same empty key for all of
 // them) — also gofr#4635.
+//
+// Every upgraded connection gets wsManager.ReadLimit as its maximum incoming message size. Without
+// one, gorilla buffers a whole message in memory however large the client says it is, so a single
+// client could exhaust the server's memory (gofr#4767).
 func WSHandlerUpgrade(c *container.Container, wsManager *websocket.Manager) func(inner http.Handler) http.Handler {
 	return func(inner http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -32,6 +36,10 @@ func WSHandlerUpgrade(c *container.Container, wsManager *websocket.Manager) func
 					http.Error(w, "Could not open WebSocket connection", http.StatusBadRequest)
 
 					return
+				}
+
+				if wsManager.ReadLimit > 0 {
+					conn.SetReadLimit(wsManager.ReadLimit)
 				}
 
 				connID := uuid.New().String()

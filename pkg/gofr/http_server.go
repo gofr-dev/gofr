@@ -79,6 +79,11 @@ func newHTTPServer(c *container.Container, port int, middlewareConfigs middlewar
 
 	wsManager := websocket.New()
 
+	// A nil limit means WS_MAX_MESSAGE_BYTES is unset: keep the default.
+	if middlewareConfigs.WebSocketReadLimit != nil {
+		wsManager.ReadLimit = *middlewareConfigs.WebSocketReadLimit
+	}
+
 	metricsOpts := []middleware.MetricsOption{middleware.WithCardinalityLimit(middlewareConfigs.MetricsCardinalityLimit)}
 
 	// A nil limit means METRICS_UNMATCHED_LIMIT is unset: keep the default budget.

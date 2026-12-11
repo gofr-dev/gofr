@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"gofr.dev/pkg/gofr/container"
 	"gofr.dev/pkg/gofr/testutil"
 	gofrWebsocket "gofr.dev/pkg/gofr/websocket"
 )
@@ -509,4 +510,104 @@ func testUpgradeOnPlainRouteIsIgnored(t *testing.T) {
 	assert.Equal(t, "Received: Hello, WebSocket!", string(message))
 
 	require.NoError(t, ws.Close())
+}
+
+// startReadLimitApp runs an app whose websocket handler counts its calls and returns Bind errors,
+// and returns a connected client plus the call counter.
+func startReadLimitApp(t *testing.T) (*websocket.Conn, *atomic.Int32) {
+	t.Helper()
+
+	testutil.NewServerConfigs(t)
+
+	app := New()
+
+	server := httptest.NewServer(app.httpServer.router)
+	t.Cleanup(server.Close)
+
+	var calls atomic.Int32
+
+	app.WebSocket("/ws-limit", func(ctx *Context) (any, error) {
+		calls.Add(1)
+
+		var message string
+
+		if err := ctx.Bind(&message); err != nil {
+			return nil, err
+		}
+
+		return "ok:" + message, nil
+	})
+
+	go app.Run()
+
+	time.Sleep(100 * time.Millisecond)
+
+	ws, resp, err := websocket.DefaultDialer.Dial("ws"+server.URL[len("http"):]+"/ws-limit", nil)
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		resp.Body.Close()
+		ws.Close()
+	})
+
+	return ws, &calls
+}
+
+// Old code: no read limit is set (middleware/web_socket.go), so the whole message is buffered and the
+// client receives "ok:..." instead of a 1009 close.
+func Test_WebSocket_MessageOverDefaultLimitClosesConnection(t *testing.T) {
+	ws, calls := startReadLimitApp(t)
+
+	require.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(strings.Repeat("a", int(gofrWebsocket.DefaultReadLimit)+1))))
+
+	_, _, err := ws.ReadMessage()
+
+	var closeErr *websocket.CloseError
+
+	require.ErrorAs(t, err, &closeErr)
+	assert.Equal(t, websocket.CloseMessageTooBig, closeErr.Code)
+	assert.Equal(t, int32(1), calls.Load(), "the handler must stop after the read limit error, not re-read the connection")
+}
+
+// Old code: WS_MAX_MESSAGE_BYTES is ignored, so 17 bytes are accepted and "0" is not a distinct mode.
+func Test_WebSocket_MaxMessageBytesConfig(t *testing.T) {
+	t.Run("a lower limit closes an over-limit message", func(t *testing.T) {
+		t.Setenv("WS_MAX_MESSAGE_BYTES", "16")
+
+		ws, _ := startReadLimitApp(t)
+
+		require.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(strings.Repeat("a", 17))))
+
+		_, _, err := ws.ReadMessage()
+
+		var closeErr *websocket.CloseError
+
+		require.ErrorAs(t, err, &closeErr)
+		assert.Equal(t, websocket.CloseMessageTooBig, closeErr.Code)
+	})
+
+	t.Run("zero disables the limit", func(t *testing.T) {
+		t.Setenv("WS_MAX_MESSAGE_BYTES", "0")
+
+		ws, _ := startReadLimitApp(t)
+
+		body := strings.Repeat("a", int(gofrWebsocket.DefaultReadLimit)+1)
+
+		require.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(body)))
+
+		_, msg, err := ws.ReadMessage()
+
+		require.NoError(t, err)
+		assert.Equal(t, "ok:"+body, string(msg))
+	})
+}
+
+// Old code: the terminal set in handleWebSocketError excludes ErrReadLimit and ErrCloseSent, so the loop
+// re-reads a failed connection until gorilla panics.
+func TestHandleWebSocketError_ReadLimitIsTerminal(t *testing.T) {
+	c, _ := container.NewMockContainer(t)
+	ctx := &Context{Context: t.Context(), Container: c}
+
+	assert.True(t, handleWebSocketError(ctx, "x", websocket.ErrReadLimit))
+	assert.True(t, handleWebSocketError(ctx, "x", websocket.ErrCloseSent))
 }

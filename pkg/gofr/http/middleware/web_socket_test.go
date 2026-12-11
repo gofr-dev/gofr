@@ -4,7 +4,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
@@ -379,4 +381,71 @@ func TestWSHandlerUpgrade_Char_DuplicateSecWebSocketKey(t *testing.T) {
 
 	assert.Same(t, conn1, wsManager.GetWebsocketConnection(gotIDs[0]).Conn)
 	assert.Same(t, conn2, wsManager.GetWebsocketConnection(gotIDs[1]).Conn)
+}
+
+// TestWSHandlerUpgrade_AppliesReadLimit: old code (web_socket.go WSHandlerUpgrade) never calls
+// SetReadLimit, so the 9-byte read succeeds instead of failing with ErrReadLimit.
+func TestWSHandlerUpgrade_AppliesReadLimit(t *testing.T) {
+	tests := []struct {
+		name      string
+		size      int
+		wantLimit bool
+	}{
+		{name: "at the limit is read", size: 8},
+		{name: "over the limit is rejected", size: 9, wantLimit: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mockContainer, _ := container.NewMockContainer(t)
+
+			wsManager := gofrWebSocket.New()
+			wsManager.ReadLimit = 8
+
+			readErr := make(chan error, 1)
+
+			handler := WSHandlerUpgrade(mockContainer, wsManager)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				connID, _ := r.Context().Value(gofrWebSocket.WSConnectionKey).(string)
+				conn := wsManager.GetWebsocketConnection(connID)
+
+				_, _, err := conn.Conn.ReadMessage()
+				readErr <- err
+			}))
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				handler.ServeHTTP(w, withWebSocketRoute(r))
+			}))
+			defer server.Close()
+
+			wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
+
+			client, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+			require.NoError(t, err)
+
+			defer resp.Body.Close()
+			defer client.Close()
+
+			require.NoError(t, client.WriteMessage(websocket.TextMessage, []byte(strings.Repeat("a", tc.size))))
+
+			select {
+			case err := <-readErr:
+				if !tc.wantLimit {
+					require.NoError(t, err)
+
+					return
+				}
+
+				require.ErrorIs(t, err, websocket.ErrReadLimit)
+
+				_, _, err = client.ReadMessage()
+
+				var closeErr *websocket.CloseError
+
+				require.ErrorAs(t, err, &closeErr)
+				assert.Equal(t, websocket.CloseMessageTooBig, closeErr.Code)
+			case <-time.After(5 * time.Second):
+				t.Fatal("handler did not read the message")
+			}
+		})
+	}
 }

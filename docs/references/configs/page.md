@@ -269,6 +269,11 @@ This document lists all the configuration options supported by the GoFr framewor
 - KEY_FILE
 - Set the path to your PEM key file for the HTTPS server to establish a secure connection.
 
+---
+
+- WS_MAX_MESSAGE_BYTES
+- Set the largest incoming WebSocket message, in bytes. A larger message closes the connection with close code 1009. Defaults to 1048576 (1 MiB); set `0` for no limit. See [Message Size Limit](/docs/advanced-guide/websocket#message-size-limit).
+
 {% /table %}
 
 ### CORS

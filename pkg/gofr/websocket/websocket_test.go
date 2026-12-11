@@ -751,6 +751,7 @@ func TestManager_New(t *testing.T) {
 	assert.NotNil(t, manager.WebSocketUpgrader)
 	assert.NotNil(t, manager.WebSocketConnections)
 	assert.Empty(t, manager.WebSocketConnections)
+	assert.Equal(t, DefaultReadLimit, manager.ReadLimit)
 }
 
 // TestManager_ConnectionManagement tests connection management.
