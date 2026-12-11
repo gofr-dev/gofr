@@ -37,9 +37,10 @@ unchanged when it is already quoted or escaped: that covers `DB_HOST`, `DB_PORT`
 `DB_PASSWORD`, `DB_NAME` and `DB_SSL_MODE`. Keep the raw value in `.env` — a password such as
 `p@ss w0rd` or `ab\cd` works as it is.
 
-`DB_TLS_CA_CERT`, when set, is added to that connection string as `sslrootcert`, so the server
-certificate is checked against the CA file you name. With `DB_SSL_MODE=require`, setting it also
-makes the server certificate be checked against that CA.
+`DB_TLS_CA_CERT`, when set, is added to that connection string as `sslrootcert`, so with
+`DB_SSL_MODE=verify-ca` or `verify-full` the server certificate is checked against the CA file you
+name. With `DB_SSL_MODE=require` the certificate is also checked against it, but only if the file
+exists: a missing file is ignored in that mode, so check the path.
 
 For Supabase, GoFr used to lower `DB_SSL_MODE=verify-ca` and `verify-full` to `require`. It now
 keeps them. Supabase serves a certificate signed by its own CA, so with either mode set
