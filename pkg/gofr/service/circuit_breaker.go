@@ -32,7 +32,7 @@ var (
 
 // CircuitBreakerConfig holds the configuration for the circuitBreaker.
 type CircuitBreakerConfig struct {
-	Threshold int           // Threshold represents the max no of retry before switching the circuit breaker state.
+	Threshold int           // Threshold is the number of consecutive failures tolerated; the next failure opens the circuit.
 	Interval  time.Duration // Interval represents the time interval duration between hitting the HealthURL
 }
 
@@ -183,7 +183,7 @@ func (cb *circuitBreaker) resetCircuit() {
 	}
 }
 
-// handleFailure increments the failure count and opens the circuit if the threshold is reached.
+// handleFailure increments the failure count and opens the circuit once failures exceed the threshold.
 func (cb *circuitBreaker) handleFailure() {
 	cb.failureCount++
 	if cb.failureCount > cb.threshold {
