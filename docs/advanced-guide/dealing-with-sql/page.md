@@ -37,6 +37,16 @@ unchanged when it is already quoted or escaped: that covers `DB_HOST`, `DB_PORT`
 `DB_PASSWORD`, `DB_NAME` and `DB_SSL_MODE`. Keep the raw value in `.env` — a password such as
 `p@ss w0rd` or `ab\cd` works as it is.
 
+`DB_TLS_CA_CERT`, when set, is added to that connection string as `sslrootcert`, so the server
+certificate is checked against the CA file you name. With `DB_SSL_MODE=require`, setting it also
+makes the server certificate be checked against that CA.
+
+For Supabase, GoFr used to lower `DB_SSL_MODE=verify-ca` and `verify-full` to `require`. It now
+keeps them. Supabase serves a certificate signed by its own CA, so with either mode set
+`DB_TLS_CA_CERT` to Supabase's root certificate (download it from the database settings in the
+Supabase dashboard). Without it the connection fails with an `x509: certificate signed by unknown
+authority` error.
+
 ## Usage for SQLite
 To connect with SQLite, set `DB_DIALECT` to `sqlite` and `DB_NAME` to the name of your DB File. If the DB file already exists then it will be used otherwise a new one will be created.
 
