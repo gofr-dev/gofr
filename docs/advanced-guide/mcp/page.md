@@ -38,8 +38,10 @@ The input schema for each tool is derived from the route's path parameters.
 When a tool is called, its arguments are dispatched like a real request: path parameters fill the
 route and the remaining arguments become query values.
 
-A JSON response is returned to the agent as-is. Any other body (text, CSV, HTML, XML) is returned as plain
-text. A response larger than 4 MiB fails the call with "tool result exceeds 4 MiB".
+A JSON response is returned to the agent as-is. Any other text body (text, CSV, HTML, XML) is returned as a
+string: shown as plain text over MCP, and JSON-quoted if read through `ctx.LLM()`. A binary body (for example
+an image or PDF) fails the call, because it cannot be shown as text. A response larger than 4 MiB also fails
+the call. With `HIDE_INTERNAL_ERRORS` on, the client sees the generic error message instead of these reasons.
 
 ### Read-only
 

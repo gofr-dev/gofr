@@ -703,7 +703,7 @@ func TestLogGRPCEntry_WithSendMethod(t *testing.T) {
 		ID:           "test-id",
 		StartTime:    "2023-01-01T12:00:00Z",
 		ResponseTime: 100,
-		Method:       "/test.Service/Send",
+		Method:       "/test.Service/Stream/Send",
 		StatusCode:   0,
 	}
 

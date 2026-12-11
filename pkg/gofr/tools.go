@@ -12,6 +12,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gorilla/mux"
 
@@ -24,6 +25,7 @@ import (
 var (
 	errToolStatus         = errors.New("tool returned an error status")
 	errToolResultTooLarge = errors.New("tool result too large")
+	errToolResultNotText  = errors.New("tool result is not text")
 	errUnsafePathParam    = errors.New("unsafe path parameter")
 )
 
@@ -35,7 +37,8 @@ const (
 	// bodyKey is the tool argument that carries a QUERY request body (the query payload).
 	bodyKey = "body"
 
-	maxToolResponseBytes = 4 << 20 // cap a captured tool response at 4 MiB
+	bytesPerMiB          = 1 << 20
+	maxToolResponseBytes = 4 * bytesPerMiB // cap a captured tool response at 4 MiB
 )
 
 // registerTools builds the router-backed tool provider and installs it so both the MCP server and
@@ -123,11 +126,13 @@ func (rt *routerTools) Call(ctx context.Context, name string, args json.RawMessa
 
 	switch {
 	case len(body) > maxToolResponseBytes:
-		return ai.Result{}, fmt.Errorf("%w: tool %q result exceeds 4 MiB", errToolResultTooLarge, name)
+		return ai.Result{}, fmt.Errorf("%w: tool %q result exceeds %d MiB", errToolResultTooLarge, name, maxToolResponseBytes/bytesPerMiB)
 	case len(body) == 0:
 		return ai.NewResult(nil), nil
 	case json.Valid(body):
 		return ai.NewResult(json.RawMessage(body)), nil
+	case !utf8.Valid(body):
+		return ai.Result{}, fmt.Errorf("%w: tool %q", errToolResultNotText, name)
 	default:
 		return ai.NewResult(string(body)), nil
 	}

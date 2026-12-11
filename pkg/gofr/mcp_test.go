@@ -927,6 +927,17 @@ func TestRouterTools_Call_OversizeResultFails(t *testing.T) {
 	assert.Contains(t, err.Error(), "4 MiB")
 }
 
+func TestRouterTools_Call_BinaryResultFails(t *testing.T) {
+	app, rt := testRouterTools(t)
+	app.GET("/img", func(*Context) (any, error) {
+		return response.File{Content: []byte{0x89, 'P', 'N', 'G', 0xff, 0xfe}, ContentType: "image/png"}, nil
+	})
+
+	_, err := rt.Call(t.Context(), "get_img", nil)
+
+	require.ErrorIs(t, err, errToolResultNotText)
+}
+
 func TestRouterTools_Call_ResultAtCapSucceeds(t *testing.T) {
 	app, rt := testRouterTools(t)
 	app.GET("/cap", func(*Context) (any, error) {
