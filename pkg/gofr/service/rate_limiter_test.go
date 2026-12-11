@@ -3,12 +3,43 @@ package service
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"gofr.dev/pkg/gofr/logging"
 )
+
+// recordingStore records every key it is asked about.
+type recordingStore struct {
+	mu      sync.Mutex
+	allowed bool
+	keys    []string
+}
+
+func (r *recordingStore) Allow(_ context.Context, key string, _ RateLimiterConfig) (bool, time.Duration, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.keys = append(r.keys, key)
+
+	return r.allowed, time.Second, nil
+}
+
+func (*recordingStore) StartCleanup(_ context.Context) {}
+
+func (*recordingStore) StopCleanup() {}
+
+func (r *recordingStore) recorded() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return append([]string(nil), r.keys...)
+}
 
 type mockStore struct {
 	allowed    bool
@@ -254,4 +285,178 @@ func TestRateLimiter_MethodsDenied(t *testing.T) {
 			assert.False(t, gotResponse)
 		})
 	}
+}
+
+func TestRateLimiter_buildFullURL_WrappedService(t *testing.T) {
+	base := func() HTTP { return &httpService{url: "http://base.com/api"} }
+
+	tests := []struct {
+		name string
+		wrap func(HTTP) HTTP
+	}{
+		{"circuit breaker", func(h HTTP) HTTP { return &circuitBreaker{HTTP: h} }},
+		{"retry", func(h HTTP) HTTP { return &retryProvider{HTTP: h} }},
+		{"auth provider", func(h HTTP) HTTP { return &authProvider{HTTP: h} }},
+		{"default headers", func(h HTTP) HTTP { return &customHeader{HTTP: h} }},
+		{"health", func(h HTTP) HTTP { return &customHealthService{HTTP: h} }},
+		{"file token", func(h HTTP) HTTP { return &fileTokenDecorator{HTTP: h} }},
+		{"nested rate limiter", func(h HTTP) HTTP { return &rateLimiter{HTTP: h} }},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rl := &rateLimiter{HTTP: tc.wrap(base())}
+
+			assert.Equal(t, "http://base.com/api/foo", rl.buildFullURL("foo"))
+		})
+	}
+}
+
+func TestNewHTTPService_RateLimiterKeyIndependentOfOptionOrder(t *testing.T) {
+	const want = "http://orders:8000"
+
+	tests := []struct {
+		name string
+		opts func(rl Options) []Options
+	}{
+		{"rate limiter first", func(rl Options) []Options { return []Options{rl} }},
+		{"after circuit breaker", func(rl Options) []Options {
+			return []Options{&CircuitBreakerConfig{Threshold: 1, Interval: time.Second}, rl}
+		}},
+		{"after retry", func(rl Options) []Options { return []Options{&RetryConfig{MaxRetries: 1}, rl} }},
+		{"after default headers", func(rl Options) []Options {
+			return []Options{&DefaultHeaders{Headers: map[string]string{"X-A": "b"}}, rl}
+		}},
+		{"after basic auth", func(rl Options) []Options {
+			return []Options{&BasicAuthConfig{UserName: "u", Password: "p"}, rl}
+		}},
+		{"after health config", func(rl Options) []Options {
+			return []Options{&HealthConfig{HealthEndpoint: "health"}, rl}
+		}},
+		{"after circuit breaker and retry", func(rl Options) []Options {
+			return []Options{&CircuitBreakerConfig{Threshold: 1, Interval: time.Second}, &RetryConfig{MaxRetries: 1}, rl}
+		}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &recordingStore{allowed: false}
+			rl := &RateLimiterConfig{Requests: 1, Window: time.Second, Burst: 1, Store: store}
+
+			svc := NewHTTPService(want, logging.NewMockLogger(logging.ERROR), nil, tc.opts(rl)...)
+
+			resp, err := svc.Get(t.Context(), "items", nil)
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+
+			var rlErr *RateLimitError
+
+			require.ErrorAs(t, err, &rlErr)
+			assert.Equal(t, want, rlErr.ServiceKey)
+			assert.Equal(t, []string{want}, store.recorded())
+		})
+	}
+}
+
+func TestNewHTTPService_RateLimiter_UnparsableAddressDoesNotPanic(t *testing.T) {
+	cb := &CircuitBreakerConfig{Threshold: 1, Interval: time.Second}
+	newRL := func() *RateLimiterConfig {
+		return &RateLimiterConfig{Requests: 1, Window: time.Second, Burst: 1}
+	}
+
+	tests := []struct {
+		name string
+		opts func() []Options
+	}{
+		{"after circuit breaker", func() []Options { return []Options{cb, newRL()} }},
+		{"rate limiter first", func() []Options { return []Options{newRL(), cb} }},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := NewHTTPService("http://exa mple.com", logging.NewMockLogger(logging.ERROR), nil, tc.opts()...)
+
+			var err error
+
+			require.NotPanics(t, func() {
+				resp, getErr := svc.Get(t.Context(), "x", nil)
+				if resp != nil {
+					_ = resp.Body.Close()
+				}
+
+				err = getErr
+			})
+
+			require.Error(t, err)
+		})
+	}
+}
+
+func newOKServer(t *testing.T) *httptest.Server {
+	t.Helper()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	return srv
+}
+
+func getRLStatus(t *testing.T, svc HTTP) (int, error) {
+	t.Helper()
+
+	resp, err := svc.Get(t.Context(), "", nil)
+	if err != nil {
+		return 0, err
+	}
+
+	defer resp.Body.Close()
+
+	return resp.StatusCode, nil
+}
+
+func TestRateLimiter_SharedStoreKeepsServicesApart(t *testing.T) {
+	srvA, srvB := newOKServer(t), newOKServer(t)
+	shared := NewLocalRateLimiterStore()
+	t.Cleanup(shared.StopCleanup)
+
+	newSvc := func(url string) HTTP {
+		return NewHTTPService(url, logging.NewMockLogger(logging.ERROR), nil,
+			&CircuitBreakerConfig{Threshold: 1, Interval: time.Second},
+			&RateLimiterConfig{Requests: 1, Window: time.Second, Burst: 1, Store: shared})
+	}
+
+	a, b := newSvc(srvA.URL), newSvc(srvB.URL)
+
+	status, err := getRLStatus(t, a)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, status)
+
+	status, err = getRLStatus(t, b)
+	require.NoError(t, err, "service B must not be limited by calls to service A")
+	assert.Equal(t, http.StatusOK, status)
+}
+
+func TestRateLimiter_ReusedConfigPointerKeepsServicesApart(t *testing.T) {
+	srvA, srvB := newOKServer(t), newOKServer(t)
+	cfg := &RateLimiterConfig{Requests: 1, Window: time.Second, Burst: 1}
+
+	newSvc := func(url string) HTTP {
+		return NewHTTPService(url, logging.NewMockLogger(logging.ERROR), nil,
+			&CircuitBreakerConfig{Threshold: 1, Interval: time.Second}, cfg)
+	}
+
+	a, b := newSvc(srvA.URL), newSvc(srvB.URL)
+
+	t.Cleanup(cfg.Store.StopCleanup)
+
+	status, err := getRLStatus(t, a)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, status)
+
+	status, err = getRLStatus(t, b)
+	require.NoError(t, err, "service B must not be limited by calls to service A")
+	assert.Equal(t, http.StatusOK, status)
 }
