@@ -1483,20 +1483,26 @@ func Test_OpenTSDBWriteMigrationsAtomically_FileMode(t *testing.T) {
 	}
 
 	testCases := []struct {
-		desc     string
-		existing os.FileMode
-		want     os.FileMode
-	}{
-		{desc: "keeps the existing file mode", existing: 0600, want: 0600},
-		{desc: "defaults a new file to 0644", want: defaultMigrationFilePerm},
-	}
+		desc  string
+		setup func(t *testing.T, filePath string)
+		want  os.FileMode
+	}{{
+		desc: "keeps the existing file mode",
+		setup: func(t *testing.T, filePath string) {
+			require.NoError(t, os.WriteFile(filePath, []byte("[]"), 0o640))
+			require.NoError(t, os.Chmod(filePath, 0o640))
+		},
+		want: 0o640,
+	}, {
+		desc: "defaults a new file to 0644",
+		want: defaultMigrationFilePerm,
+	}}
 
 	for _, tc := range testCases {
 		t.Run(tc.desc, func(t *testing.T) {
 			filePath := filepath.Join(t.TempDir(), "migrations.json")
-			if tc.existing != 0 {
-				require.NoError(t, os.WriteFile(filePath, []byte("[]"), tc.existing))
-				require.NoError(t, os.Chmod(filePath, tc.existing))
+			if tc.setup != nil {
+				tc.setup(t, filePath)
 			}
 
 			om := &openTSDBMigrator{filePath: filePath}
@@ -1507,6 +1513,32 @@ func Test_OpenTSDBWriteMigrationsAtomically_FileMode(t *testing.T) {
 			assert.Equal(t, tc.want, info.Mode().Perm())
 		})
 	}
+}
+
+func Test_OpenTSDBCreateEmptyMigrationFile_Concurrent(t *testing.T) {
+	filePath := filepath.Join(t.TempDir(), "migrations.json")
+	const instances = 8
+	mockContainer, _ := container.NewMockContainer(t)
+
+	var wg sync.WaitGroup
+	errs := make([]error, instances)
+	for i := 0; i < instances; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			om := &openTSDBMigrator{filePath: filePath}
+			errs[i] = om.createEmptyMigrationFile(mockContainer)
+		}(i)
+	}
+	wg.Wait()
+
+	for i := range errs {
+		require.NoError(t, errs[i], "instance %d", i)
+	}
+
+	data, err := os.ReadFile(filePath)
+	require.NoError(t, err)
+	assert.Equal(t, "[]", string(data))
 }
 
 func Test_OpenTSDBCommitMigration_Errors(t *testing.T) {
