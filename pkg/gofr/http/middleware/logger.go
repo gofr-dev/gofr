@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/trace"
+
+	"gofr.dev/pkg/gofr/internal/jsonenc"
 )
 
 var errHijackNotSupported = errors.New("response writer does not support hijacking")
@@ -107,6 +109,58 @@ type RequestLog struct {
 	IP           string `json:"ip,omitempty"`
 	URI          string `json:"uri,omitempty"`
 	Response     int    `json:"response,omitempty"`
+}
+
+// AppendJSON appends rl as encoding/json encodes it: declared field order, every field omitted when
+// zero. It lets the logger write the request log line without reflection; the logging package finds
+// it through an interface, so the two packages do not import each other. A reflective test fails if
+// a field is added to RequestLog without being handled here.
+func (rl *RequestLog) AppendJSON(b []byte) []byte {
+	if rl == nil {
+		return append(b, "null"...)
+	}
+
+	b = append(b, '{')
+	n := len(b)
+
+	b = appendStringField(b, n, "trace_id", rl.TraceID)
+	b = appendStringField(b, n, "span_id", rl.SpanID)
+	b = appendStringField(b, n, "start_time", rl.StartTime)
+
+	if rl.ResponseTime != 0 {
+		b = jsonenc.AppendInt(appendKey(b, n, "response_time"), rl.ResponseTime)
+	}
+
+	b = appendStringField(b, n, "method", rl.Method)
+	b = appendStringField(b, n, "user_agent", rl.UserAgent)
+	b = appendStringField(b, n, "ip", rl.IP)
+	b = appendStringField(b, n, "uri", rl.URI)
+
+	if rl.Response != 0 {
+		b = jsonenc.AppendInt(appendKey(b, n, "response"), int64(rl.Response))
+	}
+
+	return append(b, '}')
+}
+
+// appendKey writes `"key":`, preceded by a comma unless b is still just past the opening brace at n.
+func appendKey(b []byte, n int, key string) []byte {
+	if len(b) > n {
+		b = append(b, ',')
+	}
+
+	b = append(b, '"')
+	b = append(b, key...)
+
+	return append(b, '"', ':')
+}
+
+func appendStringField(b []byte, n int, key, v string) []byte {
+	if v == "" {
+		return b
+	}
+
+	return jsonenc.AppendString(appendKey(b, n, key), v)
 }
 
 // zeroTraceID is the canonical 32-zero string the W3C trace-context
