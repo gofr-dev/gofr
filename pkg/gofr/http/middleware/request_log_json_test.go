@@ -10,11 +10,11 @@ import (
 )
 
 // stdJSON is what encoding/json writes for rl.
-func stdJSON(t testing.TB, rl *RequestLog) string {
-	t.Helper()
+func stdJSON(tb testing.TB, rl *RequestLog) string {
+	tb.Helper()
 
 	b, err := json.Marshal(rl)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 
 	return string(b)
 }
