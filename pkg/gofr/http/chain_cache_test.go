@@ -445,6 +445,7 @@ func TestMuxChainCacheOrderIsPreserved(t *testing.T) {
 		return func(inner http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				order = append(order, name)
+
 				inner.ServeHTTP(w, req)
 			})
 		}
@@ -491,7 +492,7 @@ func TestMuxChainCacheKeepsRouteContext(t *testing.T) {
 			tmpl, _ = route.GetPathTemplate()
 		}
 
-		_, _ = w.Write([]byte(mux.Vars(req)["id"] + "|" + tmpl))
+		_, _ = w.Write([]byte(mux.Vars(req)["id"] + "|" + tmpl)) //nolint:gosec // test handler echoing its own path parameter.
 	}))
 
 	for _, id := range []string{"1", "2", "3"} {
