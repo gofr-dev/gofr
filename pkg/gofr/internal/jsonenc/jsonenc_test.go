@@ -10,12 +10,12 @@ import (
 )
 
 // stdString is what encoding/json's Encoder writes for s, minus the trailing newline.
-func stdString(t testing.TB, s string) string {
-	t.Helper()
+func stdString(tb testing.TB, s string) string {
+	tb.Helper()
 
 	var buf bytes.Buffer
 
-	require.NoError(t, json.NewEncoder(&buf).Encode(s))
+	require.NoError(tb, json.NewEncoder(&buf).Encode(s))
 
 	return string(bytes.TrimSuffix(buf.Bytes(), []byte("\n")))
 }

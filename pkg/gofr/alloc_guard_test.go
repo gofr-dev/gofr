@@ -36,8 +36,8 @@ func TestAppRequestAllocationsDoNotRegress(t *testing.T) {
 		staticGET float64
 		jsonPOST  float64
 	}{
-		{matcher: gofrHTTP.MatcherMux, staticGET: 26, jsonPOST: 34},
-		{matcher: gofrHTTP.MatcherTrie, staticGET: 19, jsonPOST: 27},
+		{matcher: gofrHTTP.MatcherMux, staticGET: 23, jsonPOST: 31},
+		{matcher: gofrHTTP.MatcherTrie, staticGET: 16, jsonPOST: 24},
 	}
 
 	for _, tc := range tests {

@@ -27,12 +27,14 @@ import (
 const (
 	// allocsOriginalEngine is the original engine, used up to Go 1.26 (and on later
 	// Go with GOEXPERIMENT=nojsonv2).
-	allocsOriginalEngine = 8
-	// allocsJSONv2 is json/v2, the engine from Go 1.27. It is one more than the
-	// original, all of it inside encoding/json: json/v2 copies values to the heap to
-	// make them addressable (twice per entry, where the original engine allocated
-	// once in time.Time.MarshalJSON). The middleware's own allocations are unchanged.
-	allocsJSONv2 = 9
+	//
+	// The request log line no longer goes through encoding/json (RequestLog.AppendJSON),
+	// so the engines no longer differ here; only the json/v2 count is measured by CI.
+	allocsOriginalEngine = 6
+	// allocsJSONv2 is json/v2, the engine from Go 1.27. Before the request log line
+	// bypassed encoding/json it was one more than the original, all of it inside
+	// encoding/json.
+	allocsJSONv2 = 6
 )
 
 // pinnedRequestLogAllocs returns the exact allocation count for the encoding/json

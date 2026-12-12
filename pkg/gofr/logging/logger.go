@@ -277,7 +277,8 @@ func appendableTime(t time.Time) bool {
 func writeAppended(out io.Writer, entry *logEntry, msg jsonAppender) {
 	bp, _ := lineBufPool.Get().(*[]byte)
 
-	b := append((*bp)[:0], `{"level":`...)
+	b := (*bp)[:0]
+	b = append(b, `{"level":`...)
 	b = jsonenc.AppendString(b, entry.Level.String())
 	b = append(b, `,"time":"`...)
 	b = entry.Time.AppendFormat(b, time.RFC3339Nano)
