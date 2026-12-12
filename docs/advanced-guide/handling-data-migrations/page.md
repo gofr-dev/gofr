@@ -206,7 +206,7 @@ To fix it, give the skipped migration a new key above the last applied one (for 
 
 ## Multi-Instance Deployments
 
-When running multiple instances of your application (e.g., in Kubernetes or Docker Swarm), GoFr automatically coordinates migrations to ensure only one instance runs them at a time.
+When running multiple instances of your application (e.g., in Kubernetes or Docker Swarm), only one instance should run the migrations. Migrations take a lock only when SQL, Redis, MongoDB or Oracle is configured. With any other datasource, migrations run without a lock, so run a single instance in that case.
 
 ### How It Works
 
@@ -225,6 +225,20 @@ When running multiple instances of your application (e.g., in Kubernetes or Dock
 - Uses `SETNX` with TTL
 - Lock TTL: 15 seconds  
 - Heartbeat: Refreshes every 5 seconds for long migrations
+
+**MongoDB:**
+- Uses a lock document in the `gofr_migration_locks` collection
+- Lock TTL: 15 seconds
+- Heartbeat: Refreshes every 5 seconds for long migrations
+
+**Oracle:**
+- Uses a dedicated `gofr_migration_locks` table
+- Lock TTL: 15 seconds
+- Heartbeat: Refreshes every 5 seconds for long migrations
+
+**Everything else (Cassandra, ScyllaDB, ClickHouse, ArangoDB, Dgraph, Elasticsearch, SurrealDB, Pub/Sub, OpenTSDB):**
+- No distributed lock. OpenTSDB keeps its migration records in a local JSON file.
+- Only safe when a single instance runs at a time. With several instances on a shared working directory, each one may run the same `UP` migration.
 
 **Retry Behavior:**
 - Max retries: Indefinite (pods wait until migration is complete)
