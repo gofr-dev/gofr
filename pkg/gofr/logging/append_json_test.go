@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // appendedMsg is a message that offers AppendJSON, standing in for the middleware's RequestLog (the
@@ -26,7 +27,7 @@ func (m *appendedMsg) AppendJSON(dst []byte) []byte {
 // Test_WriteAppended_MatchesEncodeJSON pins the hand-assembled envelope to the line encodeJSON writes
 // for the same entry: level names, time zones and fractional seconds, the version, the newline.
 func Test_WriteAppended_MatchesEncodeJSON(t *testing.T) {
-	zones := []*time.Location{time.UTC, time.FixedZone("IST", 5*3600+30*60), time.FixedZone("NST", -(3*3600 + 30*60))}
+	zones := []*time.Location{time.UTC, time.FixedZone("UTC+5:30", 5*3600+30*60), time.FixedZone("UTC-3:30", -(3*3600 + 30*60))}
 	times := []time.Time{
 		time.Date(2024, 3, 1, 12, 34, 56, 0, time.UTC),
 		time.Date(2024, 3, 1, 12, 34, 56, 123456789, time.UTC),
@@ -65,7 +66,7 @@ func Test_AppendableTime_RejectsWhatMarshalJSONRejects(t *testing.T) {
 	} {
 		_, err := tm.MarshalJSON()
 
-		assert.Error(t, err)
+		require.Error(t, err)
 		assert.False(t, appendableTime(tm), "%s", tm)
 	}
 }
@@ -80,7 +81,7 @@ func Test_LogEntry_UsesAppenderAndFallsBack(t *testing.T) {
 
 	var viaAppender wireLog
 
-	assert.NoError(t, json.Unmarshal(buf.Bytes(), &viaAppender))
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &viaAppender))
 	assert.Equal(t, "INFO", viaAppender.Level)
 	assert.Equal(t, map[string]any{"uri": "/x", "response": float64(201)}, viaAppender.Message)
 	assert.Equal(t, byte('\n'), buf.Bytes()[buf.Len()-1])
@@ -90,6 +91,6 @@ func Test_LogEntry_UsesAppenderAndFallsBack(t *testing.T) {
 
 	var generic wireLog
 
-	assert.NoError(t, json.Unmarshal(buf.Bytes(), &generic))
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &generic))
 	assert.Equal(t, map[string]any{"k": "v"}, generic.Message)
 }

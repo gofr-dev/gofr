@@ -35,7 +35,7 @@ func AppendString(dst []byte, s string) []byte {
 		b := s[i]
 
 		if b < utf8.RuneSelf {
-			if b >= 0x20 && b != '"' && b != '\\' && b != '<' && b != '>' && b != '&' {
+			if !needsEscape(b) {
 				i++
 
 				continue
@@ -79,6 +79,12 @@ func AppendString(dst []byte, s string) []byte {
 	return append(dst, '"')
 }
 
+// needsEscape reports whether the ASCII byte b is escaped: control characters, the quote, the
+// backslash, and the HTML characters encoding/json escapes by default.
+func needsEscape(b byte) bool {
+	return b < ' ' || b == '"' || b == '\\' || b == '<' || b == '>' || b == '&'
+}
+
 func appendEscapedASCII(dst []byte, b byte) []byte {
 	switch b {
 	case '\\', '"':
@@ -100,5 +106,7 @@ func appendEscapedASCII(dst []byte, b byte) []byte {
 
 // AppendInt appends v in decimal, as encoding/json writes an integer.
 func AppendInt(dst []byte, v int64) []byte {
-	return strconv.AppendInt(dst, v, 10)
+	const decimal = 10
+
+	return strconv.AppendInt(dst, v, decimal)
 }
