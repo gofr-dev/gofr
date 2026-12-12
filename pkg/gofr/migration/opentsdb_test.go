@@ -1386,7 +1386,7 @@ func Test_OpenTSDBFileSystemErrors(t *testing.T) {
 			call: func(om *openTSDBMigrator, c *container.Container) error {
 				return om.createEmptyMigrationFile(c)
 			},
-			expErrMsg: "failed to create migration file",
+			expErrMsg: "failed to create temporary file",
 		},
 		{
 			desc:     "load migrations open error",

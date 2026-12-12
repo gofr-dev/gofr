@@ -94,24 +94,47 @@ func (om *openTSDBMigrator) validateExistingFile(c *container.Container) error {
 }
 
 // createEmptyMigrationFile creates a new empty migration file.
+// It writes "[]" to a temporary file in the same directory and links it
+// into place with os.Link, so concurrent instances never observe an
+// empty file. If the target already exists (another instance created it),
+// that is treated as success.
 func (om *openTSDBMigrator) createEmptyMigrationFile(c *container.Container) error {
-	f, err := os.Create(om.filePath)
+	tmpFile, err := os.CreateTemp(filepath.Dir(om.filePath), ".gofr_migrations-*.tmp")
 	if err != nil {
-		return fmt.Errorf("failed to create migration file: %w", err)
+		return fmt.Errorf("failed to create temporary file: %w", err)
 	}
 
-	if f == nil {
-		return errNilFileHandle
-	}
+	tmpFilePath := tmpFile.Name()
 
 	defer func() {
-		if cerr := f.Close(); cerr != nil {
-			c.Debugf("Error closing migration file: %v", cerr)
-		}
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpFilePath) // Clean up temp file
 	}()
 
-	if _, err = f.WriteString("[]"); err != nil {
+	// Write "[]" to the temp file.
+	if _, err := tmpFile.WriteString("[]"); err != nil {
 		return fmt.Errorf("failed to initialize migration file: %w", err)
+	}
+
+	// os.CreateTemp creates the file with 0600; give it the default
+	// migration file mode.
+	if err := tmpFile.Chmod(defaultMigrationFilePerm); err != nil {
+		return fmt.Errorf("failed to set temporary file permissions: %w", err)
+	}
+
+	// Close the temp file first: Windows cannot rename a file that is still open
+	if err := tmpFile.Close(); err != nil {
+		return fmt.Errorf("failed to close temporary file: %w", err)
+	}
+
+	// Link the temp file into place. os.Link fails if the target already
+	// exists; treat that as success because another instance already
+	// created the migration file.
+	if err := os.Link(tmpFilePath, om.filePath); err != nil {
+		if os.IsExist(err) {
+			return nil
+		}
+		return fmt.Errorf("failed to create migration file: %w", err)
 	}
 
 	c.Debugf("Created new migration file: %s", om.filePath)
