@@ -184,12 +184,26 @@ func normalizePath(r *http.Request) {
 //
 // Anything the trie does not match is handed to mux's own ServeHTTP rather than
 // resolved here — see the comment on that call for why.
+//
+// A handler panic skips the return of the RouteMatch to the pool; it is then simply collected.
 func (rou *Router) serveTrie(w http.ResponseWriter, r *http.Request) {
-	var match mux.RouteMatch
+	// Pooled: a local RouteMatch escapes to the heap through Match on every request.
+	// serveMatched finishes with it before returning; the request keeps the Vars map and the
+	// route, not the RouteMatch, so it is safe to reuse once cleared.
+	match, _ := matchPool.Get().(*mux.RouteMatch)
+	if match == nil {
+		match = &mux.RouteMatch{}
+	}
 
-	if rou.index().match(r, &match) && match.Handler != nil {
-		rou.serveMatched(w, r, &match)
+	matched := rou.index().match(r, match) && match.Handler != nil
+	if matched {
+		rou.serveMatched(w, r, match)
+	}
 
+	*match = mux.RouteMatch{}
+	matchPool.Put(match)
+
+	if matched {
 		return
 	}
 
@@ -219,6 +233,9 @@ func (rou *Router) serveTrie(w http.ResponseWriter, r *http.Request) {
 	// every path and method, so the trie always has a candidate that matches.
 	rou.Router.ServeHTTP(w, r)
 }
+
+// matchPool holds the RouteMatch values serveTrie fills.
+var matchPool sync.Pool
 
 // index returns the route index, building it on first use from the routes registered so far. See
 // the idx field for why a one-time build is sound.

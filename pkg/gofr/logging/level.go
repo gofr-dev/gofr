@@ -2,8 +2,17 @@
 package logging
 
 import (
-	"bytes"
 	"strings"
+)
+
+// Quoted JSON forms of the level names, returned by MarshalJSON.
+var (
+	jsonDEBUG  = []byte(`"DEBUG"`)
+	jsonINFO   = []byte(`"INFO"`)
+	jsonNOTICE = []byte(`"NOTICE"`)
+	jsonWARN   = []byte(`"WARN"`)
+	jsonERROR  = []byte(`"ERROR"`)
+	jsonFATAL  = []byte(`"FATAL"`)
 )
 
 // Level represents different logging levels.
@@ -64,12 +73,27 @@ func (l Level) color() uint {
 	}
 }
 
+// MarshalJSON returns the quoted level name. The bytes are precomputed, one per level: building a
+// buffer here cost an allocation on every log line. Callers must not modify the returned slice;
+// encoding/json copies a Marshaler's output, and the capacity is capped so an append cannot write
+// into the shared array.
 func (l Level) MarshalJSON() ([]byte, error) {
-	buffer := bytes.NewBufferString(`"`)
-	buffer.WriteString(l.String())
-	buffer.WriteString(`"`)
-
-	return buffer.Bytes(), nil
+	switch l {
+	case DEBUG:
+		return jsonDEBUG[:len(jsonDEBUG):len(jsonDEBUG)], nil
+	case INFO:
+		return jsonINFO[:len(jsonINFO):len(jsonINFO)], nil
+	case NOTICE:
+		return jsonNOTICE[:len(jsonNOTICE):len(jsonNOTICE)], nil
+	case WARN:
+		return jsonWARN[:len(jsonWARN):len(jsonWARN)], nil
+	case ERROR:
+		return jsonERROR[:len(jsonERROR):len(jsonERROR)], nil
+	case FATAL:
+		return jsonFATAL[:len(jsonFATAL):len(jsonFATAL)], nil
+	default:
+		return []byte(`""`), nil
+	}
 }
 
 // GetLevelFromString converts a string to a logging level.

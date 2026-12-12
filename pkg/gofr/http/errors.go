@@ -2,8 +2,8 @@
 package http
 
 import (
-	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"gofr.dev/pkg/gofr/logging"
@@ -22,7 +22,7 @@ type ErrorEntityNotFound struct {
 
 func (e ErrorEntityNotFound) Error() string {
 	// For ex: "No entity found with id: 2"
-	return fmt.Sprintf("No entity found with %s: %s", e.Name, e.Value)
+	return "No entity found with " + e.Name + ": " + e.Value
 }
 
 func (ErrorEntityNotFound) StatusCode() int {
@@ -54,7 +54,7 @@ type ErrorInvalidParam struct {
 }
 
 func (e ErrorInvalidParam) Error() string {
-	return fmt.Sprintf("'%d' invalid parameter(s): %s", len(e.Params), strings.Join(e.Params, ", "))
+	return "'" + strconv.Itoa(len(e.Params)) + "' invalid parameter(s): " + strings.Join(e.Params, ", ")
 }
 
 func (ErrorInvalidParam) StatusCode() int {
@@ -77,7 +77,7 @@ func (e ErrorUnsupportedMediaType) Error() string {
 		return "unsupported media type"
 	}
 
-	return fmt.Sprintf("unsupported media type: %s", e.ContentType)
+	return "unsupported media type: " + e.ContentType
 }
 
 func (ErrorUnsupportedMediaType) StatusCode() int {
@@ -94,7 +94,7 @@ type ErrorMissingParam struct {
 }
 
 func (e ErrorMissingParam) Error() string {
-	return fmt.Sprintf("'%d' missing parameter(s): %s", len(e.Params), strings.Join(e.Params, ", "))
+	return "'" + strconv.Itoa(len(e.Params)) + "' missing parameter(s): " + strings.Join(e.Params, ", ")
 }
 
 func (ErrorMissingParam) LogLevel() logging.Level {
@@ -172,7 +172,7 @@ type ErrorServiceUnavailable struct {
 
 func (e ErrorServiceUnavailable) Error() string {
 	if e.ErrorMessage != "" && e.Dependency != "" {
-		return fmt.Sprintf("Service unavailable due to error: %v from dependency %v", e.ErrorMessage, e.Dependency)
+		return "Service unavailable due to error: " + e.ErrorMessage + " from dependency " + e.Dependency
 	}
 
 	return http.StatusText(http.StatusServiceUnavailable)
