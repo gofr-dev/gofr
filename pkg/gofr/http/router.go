@@ -235,6 +235,8 @@ func (rou *Router) serveTrie(w http.ResponseWriter, r *http.Request) {
 }
 
 // matchPool holds the RouteMatch values serveTrie fills.
+//
+//nolint:gochecknoglobals // a pool is process-wide by nature.
 var matchPool sync.Pool
 
 // index returns the route index, building it on first use from the routes registered so far. See

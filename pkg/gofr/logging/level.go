@@ -6,6 +6,8 @@ import (
 )
 
 // Quoted JSON forms of the level names, returned by MarshalJSON.
+//
+//nolint:gochecknoglobals // read-only, shared so MarshalJSON allocates nothing per log line.
 var (
 	jsonDEBUG  = []byte(`"DEBUG"`)
 	jsonINFO   = []byte(`"INFO"`)
