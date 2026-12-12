@@ -38,7 +38,8 @@ func TestTrieRequestAllocationsDoNotRegress(t *testing.T) {
 	//
 	// 6 since the trie stores the matched *mux.Route in the request context instead
 	// of its template string: a pointer fits in the interface, a string is boxed.
-	const wantAllocs = 6
+	// 5 since serveTrie takes its mux.RouteMatch from a pool instead of the heap.
+	const wantAllocs = 5
 
 	r := NewRouter()
 	// Five middlewares, because that is what newHTTPServer installs and because the

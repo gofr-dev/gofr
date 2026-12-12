@@ -1,7 +1,6 @@
 package http
 
 import (
-	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -124,8 +123,6 @@ func TestBind_BodyCanBeBoundTwice(t *testing.T) {
 }
 
 func TestBind_ReadErrorIsReturned(t *testing.T) {
-	errBoom := errors.New("boom")
-
 	for _, cl := range []int64{-1, 5} {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody)
 		req.Body = io.NopCloser(iotest.ErrReader(errBoom))
