@@ -104,6 +104,10 @@ func main() {
 }
 ```
 
+> **Note:** Register every middleware before `app.Run()`. GoFr builds each route's middleware chain once, when the route
+> first serves a request, and reuses it. A middleware registered after a route has already served a request does not
+> apply to that route (GoFr logs an error when this happens).
+
 ## Rate Limiter Middleware in GoFr
 
 GoFr provides a built-in rate limiter middleware to protect your API from abuse and ensure fair resource distribution. 
