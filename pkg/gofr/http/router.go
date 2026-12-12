@@ -64,8 +64,8 @@ type Router struct {
 	idx      *routeIndex
 	buildIdx sync.Once
 	// mws mirrors the middleware chain registered via Use, so the trie matcher
-	// can apply it itself when it bypasses mux's ServeHTTP. In mux mode it is
-	// unused (mux owns the chain) but kept in sync, costing nothing.
+	// can apply it itself when it bypasses mux's ServeHTTP. In mux mode applyChain,
+	// the single middleware registered with mux, applies it.
 	//
 	// Invariant: every middleware MUST be registered through (*Router).Use (or
 	// UseMiddleware, which calls it). A direct call to the embedded
@@ -99,6 +99,10 @@ type Router struct {
 	// installed and never changes. Only those may use the chain cache.
 	own sync.Map
 
+	// adapterInstalled records that applyChain, the only middleware GoFr registers on the embedded
+	// mux.Router, is in place. See applyChain.
+	adapterInstalled bool
+
 	// cached reports whether any chain has been memoized yet, which is to say
 	// whether the lifecycle assumption above has started to bite. It exists so
 	// Use can say so rather than leaving a middleware silently not running.
@@ -121,7 +125,61 @@ func NewRouter() *Router {
 		useTrie:          strings.EqualFold(os.Getenv(RouterEnvVar), MatcherTrie),
 	}
 
+	// Installed up front, not on the first Use, so a route that serves before any middleware is
+	// registered is memoized (with an empty chain) exactly as the trie matcher does.
+	r.installAdapter()
+
 	return r
+}
+
+// ownedHandler is the handler Add installs on a route GoFr owns. Being a pointer it identifies the
+// route's handler to applyChain, which gorilla calls with the handler alone and no route, and it
+// memoizes the route's composed middleware chain: gorilla applies every middleware on every
+// request, which allocated one closure per middleware (and an otel.Tracer lookup) each time.
+type ownedHandler struct {
+	http.Handler
+
+	once  sync.Once
+	chain http.Handler
+}
+
+// Unwrap returns the handler the route was registered with.
+func (o *ownedHandler) Unwrap() http.Handler { return o.Handler }
+
+// chainWith returns the route's composed chain, building it on first use. sync.Once makes
+// concurrent first requests build it once.
+func (o *ownedHandler) chainWith(mws []mux.MiddlewareFunc) http.Handler {
+	o.once.Do(func() { o.chain = composeMiddleware(mws, o.Handler) })
+
+	return o.chain
+}
+
+// installAdapter registers applyChain on the embedded mux.Router, once.
+func (rou *Router) installAdapter() {
+	if rou.adapterInstalled {
+		return
+	}
+
+	rou.adapterInstalled = true
+	rou.Router.Use(rou.applyChain)
+}
+
+// applyChain is the only middleware registered on the embedded mux.Router; the middlewares given to
+// Use are applied by it from rou.mws, in registration order. gorilla calls it once per matched
+// request. A route GoFr owns reuses its memoized chain; any other handler -- a route registered
+// straight on the embedded mux.Router, or one a subrouter wrapped afresh for this request -- is
+// composed per request, since only the owned handler is known never to change (see chainFor).
+func (rou *Router) applyChain(h http.Handler) http.Handler {
+	o, ok := h.(*ownedHandler)
+	if !ok {
+		return composeMiddleware(rou.mws, h)
+	}
+
+	if !rou.cached.Load() {
+		rou.cached.Store(true)
+	}
+
+	return o.chainWith(rou.mws)
 }
 
 // ServeHTTP implements [http.Handler] interface with path normalization.
@@ -318,14 +376,14 @@ func (rou *Router) chainFor(route *mux.Route, h http.Handler) http.Handler {
 }
 
 // Use registers mux middlewares. It records them in GoFr's own chain — so the
-// trie matcher can apply them when it bypasses mux's ServeHTTP — and delegates
-// to the embedded mux router, leaving the default (mux) path unchanged. It
+// trie matcher can apply them when it bypasses mux's ServeHTTP, and mux mode
+// applies them through applyChain, which memoizes the chain per route. It
 // shadows mux.Router.Use for calls made on *Router.
 func (rou *Router) Use(mwf ...mux.MiddlewareFunc) {
 	rou.reportLateRegistration(len(mwf))
 
 	rou.mws = append(rou.mws, mwf...)
-	rou.Router.Use(mwf...)
+	rou.installAdapter()
 }
 
 // UseLogger gives the router somewhere to report a late middleware registration.
@@ -337,25 +395,24 @@ func (rou *Router) UseLogger(l logging.Logger) {
 
 // reportLateRegistration turns a silent misconfiguration into a logged one.
 //
-// Memoizing the chain per route makes registration order load-bearing in trie
-// mode: a middleware registered after a route has served does not appear in that
+// Memoizing the chain per route makes registration order load-bearing under
+// either matcher: a middleware registered after a route has served does not appear in that
 // route's cached chain and simply never runs for it, with nothing anywhere
 // saying so. GoFr registers everything before Run, so this cannot fire from
 // framework code -- it fires for an application that reached the router itself,
 // which is exactly the case that used to debug badly.
 //
 // It is an error rather than a panic because the router may already be serving
-// traffic, and it is trie-only: in mux mode the chain is composed per request, so
-// a late registration takes effect and there is nothing to report. The atomic
-// read costs nothing against a call made a handful of times at startup.
+// traffic. It applies under both matchers: mux mode memoizes the chain too. The
+// atomic read costs nothing against a call made a handful of times at startup.
 func (rou *Router) reportLateRegistration(n int) {
-	if n == 0 || !rou.useTrie || !rou.cached.Load() || rou.logger == nil {
+	if n == 0 || !rou.cached.Load() || rou.logger == nil {
 		return
 	}
 
 	rou.logger.Errorf("%d middleware(s) registered after the router began serving: they will NOT run "+
-		"for any route that has already been requested, because %s memoises each route's chain. "+
-		"Register every middleware before starting the server.", n, RouterEnvVar)
+		"for any route that has already been requested, because the router memoises each route's chain. "+
+		"Register every middleware before starting the server.", n)
 }
 
 // Matcher reports which route matcher this router uses: MatcherTrie for the
@@ -458,7 +515,7 @@ func (rou *Router) Add(method, pattern string, handler http.Handler) {
 		methods = append(methods, http.MethodHead)
 	}
 
-	rou.markOwned(rou.Router.NewRoute().Methods(methods...).Path(pattern).Handler(handler))
+	rou.markOwned(rou.Router.NewRoute().Methods(methods...).Path(pattern).Handler(&ownedHandler{Handler: handler}))
 }
 
 // markOwned records a route whose handler is the one GoFr installed and never
@@ -576,7 +633,8 @@ func (rou *Router) AddStaticFiles(logger logging.Logger, endpoint, dirName strin
 	handler := cfg.staticHandler()
 
 	if endpoint == "/" {
-		rou.markOwned(rou.Router.NewRoute().PathPrefix(endpoint).Handler(http.StripPrefix(endpoint, handler)))
+		rou.markOwned(rou.Router.NewRoute().PathPrefix(endpoint).
+			Handler(&ownedHandler{Handler: http.StripPrefix(endpoint, handler)}))
 
 		logger.Logf("registered static files at endpoint %v from directory %v", endpoint, absDir)
 
@@ -588,8 +646,10 @@ func (rou *Router) AddStaticFiles(logger logging.Logger, endpoint, dirName strin
 	// unrouted: ServeHTTP normalizes with path.Clean, which drops the trailing slash, so a request
 	// for "/static/" arrives as "/static" and matches neither the prefix nor anything else. Register
 	// the bare endpoint as an exact path to serve it.
-	rou.markOwned(rou.Router.NewRoute().Path(endpoint).Handler(http.StripPrefix(endpoint, handler)))
-	rou.markOwned(rou.Router.NewRoute().PathPrefix(endpoint + "/").Handler(http.StripPrefix(endpoint+"/", handler)))
+	rou.markOwned(rou.Router.NewRoute().Path(endpoint).
+		Handler(&ownedHandler{Handler: http.StripPrefix(endpoint, handler)}))
+	rou.markOwned(rou.Router.NewRoute().PathPrefix(endpoint + "/").
+		Handler(&ownedHandler{Handler: http.StripPrefix(endpoint+"/", handler)}))
 
 	logger.Logf("registered static files at endpoint %v from directory %v", endpoint+"/", absDir)
 }
