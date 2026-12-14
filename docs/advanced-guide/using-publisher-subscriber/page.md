@@ -261,24 +261,31 @@ MQTT_PUBLISH_RETAINED=false  // publish with the retain flag, so the broker keep
 > Use `MQTT_PUBLISH_RETAINED` instead. If either key is `true`, messages are retained.
 >
 > A retained message is delivered to every subscriber that connects later, including a GoFr app subscribed to the same topic,
-> so its handler runs on the last message again after each restart or reconnect. Keep handlers idempotent; a redelivered retained
-> message has the metadata key `retained` set to `"true"`, so a handler can skip it (see the example below).
+> so its handler runs on the last message again after each restart or reconnect. Keep handlers idempotent, for example by
+> de-duplicating on a business key such as an order ID.
+>
+> Do not skip a message only because its `retained` metadata is `"true"`. GoFr connects with a clean session, so a message
+> published while the app was down reaches it only as the retained copy, and a new instance receives a retained message it has
+> never handled. Skipping it would drop that message.
 >
 > Turning the key off does not remove messages already retained. To remove one, publish an empty message to the topic with the
 > retain flag set, for example `mosquitto_pub -t <topic> -r -n`, or `Publish` an empty message while `MQTT_PUBLISH_RETAINED=true`.
-> Current subscribers receive that empty message.
+> Current subscribers receive that empty message, so handlers should ignore an empty payload.
 
-To skip a redelivered retained message in a handler, read the message metadata:
+A handler can read the message and its metadata like this:
 
 ```go
 app.Subscribe("order-status", func(ctx *gofr.Context) error {
-	if msg, ok := ctx.Request.(*pubsub.Message); ok {
-		if meta, ok := msg.MetaData.(map[string]string); ok && meta["retained"] == "true" {
-			return nil
-		}
+	msg, ok := ctx.Request.(*pubsub.Message)
+	if !ok || len(msg.Value) == 0 {
+		return nil // clearing a retained message sends an empty payload
 	}
 
-	// handle the message
+	if meta, ok := msg.MetaData.(map[string]string); ok && meta["retained"] == "true" {
+		ctx.Logger.Debugf("received the retained copy of a message on %s", msg.Topic)
+	}
+
+	// handle the message idempotently, for example keyed by order ID
 	return nil
 })
 ```

@@ -54,16 +54,22 @@ func TestMQTT_New(t *testing.T) {
 		Port:             1883,
 		QoS:              0,
 		Order:            false,
-		RetrieveRetained: false,
+		RetrieveRetained: true,
 	}
 
-	out := testutil.StderrOutputForFunc(func() {
-		mockLogger := logging.NewMockLogger(logging.ERROR)
-		client = New(&conf, mockLogger, nil)
+	var errOut string
+
+	out := testutil.StdoutOutputForFunc(func() {
+		errOut = testutil.StderrOutputForFunc(func() {
+			mockLogger := logging.NewMockLogger(logging.WARN)
+			client = New(&conf, mockLogger, nil)
+		})
 	})
 
 	assert.NotNil(t, client.Client)
-	assert.Contains(t, out, "could not connect to MQTT")
+	assert.Contains(t, errOut, "could not connect to MQTT")
+	assert.Contains(t, out, "MQTT_RETRIEVE_RETAINED (Config.RetrieveRetained) is deprecated",
+		"New must log the deprecation warning for the deprecated key")
 }
 
 // TestMQTT_EmptyConfigs test the scenario where configs are not provided and
