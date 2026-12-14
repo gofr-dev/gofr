@@ -102,7 +102,7 @@ type skipDefaultHealthChecks struct{}
 // default (which matches every call Health makes) would otherwise win over the test's own.
 // With the option, the test must set an expectation for each of the three, as it does for
 // every other datasource.
-func WithoutDefaultHealthChecks() options { //nolint:revive // returns an unexported type like the other options.
+func WithoutDefaultHealthChecks() options {
 	return func(*Container, *gomock.Controller) any {
 		return skipDefaultHealthChecks{}
 	}
