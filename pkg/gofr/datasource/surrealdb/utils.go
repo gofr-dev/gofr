@@ -12,10 +12,31 @@ import (
 
 var rgx = regexp.MustCompile(`\s+`)
 
-// quoteIdent wraps name in backticks so SurrealDB reads it as one identifier, whatever characters or
-// reserved words it contains. Names that cannot be quoted safely (empty, or holding a backtick, a backslash
-// or a NUL byte) are rejected, because a backslash would escape the closing backtick.
+// SurrealDB's own identifier quotes, U+27E8 and U+27E9.
+const (
+	identOpen  = "⟨"
+	identClose = "⟩"
+)
+
+// bareIdent returns the name SurrealDB used when name was pasted into a statement unquoted: surrounding
+// whitespace is dropped, and a name wrapped in SurrealDB's angle brackets is unwrapped. Without this, quoting
+// would turn those into different names. Whitespace inside the brackets is kept, as SurrealDB keeps it.
+func bareIdent(name string) string {
+	name = strings.TrimSpace(name)
+
+	if len(name) >= len(identOpen)+len(identClose) && strings.HasPrefix(name, identOpen) && strings.HasSuffix(name, identClose) {
+		return name[len(identOpen) : len(name)-len(identClose)]
+	}
+
+	return name
+}
+
+// quoteIdent wraps name, as bareIdent reads it, in backticks so SurrealDB reads it as one identifier, whatever
+// characters or reserved words it contains. Names that cannot be quoted safely (empty, or holding a backtick,
+// a backslash or a NUL byte) are rejected, because a backslash would escape the closing backtick.
 func quoteIdent(name string) (string, error) {
+	name = bareIdent(name)
+
 	if name == "" || strings.ContainsAny(name, "`\\\x00") {
 		return "", fmt.Errorf("%w: %q", errInvalidIdentifier, name)
 	}

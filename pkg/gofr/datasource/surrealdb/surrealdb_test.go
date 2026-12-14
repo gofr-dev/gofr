@@ -921,10 +921,40 @@ func Test_NamespaceAndDatabaseOperations_QuoteName(t *testing.T) {
 	}
 }
 
+// Test_NamespaceAndDatabaseOperations_KeepTodaysName checks that a name SurrealDB already read one way before
+// quoting (surrounding spaces ignored, angle brackets as its own identifier quotes) still targets the same
+// namespace or database. Quoting the raw input would make the spaces or the brackets part of the name.
+func Test_NamespaceAndDatabaseOperations_KeepTodaysName(t *testing.T) {
+	tests := []struct {
+		name string
+		want string
+	}{
+		{name: "  tenant ", want: "`tenant`"},
+		{name: "⟨tenant-1⟩", want: "`tenant-1`"},
+		{name: " ⟨tenant-1⟩\n", want: "`tenant-1`"},
+	}
+
+	for _, op := range nameOperations() {
+		for _, tc := range tests {
+			t.Run(op.desc+"/"+strconv.Quote(tc.name), func(t *testing.T) {
+				m := newTestMocks(t)
+				expectOperationStats(m, "query", 1)
+				expectOperationStats(m, op.verb, 1)
+
+				db, queries := newRecordingDBWrapper(t, map[string]any{"query": queryReply(statusOK, nil)})
+				client := newTestClient(m, db)
+
+				require.NoError(t, op.run(client, t.Context(), tc.name))
+				assert.Equal(t, []string{op.statement + " " + tc.want + ";"}, *queries)
+			})
+		}
+	}
+}
+
 // Test_NamespaceAndDatabaseOperations_RejectInvalidName checks that names that cannot be quoted safely
 // fail before anything is sent. The old code sent them, and the fake server accepted them.
 func Test_NamespaceAndDatabaseOperations_RejectInvalidName(t *testing.T) {
-	names := []string{"", "a`b", `a\`, "a\x00b"}
+	names := []string{"", "   ", "⟨⟩", "a`b", `a\`, "a\x00b"}
 
 	for _, op := range nameOperations() {
 		for _, name := range names {
