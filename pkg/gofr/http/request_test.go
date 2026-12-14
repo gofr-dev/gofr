@@ -291,6 +291,21 @@ func TestBind_FormURLEncoded(t *testing.T) {
 	}
 }
 
+func TestBind_FormURLEncoded_PointerSlice(t *testing.T) {
+	req := NewRequest(httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/abc", strings.NewReader("ids=1,2,3")))
+	req.req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	x := struct {
+		IDs []*int `form:"ids"`
+	}{}
+
+	require.NoError(t, req.Bind(&x))
+	require.Len(t, x.IDs, 3)
+	assert.Equal(t, 1, *x.IDs[0])
+	assert.Equal(t, 2, *x.IDs[1])
+	assert.Equal(t, 3, *x.IDs[2])
+}
+
 func TestBind_BinaryOctetStream(t *testing.T) {
 	testCases := []struct {
 		name string

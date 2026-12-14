@@ -1424,11 +1424,12 @@ func (m *Mockmigrator) EXPECT() *MockmigratorMockRecorder {
 }
 
 // beginTransaction mocks base method.
-func (m *Mockmigrator) beginTransaction(c *container.Container) transactionData {
+func (m *Mockmigrator) beginTransaction(c *container.Container) (transactionData, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "beginTransaction", c)
 	ret0, _ := ret[0].(transactionData)
-	return ret0
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
 }
 
 // beginTransaction indicates an expected call of beginTransaction.

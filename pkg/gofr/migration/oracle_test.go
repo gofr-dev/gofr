@@ -13,6 +13,7 @@ import (
 
 	"gofr.dev/pkg/gofr/container"
 	"gofr.dev/pkg/gofr/logging"
+	"gofr.dev/pkg/gofr/testutil"
 )
 
 var (
@@ -731,6 +732,42 @@ func TestOracleMigrator_CommitMigration_Failures(t *testing.T) {
 	}
 }
 
+func TestOracleMigration_BeginError_DoesNotRunUP(t *testing.T) {
+	mockOracle, mockContainer := initializeOracleRunMocks(t)
+
+	var ran int
+
+	migrationMap := map[int64]Migrate{
+		1: {UP: func(Datasource) error { ran++; return nil }},
+	}
+
+	mockOracle.EXPECT().Exec(gomock.Any(), checkAndCreateOracleMigrationTable).Return(nil)
+	mockOracle.EXPECT().Exec(gomock.Any(), checkAndCreateOracleMigrationLocksTable).Return(nil)
+	mockOracle.EXPECT().Select(gomock.Any(), gomock.Any(), getOracleGoFrMigrationVersions).
+		DoAndReturn(func(_ context.Context, dest any, _ string, _ ...any) error {
+			results := dest.(*[]map[string]any)
+			*results = []map[string]any{}
+
+			return nil
+		}).Times(2)
+	mockOracle.EXPECT().Exec(gomock.Any(), deleteExpiredOracleLocks, gomock.Any()).Return(nil)
+	mockOracle.EXPECT().Exec(gomock.Any(), insertOracleLock, lockKey, gomock.Any(), gomock.Any()).Return(nil)
+	mockOracle.EXPECT().Begin().Return(nil, errOracleSystemError)
+	mockOracle.EXPECT().Exec(gomock.Any(), deleteOracleLock, lockKey, gomock.Any()).Return(nil)
+
+	var panicked any
+
+	logs := testutil.StdoutOutputForFunc(func() {
+		mockContainer.Logger = logging.NewMockLogger(logging.DEBUG)
+
+		panicked = runRecovering(func() { Run(migrationMap, mockContainer) })
+	})
+
+	assert.Nil(t, panicked)
+	assert.Zero(t, ran, "UP must not run when the transaction cannot be begun")
+	assert.Contains(t, logs, "aborted: could not begin transaction")
+}
+
 func TestOracleMigrator_BeginTransaction_Error(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	mockContainer, _ := container.NewMockContainer(t)
@@ -741,9 +778,47 @@ func TestOracleMigrator_BeginTransaction_Error(t *testing.T) {
 	m := oracleMigrator{Oracle: mockOracle, migrator: mockMigrator}
 
 	mockOracle.EXPECT().Begin().Return(nil, errOracleSystemError)
-	mockLogger.EXPECT().Errorf("unable to begin Oracle transaction: %v", errOracleSystemError)
 
-	td := m.beginTransaction(mockContainer)
+	td, err := m.beginTransaction(mockContainer)
 
+	require.ErrorIs(t, err, errOracleSystemError)
 	assert.Equal(t, transactionData{}, td)
+}
+
+func TestOracleMigrator_BeginTransaction_InnerErrorRollsBackOracleTx(t *testing.T) {
+	errInner := errInnerBegin
+
+	tests := []struct {
+		name        string
+		rollbackErr error
+	}{
+		{name: "rollback succeeds"},
+		{name: "rollback fails, original error is still returned", rollbackErr: errOracleSystemError},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			mockContainer, _ := container.NewMockContainer(t)
+			mockLogger := container.NewMockLogger(ctrl)
+			mockContainer.Logger = mockLogger
+			mockOracle := container.NewMockOracleDB(ctrl)
+			mockTx := container.NewMockOracleTx(ctrl)
+			mockMigrator := NewMockmigrator(ctrl)
+			m := oracleMigrator{Oracle: mockOracle, migrator: mockMigrator}
+
+			mockOracle.EXPECT().Begin().Return(mockTx, nil)
+			mockMigrator.EXPECT().beginTransaction(mockContainer).Return(transactionData{}, errInner)
+			mockTx.EXPECT().Rollback().Return(tc.rollbackErr)
+
+			if tc.rollbackErr != nil {
+				mockLogger.EXPECT().Errorf("unable to rollback Oracle transaction: %v", tc.rollbackErr)
+			}
+
+			td, err := m.beginTransaction(mockContainer)
+
+			require.ErrorIs(t, err, errInner)
+			assert.Equal(t, transactionData{}, td)
+		})
+	}
 }

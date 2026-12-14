@@ -157,7 +157,8 @@ func Test_CassandraCommitMigration(t *testing.T) {
 func Test_CassandraBeginTransaction(t *testing.T) {
 	logs := testutil.StdoutOutputForFunc(func() {
 		migratorWithCassandra, _, mockContainer := cassandraSetup(t)
-		migratorWithCassandra.beginTransaction(mockContainer)
+		_, err := migratorWithCassandra.beginTransaction(mockContainer)
+		require.NoError(t, err)
 	})
 
 	assert.Contains(t, logs, "cassandra migrator begin successfully")

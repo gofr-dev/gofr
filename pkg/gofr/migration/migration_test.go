@@ -870,7 +870,7 @@ func Test_acquireLockAndRun_SkippedMigrations(t *testing.T) {
 
 			mockMigrator.EXPECT().lock(gomock.Any(), gomock.Any(), mockContainer, gomock.Any()).Return(nil)
 			mockMigrator.EXPECT().getAppliedMigrations(mockContainer).Return(tc.applied, nil)
-			mockMigrator.EXPECT().beginTransaction(mockContainer).Return(transactionData{}).Times(len(tc.expRun))
+			mockMigrator.EXPECT().beginTransaction(mockContainer).Return(transactionData{}, nil).Times(len(tc.expRun))
 			mockMigrator.EXPECT().commitMigration(mockContainer, gomock.Any()).Return(nil).Times(len(tc.expRun))
 			mockMigrator.EXPECT().unlock(mockContainer, gomock.Any()).Return(nil)
 
@@ -981,10 +981,10 @@ func Test_runMigrations_LockRefreshFailure(t *testing.T) {
 		{
 			name: "lock lost after the transaction begins rolls back without running",
 			setup: func(m *Mockmigrator, cancel context.CancelFunc, ran *int) map[int64]Migrate {
-				m.EXPECT().beginTransaction(gomock.Any()).DoAndReturn(func(*container.Container) transactionData {
+				m.EXPECT().beginTransaction(gomock.Any()).DoAndReturn(func(*container.Container) (transactionData, error) {
 					cancel()
 
-					return transactionData{}
+					return transactionData{}, nil
 				})
 				m.EXPECT().rollback(gomock.Any(), gomock.Any())
 
@@ -995,7 +995,7 @@ func Test_runMigrations_LockRefreshFailure(t *testing.T) {
 		{
 			name: "lock lost during execution rolls back and does not commit",
 			setup: func(m *Mockmigrator, cancel context.CancelFunc, ran *int) map[int64]Migrate {
-				m.EXPECT().beginTransaction(gomock.Any()).Return(transactionData{})
+				m.EXPECT().beginTransaction(gomock.Any()).Return(transactionData{}, nil)
 				m.EXPECT().rollback(gomock.Any(), gomock.Any())
 
 				return map[int64]Migrate{1: {UP: func(Datasource) error { *ran++; cancel(); return nil }}}
@@ -1026,6 +1026,173 @@ func Test_runMigrations_LockRefreshFailure(t *testing.T) {
 
 			assert.Contains(t, logs, tc.expLog)
 			assert.Equal(t, tc.expRan, ran)
+		})
+	}
+}
+
+// runRecovering runs fn and returns the value it panicked with, if any, so a panic
+// escaping Run shows up as a failed assertion instead of crashing the test binary.
+func runRecovering(fn func()) (panicked any) {
+	defer func() { panicked = recover() }()
+
+	fn()
+
+	return nil
+}
+
+func TestRun_SQLBeginError_DoesNotRunUP(t *testing.T) {
+	mockContainer, mocks := container.NewMockContainer(t)
+
+	mockContainer.Redis = nil
+	mockContainer.Cassandra = nil
+	mockContainer.Clickhouse = nil
+	mockContainer.Mongo = nil
+	mockContainer.ArangoDB = nil
+	mockContainer.Elasticsearch = nil
+	mockContainer.Oracle = nil
+	mockContainer.PubSub = nil
+	mockContainer.DGraph = nil
+	mockContainer.SurrealDB = nil
+	mockContainer.OpenTSDB = nil
+	mockContainer.ScyllaDB = nil
+
+	var ran int
+
+	migrationMap := map[int64]Migrate{
+		1: {UP: func(Datasource) error { ran++; return nil }},
+	}
+
+	createMigrations := `CREATE TABLE IF NOT EXISTS gofr_migrations (
+    version BIGINT not null ,
+    method VARCHAR(4) not null ,
+    start_time TIMESTAMP not null ,
+    duration BIGINT,
+    constraint primary_key primary key (version, method)
+);`
+	createLocks := `CREATE TABLE IF NOT EXISTS gofr_migration_locks (
+    lock_key VARCHAR(64) PRIMARY KEY,
+    owner_id VARCHAR(64) NOT NULL,
+    expires_at TIMESTAMP NOT NULL
+);`
+
+	mocks.SQL.ExpectExec(createMigrations).WillReturnResult(sqlmock.NewResult(0, 0))
+	mocks.SQL.ExpectExec(createLocks).WillReturnResult(sqlmock.NewResult(0, 0))
+	mocks.SQL.ExpectQuery(getSQLGoFrMigrationVersions).WillReturnRows(sqlmock.NewRows([]string{"version"}))
+	mocks.SQL.ExpectExec("DELETE FROM gofr_migration_locks WHERE expires_at < ?").
+		WithArgs(sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 0))
+	mocks.SQL.ExpectExec("INSERT INTO gofr_migration_locks (lock_key, owner_id, expires_at) VALUES (?, ?, ?)").
+		WithArgs("gofr_migrations_lock", sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
+	mocks.SQL.ExpectQuery(getSQLGoFrMigrationVersions).WillReturnRows(sqlmock.NewRows([]string{"version"}))
+	mocks.SQL.ExpectBegin().WillReturnError(errBeginTx)
+	mocks.SQL.ExpectExec("DELETE FROM gofr_migration_locks WHERE lock_key = ? AND owner_id = ?").
+		WithArgs("gofr_migrations_lock", sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
+
+	var panicked any
+
+	logs := testutil.StdoutOutputForFunc(func() {
+		mockContainer.Logger = logging.NewMockLogger(logging.DEBUG)
+
+		panicked = runRecovering(func() { Run(migrationMap, mockContainer) })
+	})
+
+	assert.Nil(t, panicked, "Run must not panic when the transaction cannot be begun")
+	assert.Zero(t, ran, "UP must not run when the transaction cannot be begun")
+	assert.Contains(t, logs, "migration 1 aborted: could not begin transaction")
+	assert.Contains(t, logs, "failed to begin transaction")
+	require.NoError(t, mocks.SQL.ExpectationsWereMet())
+}
+
+func Test_runMigrations_OracleWrapsSQL_SQLBeginErrorRollsBackOracle(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockOracle := container.NewMockOracleDB(ctrl)
+	mockTx := container.NewMockOracleTx(ctrl)
+	mockContainer, mocks := container.NewMockContainer(t)
+
+	mocks.SQL.ExpectBegin().WillReturnError(errBeginTx)
+	mockOracle.EXPECT().Begin().Return(mockTx, nil)
+	mockTx.EXPECT().Rollback().Return(nil).Times(1)
+
+	mg := oracleMigrator{
+		Oracle:   mockOracle,
+		migrator: sqlMigrator{SQL: mockContainer.SQL, migrator: &Datasource{}},
+	}
+
+	var ran int
+
+	migrationMap := map[int64]Migrate{
+		1: {UP: func(Datasource) error { ran++; return nil }},
+	}
+
+	var panicked any
+
+	logs := testutil.StdoutOutputForFunc(func() {
+		mockContainer.Logger = logging.NewMockLogger(logging.DEBUG)
+
+		panicked = runRecovering(func() {
+			runMigrations(t.Context(), mockContainer, mg, &Datasource{}, migrationMap, []int64{1}, 0)
+		})
+	})
+
+	assert.Nil(t, panicked, "runMigrations must not panic when the transaction cannot be begun")
+	assert.Zero(t, ran, "UP must not run when the transaction cannot be begun")
+	assert.Contains(t, logs, "migration 1 aborted: could not begin transaction")
+}
+
+func Test_runMigrations_BeginError(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockMigrator := NewMockmigrator(ctrl)
+	mockContainer, _ := container.NewMockContainer(t)
+
+	mockMigrator.EXPECT().beginTransaction(gomock.Any()).Return(transactionData{}, errRandomDB)
+
+	var ran int
+
+	migrationMap := map[int64]Migrate{1: {UP: func(Datasource) error { ran++; return nil }}}
+
+	logs := testutil.StdoutOutputForFunc(func() {
+		mockContainer.Logger = logging.NewMockLogger(logging.DEBUG)
+
+		runMigrations(t.Context(), mockContainer, mockMigrator, &Datasource{}, migrationMap, []int64{1}, 0)
+	})
+
+	assert.Zero(t, ran)
+	assert.Contains(t, logs, "migration 1 aborted: could not begin transaction: "+errRandomDB.Error())
+}
+
+func Test_beginTransaction_PropagatesInnerError(t *testing.T) {
+	tests := []struct {
+		name string
+		wrap func(m migrator) migrator
+	}{
+		{"arango", func(m migrator) migrator { return arangoMigrator{migrator: m} }},
+		{"cassandra", func(m migrator) migrator { return cassandraMigrator{migrator: m} }},
+		{"clickhouse", func(m migrator) migrator { return clickHouseMigrator{migrator: m} }},
+		{"dgraph", func(m migrator) migrator { return dgraphMigrator{migrator: m} }},
+		{"elasticsearch", func(m migrator) migrator { return elasticsearchMigrator{migrator: m} }},
+		{"mongo", func(m migrator) migrator { return mongoMigrator{migrator: m} }},
+		{"opentsdb", func(m migrator) migrator { return &openTSDBMigrator{migrator: m} }},
+		{"pubsub", func(m migrator) migrator { return pubsubMigrator{migrator: m} }},
+		{"redis", func(m migrator) migrator { return redisMigrator{migrator: m} }},
+		{"scylla", func(m migrator) migrator { return scyllaMigrator{migrator: m} }},
+		{"surreal", func(m migrator) migrator { return surrealMigrator{migrator: m} }},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			inner := NewMockmigrator(ctrl)
+			mockContainer, mocks := container.NewMockContainer(t)
+
+			if tc.name == "redis" {
+				mocks.Redis.EXPECT().TxPipeline().Return(nil).AnyTimes()
+			}
+
+			inner.EXPECT().beginTransaction(mockContainer).Return(transactionData{}, errRandomDB)
+
+			data, err := tc.wrap(inner).beginTransaction(mockContainer)
+
+			require.ErrorIs(t, err, errRandomDB)
+			assert.Equal(t, transactionData{}, data)
 		})
 	}
 }
