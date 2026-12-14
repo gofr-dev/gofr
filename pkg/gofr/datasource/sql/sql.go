@@ -175,13 +175,11 @@ func NewSQL(configs config.Config, logger datasource.Logger, metrics Metrics) *D
 	dbConfig.connMaxLifetime = getConnDuration(connMaxLifetimeKey, configs, logger)
 	dbConfig.connMaxIdleTime = getConnDuration(connMaxIdleTimeKey, configs, logger)
 
-	// Without a host there is nothing to connect to: a DSN with an empty host makes the
-	// driver dial the local machine (mysql) or misparse the DSN (postgres), and the
-	// returned *DB would keep retrying in the background.
+	// An empty host means the database on the local machine: the mysql DSN becomes
+	// tcp(:port) and lib/pq reads host='' as localhost. HostName stays empty, so the DSN
+	// is the one earlier releases built and the drivers resolve the local address as before.
 	if dbConfig.Dialect != sqlite && dbConfig.HostName == "" {
-		logger.Errorf("connection to %s failed: host name is empty.", dbConfig.Dialect)
-
-		return nil
+		logger.Warnf("DB_HOST is not set, connecting to the %s database on the local machine", dbConfig.Dialect)
 	}
 
 	// Register MySQL TLS config if needed (BEFORE opening connection)
