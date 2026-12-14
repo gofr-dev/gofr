@@ -203,6 +203,17 @@ func TestFailWriter_CloseEmptyObjectNameError(t *testing.T) {
 	assert.ErrorIs(t, err, errEmptyObjectName)
 }
 
+// A write that cannot start is reported by Create itself, not only by the returned file's
+// Write and Close (#3146).
+func TestCreate_WriterStartErrorReturnsError(t *testing.T) {
+	fs := &file.CommonFileSystem{Provider: &storageAdapter{}}
+
+	f, err := fs.Create("")
+	require.ErrorIs(t, err, errEmptyObjectName)
+	require.NotNil(t, f)
+	require.ErrorIs(t, f.Close(), errEmptyObjectName)
+}
+
 func TestMockStorageProvider_NewReader_Success(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()

@@ -331,7 +331,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  DB_HOST
--  Hostname of the database server.
+-  Hostname of the database server. Optional: if it is empty for a networked dialect (mysql, postgres, cockroachdb, or supabase without SUPABASE_PROJECT_REF), GoFr logs a warning and connects to the database on the local machine. Not used by sqlite.
 
 ---
 

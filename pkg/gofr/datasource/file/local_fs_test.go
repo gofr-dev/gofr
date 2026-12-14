@@ -697,19 +697,19 @@ func TestLocalFileSystem_Create(t *testing.T) {
 
 	assert.Equal(t, "HELLO world", readTestFile(t, path))
 
-	// As before, a failed Create returns a nil error and a file whose Write and Close
-	// report the failure.
+	// A failed Create returns the error, together with a file whose Write and Close
+	// return it too, so code that ignores the error does not dereference a nil File.
 	writeTestFile(t, "parent", "a file")
 	require.NoError(t, os.Mkdir("dir", 0o755))
 
 	for _, name := range []string{filepath.Join("parent", "child.txt"), "dir"} {
 		f, err := fs.Create(name)
-		require.NoError(t, err, name)
+		require.Error(t, err, name)
 		require.NotNil(t, f, name)
 
 		_, writeErr := f.Write([]byte("x"))
-		require.Error(t, writeErr, name)
-		require.ErrorIs(t, f.Close(), writeErr, name)
+		require.ErrorIs(t, writeErr, err, name)
+		require.ErrorIs(t, f.Close(), err, name)
 	}
 }
 
