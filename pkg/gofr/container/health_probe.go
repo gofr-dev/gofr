@@ -26,11 +26,69 @@ type healthProbe struct {
 	timeout time.Duration
 	ttl     time.Duration
 
+	// strict and datasourceTimeout configure the report-only datasources (see
+	// checkReportOnlyDatasources). They are set before the probe is shared and never written again,
+	// so they are read without the lock like ttl and timeout.
+	strict            bool
+	datasourceTimeout time.Duration
+
 	// Guarded by mu.
 	mu       sync.RWMutex
 	result   map[string]any
 	storedAt time.Time
 	running  bool
+	inFlight map[string]bool
+}
+
+// isStrict reports whether a DOWN from a report-only datasource changes the overall status.
+func (p *healthProbe) isStrict() bool {
+	return p != nil && p.strict
+}
+
+// datasourceLimit is the time one report-only check may take; zero means no limit.
+func (p *healthProbe) datasourceLimit() time.Duration {
+	if p == nil {
+		return defaultDatasourceTimeout
+	}
+
+	return p.datasourceTimeout
+}
+
+// beginCheck claims the single in-flight slot of one report-only datasource, and reports false if
+// the previous check of that key has not returned yet. A check that outlives its time limit is
+// abandoned rather than canceled (ArangoDB ignores its context), so without this guard every probe
+// would leak one more goroutine against the same hung backend. A nil probe has no guard.
+func (p *healthProbe) beginCheck(key string) bool {
+	if p == nil {
+		return true
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.inFlight[key] {
+		return false
+	}
+
+	if p.inFlight == nil {
+		p.inFlight = make(map[string]bool)
+	}
+
+	p.inFlight[key] = true
+
+	return true
+}
+
+// endCheck releases the slot taken by beginCheck once the check has really returned.
+func (p *healthProbe) endCheck(key string) {
+	if p == nil {
+		return
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	delete(p.inFlight, key)
 }
 
 // beginRound reports whether a fresh round of checks may start, and claims the round if so.
@@ -81,7 +139,7 @@ func newHealthProbe(ttl, timeout time.Duration) *healthProbe {
 		timeout = 0
 	}
 
-	return &healthProbe{ttl: ttl, timeout: timeout}
+	return &healthProbe{ttl: ttl, timeout: timeout, datasourceTimeout: defaultDatasourceTimeout}
 }
 
 // get returns the stored map itself rather than a copy. Container.Health is its only caller and

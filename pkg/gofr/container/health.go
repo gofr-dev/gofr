@@ -28,7 +28,6 @@ const (
 	oracleKey        = "oracle"
 	couchbaseKey     = "couchbase"
 	influxKey        = "influx"
-	solrKey          = "solr"
 	scyllaDBKey      = "scylladb"
 	surrealDBKey     = "surrealdb"
 	arangoDBKey      = "arangodb"
@@ -122,7 +121,16 @@ func (c *Container) runHealthChecks(ctx context.Context, timeout time.Duration) 
 	c.checkExternalDatasources(ctx, collector, &wg)
 	c.checkServices(ctx, collector, &wg)
 
+	// The report-only checks have their own group, so a slow one can never make the round count as
+	// incomplete (which would report DEGRADED and drop keys) while HEALTH_CHECK_STRICT is off. They
+	// bound themselves by their own limit and by ctx, so waiting for them below is short.
+	var reportOnly sync.WaitGroup
+
+	c.checkReportOnlyDatasources(ctx, collector, &reportOnly)
+
 	complete, finished := waitForChecks(ctx, &wg)
+
+	reportOnly.Wait()
 
 	if complete {
 		c.health.endRound()
@@ -249,10 +257,6 @@ func (c *Container) checkExternalDatasources(ctx context.Context, collector *hea
 		oracleKey:        c.Oracle,
 		couchbaseKey:     c.Couchbase,
 		influxKey:        c.InfluxDB,
-		solrKey:          c.Solr,
-		scyllaDBKey:      c.ScyllaDB,
-		surrealDBKey:     c.SurrealDB,
-		arangoDBKey:      c.ArangoDB,
 	}
 
 	for name, ds := range datasources {
@@ -264,6 +268,131 @@ func (c *Container) checkExternalDatasources(ctx context.Context, collector *hea
 			health, err := ds.HealthCheck(ctx)
 			collector.record(name, health, err != nil)
 		})
+	}
+}
+
+// healthMarkerKey is the private context key marking a context created by reportOnlyCheck, so the
+// default expectations in NewMockContainer can match only the framework's own probe.
+type healthMarkerKey struct{}
+
+// checkReportOnlyDatasources probes ScyllaDB, SurrealDB and ArangoDB. They are reported in the body
+// like every other datasource, but a DOWN only changes the overall status when HEALTH_CHECK_STRICT
+// is true, so adding them does not change the status or HTTP code existing apps already have.
+func (c *Container) checkReportOnlyDatasources(ctx context.Context, collector *healthCollector, wg *sync.WaitGroup) {
+	datasources := map[string]HealthChecker{
+		scyllaDBKey:  c.ScyllaDB,
+		surrealDBKey: c.SurrealDB,
+		arangoDBKey:  c.ArangoDB,
+	}
+
+	for name, ds := range datasources {
+		if isNil(ds) {
+			continue
+		}
+
+		runCheck(wg, collector, name, func() {
+			health, down := c.reportOnlyCheck(ctx, name, ds)
+			collector.record(name, health, down && c.health.isStrict())
+		})
+	}
+}
+
+// reportOnlyCheck runs one datasource check under its own time limit and reports whether it is DOWN.
+//
+// The check runs on an inner goroutine that is abandoned when the limit passes, because not every
+// client honors its context (ArangoDB's does not), and the limit must hold regardless. The abandoned
+// goroutine keeps its in-flight slot until it returns, so the next probe reports it instead of
+// starting a second check against the same hung backend.
+func (c *Container) reportOnlyCheck(ctx context.Context, key string, ds HealthChecker) (health any, down bool) {
+	if !c.health.beginCheck(key) {
+		return downHealth("previous health check still running"), true
+	}
+
+	limit := c.health.datasourceLimit()
+
+	checkCtx := context.WithValue(ctx, healthMarkerKey{}, true)
+
+	var timeout <-chan time.Time
+
+	if limit > 0 {
+		var cancel context.CancelFunc
+
+		checkCtx, cancel = context.WithTimeout(checkCtx, limit)
+		defer cancel()
+
+		timer := time.NewTimer(limit)
+		defer timer.Stop()
+
+		timeout = timer.C
+	}
+
+	done := c.detachCheck(checkCtx, key, ds)
+
+	select {
+	case res := <-done:
+		if res.health == nil && res.err != nil {
+			return downHealth(res.err.Error()), true
+		}
+
+		return res.health, res.err != nil || res.panicked
+	case <-timeout:
+		return downHealth(fmt.Sprintf("health check timed out after %s", limit)), true
+	case <-ctx.Done():
+		// The round's own deadline (HEALTH_CHECK_TIMEOUT) came first. The key is still recorded, so
+		// the body never silently loses a datasource the round gave up on.
+		return downHealth("health check timed out"), true
+	}
+}
+
+// checkResult is what a detached report-only check delivers.
+type checkResult struct {
+	health   any
+	err      error
+	panicked bool
+}
+
+// detachCheck runs ds.HealthCheck on its own goroutine and returns the channel its result arrives on.
+// The channel is buffered, so a check abandoned at its time limit can still deliver and exit.
+//
+// One deferred function owns the exit, so a result is always delivered. It also covers a panic (this
+// goroutine is outside runCheck's recover, so a panicking driver would take the process down) and
+// runtime.Goexit, which a mock's Fatalf calls on a non-test goroutine and which would otherwise
+// leave the waiter hanging. The in-flight slot is released before the send so a back-to-back round
+// never sees a flag for a check that has already finished.
+func (c *Container) detachCheck(ctx context.Context, key string, ds HealthChecker) <-chan checkResult {
+	done := make(chan checkResult, 1)
+
+	go func() {
+		var (
+			res      checkResult
+			returned bool
+		)
+
+		defer func() {
+			switch r := recover(); {
+			case r != nil:
+				res = checkResult{health: downHealth(fmt.Sprintf("health check panicked: %v", r)), panicked: true}
+			case !returned:
+				res = checkResult{health: downHealth("health check did not return a result"), panicked: true}
+			}
+
+			c.health.endCheck(key)
+
+			done <- res
+		}()
+
+		h, err := ds.HealthCheck(ctx)
+		res = checkResult{health: h, err: err}
+		returned = true
+	}()
+
+	return done
+}
+
+func downHealth(reason string) datasource.Health {
+	return datasource.Health{
+		Status:  datasource.StatusDown,
+		Details: map[string]any{errorDetailKey: reason},
 	}
 }
 

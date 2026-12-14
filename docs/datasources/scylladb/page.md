@@ -16,7 +16,7 @@ To connect to `ScyllaDB`, you need to provide the following environment variable
 - `USERNAME`: The username for connecting to the database.
 - `PASSWORD`: The password for the specified user.
 
-The ScyllaDB health check is reported under the `scylladb` key of the health map, and a `DOWN` result makes the app report `DEGRADED`.
+The ScyllaDB health check is reported under the `scylladb` key of the health map, and a `DOWN` result is reported there; it makes the app report `DEGRADED` only with `HEALTH_CHECK_STRICT=true`.
 
 ## Setup
 GoFr supports pluggable ScyllaDB drivers. It defines an interface that specifies the required methods for interacting
