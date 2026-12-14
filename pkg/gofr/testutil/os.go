@@ -42,12 +42,15 @@ func outputForFunc(stream **os.File, f func()) (out string) {
 	old := *stream
 	*stream = w
 
+	// Close the write end before restoring the stream. A goroutine that f started may have written
+	// to *stream; its write and Close both go through the file's internal lock, so closing first
+	// orders that earlier read of *stream before the restore below, as the race detector requires.
 	defer func() {
-		*stream = old
-
 		_ = w.Close()
 
 		<-copied
+
+		*stream = old
 
 		_ = r.Close()
 
