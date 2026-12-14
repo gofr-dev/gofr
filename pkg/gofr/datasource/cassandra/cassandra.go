@@ -31,10 +31,17 @@ type cassandra struct {
 	clusterConfig clusterConfig
 	session       session
 	query         query
-	// batchMu guards batches and the appends made to any batch held in it. It does not
-	// guard the session, which is safe for concurrent use.
+	// batchMu guards the batches map only. Each entry carries its own lock for the batch it holds.
+	// It does not guard the session, which is safe for concurrent use.
 	batchMu sync.Mutex
-	batches map[string]batch
+	batches map[string]*namedBatch
+}
+
+// namedBatch is one entry of the batches map. Its lock serializes the appends and the runs of that
+// batch, so different names never wait on each other.
+type namedBatch struct {
+	mu sync.Mutex
+	b  batch
 }
 
 type Client struct {
@@ -240,7 +247,7 @@ func (c *Client) ExecCASWithCtx(ctx context.Context, dest any, stmt string, valu
 	return applied, err
 }
 
-// NewBatchWithCtx creates a named batch of the given type, replacing any pending batch of the same name.
+// NewBatchWithCtx creates a named batch of the given type, replacing any batch of the same name.
 // Names are shared by every caller of the client, so use a name that is unique to each in-flight batch.
 func (c *Client) NewBatchWithCtx(_ context.Context, name string, batchType int) error {
 	gocqlBatchType, ok := toGocqlBatchType(batchType)
@@ -255,27 +262,23 @@ func (c *Client) NewBatchWithCtx(_ context.Context, name string, batchType int) 
 	defer c.cassandra.batchMu.Unlock()
 
 	if c.cassandra.batches == nil {
-		c.cassandra.batches = make(map[string]batch)
+		c.cassandra.batches = make(map[string]*namedBatch)
 	}
 
-	c.cassandra.batches[name] = b
+	c.cassandra.batches[name] = &namedBatch{b: b}
 
 	return nil
 }
 
-// takeBatch removes the named batch from the map and returns it, so a batch is used up by
-// the Execute call that takes it. Lookup and removal happen under one lock, which makes the
-// batch unreachable for every other caller before it is run.
-func (c *cassandra) takeBatch(name string) (batch, bool) {
+// lookupBatch returns the named batch without removing it, so a batch stays on the client
+// after it runs, as it always has.
+func (c *cassandra) lookupBatch(name string) (*namedBatch, bool) {
 	c.batchMu.Lock()
 	defer c.batchMu.Unlock()
 
-	b, ok := c.batches[name]
-	if ok {
-		delete(c.batches, name)
-	}
+	nb, ok := c.batches[name]
 
-	return b, ok
+	return nb, ok
 }
 
 // toGocqlBatchType maps one of the package's batch type constants to its gocql.BatchType,

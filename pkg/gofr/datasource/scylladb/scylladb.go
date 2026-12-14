@@ -35,10 +35,17 @@ type ScyllaDB struct {
 	clusterConfig clusterConfig
 	session       session
 	query         query
-	// batchMu guards batches and the appends made to any batch held in it. It does not
-	// guard the session, which is safe for concurrent use.
+	// batchMu guards the batches map only. Each entry carries its own lock for the batch it holds.
+	// It does not guard the session, which is safe for concurrent use.
 	batchMu sync.Mutex
-	batches map[string]batch
+	batches map[string]*namedBatch
+}
+
+// namedBatch is one entry of the batches map. Its lock serializes the appends and the runs of that
+// batch, so different names never wait on each other.
+type namedBatch struct {
+	mu sync.Mutex
+	b  batch
 }
 
 // Client is the main interface for interacting with a ScyllaDB cluster,
@@ -247,7 +254,7 @@ func (c *Client) NewBatch(name string, batchType int) error {
 	return c.NewBatchWithCtx(context.Background(), name, batchType)
 }
 
-// NewBatchWithCtx creates a named batch of the given type, replacing any pending batch of the same name.
+// NewBatchWithCtx creates a named batch of the given type, replacing any batch of the same name.
 // Names are shared by every caller of the client, so use a name that is unique to each in-flight batch.
 func (c *Client) NewBatchWithCtx(_ context.Context, name string, batchType int) error {
 	gocqlBatchType, ok := toGocqlBatchType(batchType)
@@ -262,27 +269,23 @@ func (c *Client) NewBatchWithCtx(_ context.Context, name string, batchType int) 
 	defer c.scylla.batchMu.Unlock()
 
 	if c.scylla.batches == nil {
-		c.scylla.batches = make(map[string]batch)
+		c.scylla.batches = make(map[string]*namedBatch)
 	}
 
-	c.scylla.batches[name] = b
+	c.scylla.batches[name] = &namedBatch{b: b}
 
 	return nil
 }
 
-// takeBatch removes the named batch from the map and returns it, so a batch is used up by
-// the Execute call that takes it. Lookup and removal happen under one lock, which makes the
-// batch unreachable for every other caller before it is run.
-func (c *ScyllaDB) takeBatch(name string) (batch, bool) {
+// lookupBatch returns the named batch without removing it, so a batch stays on the client
+// after it runs, as it always has.
+func (c *ScyllaDB) lookupBatch(name string) (*namedBatch, bool) {
 	c.batchMu.Lock()
 	defer c.batchMu.Unlock()
 
-	b, ok := c.batches[name]
-	if ok {
-		delete(c.batches, name)
-	}
+	nb, ok := c.batches[name]
 
-	return b, ok
+	return nb, ok
 }
 
 // toGocqlBatchType maps one of the package's batch type constants to its gocql.BatchType,
@@ -316,22 +319,21 @@ func (c *Client) BatchQueryWithCtx(ctx context.Context, name, stmt string, value
 		Keyspace:  c.config.Keyspace,
 	}, time.Now(), "batch-query", span)
 
-	c.scylla.batchMu.Lock()
-	defer c.scylla.batchMu.Unlock()
-
-	b, ok := c.scylla.batches[name]
+	nb, ok := c.scylla.lookupBatch(name)
 	if !ok {
 		return errBatchNotInitialized
 	}
 
-	// b.Query appends to the batch, so it runs under the lock to keep two callers off one batch.
-	b.Query(stmt, values...)
+	nb.mu.Lock()
+	defer nb.mu.Unlock()
+
+	nb.b.Query(stmt, values...)
 
 	return nil
 }
 
-// ExecuteBatchWithCtx runs the named batch. The batch is used up whether the run succeeds or fails,
-// so a second call with the same name returns errBatchNotInitialized and a retry must build the batch again.
+// ExecuteBatchWithCtx runs the named batch. The batch stays on the client after it runs, so it can be
+// retried after an error; running it again re-runs every statement in it.
 func (c *Client) ExecuteBatchWithCtx(ctx context.Context, name string) error {
 	span := c.addTrace(ctx, "execute-batch", "batch")
 
@@ -341,12 +343,15 @@ func (c *Client) ExecuteBatchWithCtx(ctx context.Context, name string) error {
 		Keyspace:  c.config.Keyspace,
 	}, time.Now(), "execute-batch", span)
 
-	b, ok := c.scylla.takeBatch(name)
+	nb, ok := c.scylla.lookupBatch(name)
 	if !ok {
 		return errBatchNotInitialized
 	}
 
-	return c.scylla.session.executeBatch(b)
+	nb.mu.Lock()
+	defer nb.mu.Unlock()
+
+	return c.scylla.session.executeBatch(nb.b)
 }
 
 // ExecuteBatchCAS executes a Compare and set operation on ScyllaDB cluster using the provided batch name.
@@ -354,8 +359,8 @@ func (c *Client) ExecuteBatchCAS(name string, dest ...any) (bool, error) {
 	return c.ExecuteBatchCASWithCtx(context.Background(), name, dest...)
 }
 
-// ExecuteBatchCASWithCtx runs the named batch as a compare-and-set. Like ExecuteBatchWithCtx, it uses the
-// batch up whether the run succeeds or fails.
+// ExecuteBatchCASWithCtx runs the named batch as a compare-and-set. Like ExecuteBatchWithCtx, it leaves
+// the batch on the client whether the run succeeds or fails.
 func (c *Client) ExecuteBatchCASWithCtx(ctx context.Context, name string, dest ...any) (bool, error) {
 	span := c.addTrace(ctx, "execute-batch-cas", "batch")
 
@@ -365,12 +370,15 @@ func (c *Client) ExecuteBatchCASWithCtx(ctx context.Context, name string, dest .
 		Keyspace:  c.config.Keyspace,
 	}, time.Now(), "execute-batch-cas", span)
 
-	b, ok := c.scylla.takeBatch(name)
+	nb, ok := c.scylla.lookupBatch(name)
 	if !ok {
 		return false, errBatchNotInitialized
 	}
 
-	return c.scylla.session.executeBatchCAS(b, dest...)
+	nb.mu.Lock()
+	defer nb.mu.Unlock()
+
+	return c.scylla.session.executeBatchCAS(nb.b, dest...)
 }
 
 // ExecuteBatch executes a previously initialized batch operation in a ScyllaDB cluster

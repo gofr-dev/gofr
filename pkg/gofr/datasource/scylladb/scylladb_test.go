@@ -60,7 +60,7 @@ func initTest(t *testing.T) (*Client, *mockDependencies) {
 	client.UseLogger(mockLogger)
 	client.UseMetrics(mockMetrics)
 	client.scylla.session = mockSession
-	client.scylla.batches = map[string]batch{mockBatchName: mockBatch}
+	client.scylla.batches = map[string]*namedBatch{mockBatchName: {b: mockBatch}}
 
 	mockMetrics.EXPECT().RecordHistogram(gomock.AssignableToTypeOf(context.Background()), "app_scylla_stats",
 		gomock.AssignableToTypeOf(float64(0)), "hostname", client.config.Host, "keyspace", client.config.Keyspace).
@@ -392,9 +392,6 @@ func Test_ExecuteBatchCAS(t *testing.T) {
 	}
 
 	for i, tc := range testCases {
-		// an executed batch is used up, so every case starts from a fresh pending batch
-		client.scylla.batches = map[string]batch{mockBatchName: mockDeps.mockBatch}
-
 		tc.mockCall()
 
 		applied, err := client.ExecuteBatchCAS(mockBatchName, tc.dest)
@@ -582,9 +579,6 @@ func TestClient_ExecuteBatchCASWithCtx(t *testing.T) {
 	}
 
 	for i, tc := range testCases {
-		// an executed batch is used up, so every case starts from a fresh pending batch
-		client.scylla.batches = map[string]batch{mockBatchName: mockDeps.mockBatch}
-
 		tc.mockCall()
 
 		ctx := context.Background()
@@ -618,9 +612,6 @@ func Test_ExecuteBatch(t *testing.T) {
 	}
 
 	for i, tc := range testCases {
-		// an executed batch is used up, so every case starts from a fresh pending batch
-		client.scylla.batches = map[string]batch{mockBatchName: mockDeps.mockBatch}
-
 		tc.mockCall()
 
 		err := client.ExecuteBatch(mockBatchName)
