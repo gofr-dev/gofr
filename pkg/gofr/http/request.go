@@ -313,7 +313,9 @@ func (r *Request) bindForm(ptr any, isMultipart bool) error {
 			return err
 		}
 
-		fd = formData{fields: r.req.Form}
+		// PostForm holds only the body fields. Form would add the URL query parameters,
+		// which the multipart and JSON binders do not read.
+		fd = formData{fields: r.req.PostForm}
 	}
 
 	ok, err := fd.mapStruct(ptrVal, nil)

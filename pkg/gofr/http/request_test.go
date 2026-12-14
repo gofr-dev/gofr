@@ -894,7 +894,7 @@ func TestRequest_Char_BindFormURLEncoded(t *testing.T) {
 }
 
 // TestRequest_Char_BindFormURLEncodedErrors pins the form-urlencoded failure
-// modes and the query-string leak.
+// modes, and that query parameters are not bound.
 func TestRequest_Char_BindFormURLEncodedErrors(t *testing.T) {
 	type target struct {
 		Name string
@@ -924,17 +924,16 @@ func TestRequest_Char_BindFormURLEncodedErrors(t *testing.T) {
 		assert.Equal(t, `invalid URL escape "%zz"`, err.Error())
 	})
 
-	// SHARP EDGE (pinned as-is): ParseForm merges the URL query into r.Form, so
-	// a query parameter can populate a body-bound field. A client can therefore
-	// set form fields via the URL even when the body does not mention them.
-	t.Run("query-string-leaks-into-form-binding", func(t *testing.T) {
+	// ParseForm merges the URL query into r.Form, so binding reads r.PostForm: a
+	// client cannot set a body-bound field through the URL.
+	t.Run("query-string-is-not-bound", func(t *testing.T) {
 		req := newCharRequest(t, "/x?Age=99",
 			"application/x-www-form-urlencoded", "Name=alice")
 
 		var got target
 
 		require.NoError(t, req.Bind(&got))
-		assert.Equal(t, target{Name: "alice", Age: 99}, got)
+		assert.Equal(t, target{Name: "alice"}, got)
 	})
 
 	// The raw strconv error is surfaced verbatim to the handler: it names no
@@ -1268,4 +1267,20 @@ func TestRequest_Bind_TypedNilPointer(t *testing.T) {
 			require.NoError(t, err, "a typed-nil Bind target must keep returning nil for body %q", tc.body)
 		})
 	}
+}
+
+func TestBind_FormURLEncodedIgnoresQueryParameters(t *testing.T) {
+	type user struct {
+		Name  string `form:"name"`
+		Admin bool   `form:"admin"`
+	}
+
+	r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/users?admin=true&name=eve",
+		strings.NewReader("name=bob"))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	var got user
+
+	require.NoError(t, NewRequest(r).Bind(&got))
+	assert.Equal(t, user{Name: "bob"}, got)
 }
