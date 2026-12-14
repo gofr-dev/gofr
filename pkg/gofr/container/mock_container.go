@@ -93,6 +93,40 @@ func setContainerMocks(c *Container, ctrl *gomock.Controller) {
 	c.Couchbase = NewMockCouchbase(ctrl)
 }
 
+// skipDefaultHealthChecks is what WithoutDefaultHealthChecks hands back to NewMockContainer.
+type skipDefaultHealthChecks struct{}
+
+// WithoutDefaultHealthChecks stops NewMockContainer from registering its default HealthCheck
+// expectations on the ScyllaDB, SurrealDB and ArangoDB mocks. Use it when a test needs Health to
+// report one of them differently: gomock answers with the first matching expectation, so the
+// default (which matches every call Health makes) would otherwise win over the test's own.
+// With the option, the test must set an expectation for each of the three, as it does for
+// every other datasource.
+func WithoutDefaultHealthChecks() options { //nolint:revive // returns an unexported type like the other options.
+	return func(*Container, *gomock.Controller) any {
+		return skipDefaultHealthChecks{}
+	}
+}
+
+// setDefaultHealthExpectations lets Health run on a mock container whose test predates the ScyllaDB,
+// SurrealDB and ArangoDB checks, without a new expectation per test.
+//
+// The matcher accepts only the context Health itself builds. gomock returns the first registered
+// expectation that matches, so an unconditional default would answer a test's own HealthCheck
+// expectation, registered later, before it was ever consulted. A test calling the mock directly
+// passes a context without the marker and falls through to its own expectations.
+func setDefaultHealthExpectations(c *Container) {
+	fromHealth := gomock.Cond(func(ctx context.Context) bool {
+		return ctx != nil && ctx.Value(healthMarkerKey{}) != nil
+	})
+
+	up := datasource.Health{Status: datasource.StatusUp}
+
+	c.ScyllaDB.(*MockScyllaDB).EXPECT().HealthCheck(fromHealth).Return(up, nil).AnyTimes()
+	c.SurrealDB.(*MockSurrealDB).EXPECT().HealthCheck(fromHealth).Return(up, nil).AnyTimes()
+	c.ArangoDB.(*MockArangoDBProvider).EXPECT().HealthCheck(fromHealth).Return(up, nil).AnyTimes()
+}
+
 func NewMockContainer(t *testing.T, options ...options) (*Container, *Mocks) {
 	t.Helper()
 
@@ -122,11 +156,15 @@ func NewMockContainer(t *testing.T, options ...options) (*Container, *Mocks) {
 	// Initialize Services map BEFORE processing options so WithMockHTTPService can populate it
 	container.Services = make(map[string]service.HTTP)
 
+	defaultHealthChecks := true
+
 	for _, option := range options {
 		optionsAdded := option(container, ctrl)
 
 		// Check if the option returned a map of HTTP service mocks
 		switch val := optionsAdded.(type) {
+		case skipDefaultHealthChecks:
+			defaultHealthChecks = false
 		case map[string]*service.MockHTTP:
 			// Merge the service mocks into our map
 			for name, mock := range val {
@@ -143,6 +181,10 @@ func NewMockContainer(t *testing.T, options ...options) (*Container, *Mocks) {
 			// Legacy support: if a single mock is returned, use it
 			httpMock = val
 		}
+	}
+
+	if defaultHealthChecks {
+		setDefaultHealthExpectations(container)
 	}
 
 	// Setup expectations/mockmetrics
