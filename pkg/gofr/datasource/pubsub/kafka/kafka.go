@@ -62,8 +62,11 @@ type kafkaClient struct {
 
 	writer Writer
 	reader map[string]Reader
+	// retry holds, per topic, a message whose handler failed. The next Subscribe on that topic returns it
+	// again instead of fetching, so the reader stays in the consumer group.
+	retry map[string]heldMessage
 
-	// mu guards the reader map. A value, not a pointer, so the zero
+	// mu guards the reader and retry maps. A value, not a pointer, so the zero
 	// kafkaClient is usable: Health and Close take it, and a nil pointer
 	// here panicked on any client built without New.
 	mu sync.RWMutex
@@ -233,12 +236,19 @@ func (k *kafkaClient) Subscribe(ctx context.Context, topic string) (*pubsub.Mess
 	}
 
 	reader = k.reader[topic]
+	held, isHeld := k.retry[topic]
+	delete(k.retry, topic)
 	// Release the lock on the reader map after update
 	k.mu.Unlock()
 
 	start := time.Now()
 
-	msg, err := reader.FetchMessage(ctx)
+	var pending *heldMessage
+	if isHeld {
+		pending = &held
+	}
+
+	msg, joins, err := k.nextMessage(ctx, reader, pending)
 	if err != nil {
 		k.logger.Errorf("failed to read message from kafka topic %s: %v", topic, err)
 
@@ -252,7 +262,9 @@ func (k *kafkaClient) Subscribe(ctx context.Context, topic string) (*pubsub.Mess
 	m := pubsub.NewMessage(ctx)
 	m.Value = msg.Value
 	m.Topic = topic
-	m.Committer = newKafkaMessage(&msg, reader, k.logger)
+	committer := newKafkaMessage(&msg, reader, k.logger)
+	committer.client, committer.topic, committer.joins = k, topic, joins
+	m.Committer = committer
 
 	end := time.Since(start)
 
@@ -277,6 +289,54 @@ func (k *kafkaClient) Subscribe(ctx context.Context, topic string) (*pubsub.Mess
 	k.metrics.IncrementCounter(ctx, "app_pubsub_subscribe_success_count", "topic", topic, "consumer_group", k.config.ConsumerGroupID)
 
 	return m, err
+}
+
+// heldMessage is a message whose handler failed, with the group join count of its reader when it was fetched.
+type heldMessage struct {
+	msg   *kafka.Message
+	joins int64
+}
+
+// nextMessage returns the message held back for a retry, if there is one and the group has not rebalanced since it
+// was fetched, and otherwise fetches the next one. It also returns the reader's group join count for the message.
+//
+// After a rebalance the held message's partition may belong to another member, so it is dropped and left to the
+// partition's owner, which reads it from the offset Redeliver committed. When the owner is still this reader,
+// kafka-go restarts the partition from that offset, so the fetch below returns the message again.
+func (k *kafkaClient) nextMessage(ctx context.Context, reader Reader, held *heldMessage) (kafka.Message, int64, error) {
+	if held != nil {
+		if joinCount(reader) == held.joins {
+			return *held.msg, held.joins, nil
+		}
+
+		k.logger.Debugf("kafka consumer group rebalanced, leaving the message at offset %d of %s partition %d to its owner",
+			held.msg.Offset, held.msg.Topic, held.msg.Partition)
+	}
+
+	msg, err := reader.FetchMessage(ctx)
+
+	return msg, joinCount(reader), err
+}
+
+// joinCount returns how often reader has joined its consumer group, or 0 for a reader that does not count joins.
+func joinCount(reader Reader) int64 {
+	if r, ok := reader.(interface{ joinCount() int64 }); ok {
+		return r.joinCount()
+	}
+
+	return 0
+}
+
+// holdForRetry keeps held so that the next Subscribe on topic returns it again.
+func (k *kafkaClient) holdForRetry(topic string, held heldMessage) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
+	if k.retry == nil {
+		k.retry = make(map[string]heldMessage)
+	}
+
+	k.retry[topic] = held
 }
 
 func (k *kafkaClient) Close() (err error) {
