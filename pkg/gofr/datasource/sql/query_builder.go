@@ -47,6 +47,22 @@ func InsertQuery(dialect, tableName string, fieldNames []string, values []any,
 	return stmt, nil
 }
 
+// ValidateNotNull rejects values that cannot satisfy the NOT NULL constraint of their column.
+// fieldNames and values are matched by position, and auto-increment fields are not checked.
+func ValidateNotNull(fieldNames []string, values []any, constraints map[string]FieldConstraints) error {
+	for i, fieldName := range fieldNames {
+		if constraints[fieldName].AutoIncrement {
+			continue
+		}
+
+		if err := validateNotNull(fieldName, values[i], constraints[fieldName].NotNull); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 func SelectQuery(dialect, tableName string) string {
 	return fmt.Sprintf(`SELECT * FROM %s`, quotedString(quote(dialect), tableName))
 }

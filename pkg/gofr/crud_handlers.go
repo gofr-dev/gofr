@@ -305,6 +305,12 @@ func (e *entity) Update(c *Context) (any, error) {
 		fieldValues = append(fieldValues, reflect.ValueOf(newEntity).Elem().Field(i).Interface())
 	}
 
+	// The first field is the primary key, which comes from the path and not from the body.
+	err = sql.ValidateNotNull(fieldNames[1:], fieldValues[1:], e.constraints)
+	if err != nil {
+		return nil, err
+	}
+
 	stmt := sql.UpdateByQuery(c.SQL.Dialect(), e.tableName, fieldNames[1:], e.primaryKey)
 
 	_, err = c.SQL.ExecContext(c, stmt, append(fieldValues[1:], id)...)
