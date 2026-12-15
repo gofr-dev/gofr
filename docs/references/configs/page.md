@@ -903,7 +903,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  MQTT_CLIENT_ID
--  Fixed client ID, used as is instead of the random ID with `MQTT_CLIENT_ID_SUFFIX`, even with a clean session. Needed for a persistent session and must be unique per running instance
+-  Fixed client ID, used as is instead of the random ID with `MQTT_CLIENT_ID_SUFFIX`. Read only when `MQTT_CLEAN_SESSION=false`, and has no effect otherwise. Needed for a persistent session and must be unique per running instance
 
 {% /table %}
 

@@ -210,11 +210,156 @@ func TestTopicMatches(t *testing.T) {
 		{"a/#", "a/b/c", true},
 		{"#", "a/b", true},
 		{"a/b/c", "a/b", false},
+		{"a/#", "a", true},
+		{"#", "$SYS/x", false},
+		{"+/x", "$SYS/x", false},
+		{"$SYS/#", "$SYS/x", true},
+		{"$SYS/+", "$SYS/x", true},
 	}
 
 	for _, tc := range tests {
 		assert.Equal(t, tc.want, topicMatches(tc.filter, tc.topic), "%s vs %s", tc.filter, tc.topic)
 	}
+}
+
+func TestPendingMessages_TakeStripsSharedSubscriptionPrefix(t *testing.T) {
+	p := newPendingMessages(func(string, ...any) {})
+
+	p.handler(nil, mockMessage{topic: "orders/new"})
+	p.handler(nil, mockMessage{topic: "orders/old"})
+	p.handler(nil, mockMessage{topic: "other"})
+
+	held := p.take("$share/workers/orders/+")
+
+	assert.Len(t, held, 2)
+	assert.Len(t, p.msgs, 1)
+}
+
+func TestMQTT_DisconnectKeepsSubscriptionsOfPersistentSession(t *testing.T) {
+	ctrl, client, mockClient, _, _ := getMockMQTT(t, mockConfigs)
+	defer ctrl.Finish()
+
+	client.pending = newPendingMessages(func(string, ...any) {})
+	client.subscriptions = map[string]subscription{"test/topic": {done: make(chan struct{})}}
+
+	// no Unsubscribe is expected: the broker keeps queuing for the session while the app is down
+	mockClient.EXPECT().Disconnect(uint(1))
+
+	require.NoError(t, client.Disconnect(1))
+
+	assert.Contains(t, client.subscriptions, "test/topic")
+}
+
+func TestMQTT_UnsubscribeStillUnsubscribesPersistentSession(t *testing.T) {
+	ctrl, client, mockClient, _, mockToken := getMockMQTT(t, mockConfigs)
+	defer ctrl.Finish()
+
+	client.pending = newPendingMessages(func(string, ...any) {})
+	client.subscriptions = map[string]subscription{"test/topic": {done: make(chan struct{})}}
+
+	mockClient.EXPECT().Unsubscribe("test/topic").Return(mockToken)
+	mockToken.EXPECT().Wait().Return(true)
+	mockToken.EXPECT().Error().Return(nil)
+
+	require.NoError(t, client.Unsubscribe("test/topic"))
+
+	assert.NotContains(t, client.subscriptions, "test/topic")
+}
+
+func TestUnackedTracker_WarnsWhenFailedMessagesPileUp(t *testing.T) {
+	var warned int
+
+	now := time.Now()
+	u := newUnackedTracker(func(string, ...any) { warned++ })
+	u.now = func() time.Time { return now }
+
+	for range unackedWarnThreshold - 1 {
+		u.handedOut()
+	}
+
+	assert.Zero(t, warned, "below the threshold")
+
+	u.handedOut()
+	assert.Equal(t, 1, warned)
+
+	u.handedOut()
+	assert.Equal(t, 1, warned, "throttled")
+
+	now = now.Add(unackedWarnInterval)
+
+	u.handedOut()
+	assert.Equal(t, 2, warned)
+}
+
+func TestUnackedTracker_CommittedMessagesDoNotCount(t *testing.T) {
+	warned := 0
+	u := newUnackedTracker(func(string, ...any) { warned++ })
+
+	// a slow handler holds one message at a time and commits it: never a warning
+	for range 5 * unackedWarnThreshold {
+		u.committed(u.handedOut())
+	}
+
+	assert.Zero(t, warned)
+	assert.Zero(t, u.count)
+}
+
+func TestUnackedTracker_ResetForgetsMessagesTheBrokerRedelivers(t *testing.T) {
+	u := newUnackedTracker(func(string, ...any) {})
+	gen := u.handedOut()
+
+	u.reset()
+	u.committed(gen) // a commit of a message from before the reconnect must not undercount
+
+	assert.Zero(t, u.count)
+
+	u.handedOut()
+	u.committed(gen)
+
+	assert.Equal(t, 1, u.count)
+}
+
+func TestMessage_CommitReleasesTrackerOnce(t *testing.T) {
+	acks := 0
+	u := newUnackedTracker(func(string, ...any) {})
+	m := &message{msg: newAckCountingMessage(&acks)}
+
+	m.track(u)
+	assert.Equal(t, 1, u.count)
+
+	m.Commit()
+	m.Commit()
+
+	assert.Zero(t, u.count)
+}
+
+func TestMQTT_SubscribeTracksMessageUntilCommit(t *testing.T) {
+	ctrl, client, mockClient, mockMetrics, mockToken := getMockMQTT(t, mockConfigs)
+	defer ctrl.Finish()
+
+	client.unacked = newUnackedTracker(func(string, ...any) {})
+	acks := 0
+
+	mockClient.EXPECT().IsConnected().Return(true)
+	mockClient.EXPECT().Subscribe("t", mockConfigs.QoS, gomock.Any()).DoAndReturn(
+		func(_ string, _ byte, h mqtt.MessageHandler) mqtt.Token {
+			h(nil, newAckCountingMessage(&acks))
+
+			return mockToken
+		})
+	mockToken.EXPECT().Wait().Return(true)
+	mockToken.EXPECT().Error().Return(nil).AnyTimes()
+	mockMetrics.EXPECT().IncrementCounter(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+
+	got, err := client.Subscribe(t.Context(), "t")
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, client.unacked.count, "handed to the app, not committed")
+
+	got.Committer.Commit()
+
+	assert.Zero(t, client.unacked.count)
+	assert.Equal(t, 1, acks)
 }
 
 func TestPendingMessages_CapsHeldMessages(t *testing.T) {
@@ -860,7 +1005,7 @@ func getMockMQTT(t *testing.T, conf *Config) (*gomock.Controller, *MQTT, *MockCl
 	mockLogger := logging.NewMockLogger(logging.DEBUG)
 	mockMetrics := NewMockMetrics(ctrl)
 
-	mq := &MQTT{mockClient, mockLogger, mockMetrics, conf, make(map[string]subscription), &sync.RWMutex{}, nil}
+	mq := &MQTT{mockClient, mockLogger, mockMetrics, conf, make(map[string]subscription), &sync.RWMutex{}, nil, nil}
 
 	return ctrl, mq, mockClient, mockMetrics, mockToken
 }

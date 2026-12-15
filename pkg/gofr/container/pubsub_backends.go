@@ -78,6 +78,13 @@ func (c *Container) mqttConfigFromEnv(conf config.Config) *mqtt.Config {
 		c.Logger.Error("Invalid value for MQTT_CLEAN_SESSION, using default: true")
 	}
 
+	// MQTT_CLIENT_ID is read only for a persistent session, so replicas sharing an env do not
+	// kick each other off the broker in the default mode
+	var fixedClientID string
+	if !cleanSession {
+		fixedClientID = conf.Get("MQTT_CLIENT_ID")
+	}
+
 	return &mqtt.Config{
 		Protocol:          conf.GetOrDefault("MQTT_PROTOCOL", "tcp"), // using tcp as default method to connect to broker
 		Hostname:          conf.Get("MQTT_HOST"),
@@ -91,7 +98,7 @@ func (c *Container) mqttConfigFromEnv(conf config.Config) *mqtt.Config {
 		KeepAlive:         keepAlive,
 		CloseTimeout:      0 * time.Millisecond,
 		PersistentSession: !cleanSession,
-		FixedClientID:     conf.Get("MQTT_CLIENT_ID"),
+		FixedClientID:     fixedClientID,
 	}
 }
 

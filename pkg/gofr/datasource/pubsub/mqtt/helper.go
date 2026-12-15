@@ -219,6 +219,13 @@ func (m *MQTT) Close() error {
 }
 
 func (m *MQTT) Disconnect(waitTime uint) error {
+	// A persistent session keeps its subscriptions on the broker, so it keeps queuing while the app is down.
+	if m.pending != nil {
+		m.Client.Disconnect(waitTime)
+
+		return nil
+	}
+
 	// Unsubscribe takes the write lock, so collect the topics instead of holding the read lock across it.
 	m.mu.RLock()
 	topics := slices.Collect(maps.Keys(m.subscriptions))

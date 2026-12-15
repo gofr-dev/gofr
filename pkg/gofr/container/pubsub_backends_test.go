@@ -93,6 +93,12 @@ func TestContainer_mqttConfigFromEnv(t *testing.T) {
 
 	assert.False(t, cfg.PersistentSession)
 	assert.Empty(t, cfg.FixedClientID)
+
+	// replicas sharing an env must not all take the same client ID in the default mode
+	cfg = c.mqttConfigFromEnv(config.NewMockConfig(map[string]string{"MQTT_CLIENT_ID": "orders-1"}))
+
+	assert.False(t, cfg.PersistentSession)
+	assert.Empty(t, cfg.FixedClientID)
 }
 
 func TestContainer_googleConfigFromEnv_Defaults(t *testing.T) {

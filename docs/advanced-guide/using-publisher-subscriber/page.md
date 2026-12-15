@@ -257,7 +257,7 @@ MQTT_USER=username       // authentication username
 MQTT_PASSWORD=password   // authentication password 
 MQTT_QOS=1               // quality of service: 0 (default), 1 or 2
 MQTT_CLEAN_SESSION=false // use a persistent session, by default this is true
-MQTT_CLIENT_ID=orders-1  // fixed client-id, required when MQTT_CLEAN_SESSION=false
+MQTT_CLIENT_ID=orders-1  // fixed client-id, read and required only when MQTT_CLEAN_SESSION=false
 ```
 
 > **Note** : If `MQTT_HOST` config is not provided, the application will connect to a public broker
@@ -272,11 +272,19 @@ MQTT_CLIENT_ID=orders-1  // fixed client-id, required when MQTT_CLEAN_SESSION=fa
   Unacked messages are redelivered when the client reconnects, including after the app restarts: GoFr holds a redelivered message until the topic is subscribed.
   MQTT 3.1.1 has no negative ack, so a failed message is retried on the next reconnect, not immediately.
   With `MQTT_QOS=0` (the default) the broker neither queues nor redelivers messages, so a persistent session has no effect and GoFr logs a warning.
-- `MQTT_CLIENT_ID` must be unique per running instance, because two instances with the same ID disconnect each other.
+- `MQTT_CLIENT_ID` is read only when `MQTT_CLEAN_SESSION=false`; with the default clean session it has no effect, so replicas that share an env keep their random client IDs.
+  It must be unique per running instance, because two instances with the same ID disconnect each other.
   If `MQTT_CLEAN_SESSION=false` is set without `MQTT_CLIENT_ID`, GoFr logs an error and keeps a clean session.
-- The broker queues messages for the session while the app is down.
-- Repeated handler failures keep messages in flight until the next reconnect, and can stall delivery once the broker's in-flight limit is reached.
-  Acks can go out in a different order than the messages arrived, and duplicates are possible.
+- The broker queues messages for the session while the app is down. On shutdown GoFr disconnects without unsubscribing the topics of a persistent session, so the broker keeps queuing; only an explicit `Unsubscribe(topic)` removes a subscription.
+- Shared subscriptions (`$share/<group>/<topic>`) work too: messages held for such a topic are matched against the topic filter after the `$share/<group>/` part.
+- Acks can go out in a different order than the messages arrived, and duplicates are possible.
+
+**A failed message stays unacked.** When a handler returns an error or panics, GoFr does not ack the message:
+
+- The message comes back only on the next reconnect or restart, not immediately.
+- The broker limits how many unacked messages it keeps in flight (about 20 by default on mosquitto). Repeated failures fill that window, and the broker then sends no new messages until the unacked ones are redelivered, so a good message can wait behind failed ones.
+- Return an error only when a retry could help, such as a database that is down for a moment. For a message that can never be processed, such as a malformed payload, log it and return `nil`, so it is acked and does not use a slot.
+- GoFr logs a warning, at most once a minute, when 10 or more messages were handed to your handler and not committed. A slow handler that finishes does not trigger it.
 - Messages already received for a topic when `Unsubscribe` is called are not acked, so the broker sends them again on the next reconnect, and GoFr holds them until the topic is subscribed again.
 
 > **Note**: `Unsubscribe(topic)` on the MQTT client makes a `Subscribe` call waiting on that topic return `nil, nil`.

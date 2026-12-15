@@ -57,6 +57,8 @@ type MQTT struct {
 
 	// pending is set only with a persistent session, see pendingMessages.
 	pending *pendingMessages
+	// unacked is set only with a persistent session, see unackedTracker.
+	unacked *unackedTracker
 }
 
 type Config struct {
@@ -107,9 +109,23 @@ func New(config *Config, logger Logger, metrics Metrics) *MQTT {
 	subs := make(map[string]subscription)
 	mu := new(sync.RWMutex)
 
-	var pending *pendingMessages
+	var (
+		pending *pendingMessages
+		unacked *unackedTracker
+	)
+
+	onConnect := createReconnectHandler(mu, config, subs, logger)
 
 	if options.AutoAckDisabled {
+		unacked = newUnackedTracker(logger.Warnf)
+		resubscribe := onConnect
+
+		// the broker redelivers its unacked messages after a connect, so they are counted afresh
+		onConnect = func(c mqtt.Client) {
+			unacked.reset()
+			resubscribe(c)
+		}
+
 		if config.QoS == 0 {
 			logger.Warnf("a persistent MQTT session has no effect with QoS 0, " +
 				"the broker keeps and redelivers only QoS 1 and 2 messages; set MQTT_QOS")
@@ -122,7 +138,7 @@ func New(config *Config, logger Logger, metrics Metrics) *MQTT {
 
 	logger.Debugf("connecting to MQTT at '%v:%v' with clientID '%v'", config.Hostname, config.Port, options.ClientID)
 
-	options.SetOnConnectHandler(createReconnectHandler(mu, config, subs, logger))
+	options.SetOnConnectHandler(onConnect)
 	options.SetConnectionLostHandler(createConnectionLostHandler(logger))
 	options.SetReconnectingHandler(createReconnectingHandler(logger, config))
 	// create the client using the options above
@@ -137,7 +153,7 @@ func New(config *Config, logger Logger, metrics Metrics) *MQTT {
 	}
 
 	return &MQTT{Client: client, config: config, logger: logger, subscriptions: subs, mu: mu, metrics: metrics,
-		pending: pending}
+		pending: pending, unacked: unacked}
 }
 
 // Subscribe returns the next message on the topic, subscribing to it on the broker on the first call.
@@ -181,6 +197,10 @@ func (m *MQTT) Subscribe(ctx context.Context, topic string) (*pubsub.Message, er
 	case msg := <-subs.msgs:
 		spanCtx, span := startSubscribeSpan(ctx, topic)
 		defer span.End()
+
+		if c, ok := msg.Committer.(*message); ok && m.unacked != nil {
+			c.track(m.unacked)
+		}
 
 		m.metrics.IncrementCounter(spanCtx, "app_pubsub_subscribe_success_count", "topic", msg.Topic)
 

@@ -3,6 +3,7 @@ package mqtt
 import (
 	"strings"
 	"sync"
+	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 )
@@ -48,6 +49,8 @@ func (p *pendingMessages) take(filter string) []mqtt.Message {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	filter = stripSharePrefix(filter)
+
 	var matched []mqtt.Message
 
 	rest := make([]mqtt.Message, 0, len(p.msgs))
@@ -70,6 +73,11 @@ func topicMatches(filter, topic string) bool {
 	fp := strings.Split(filter, "/")
 	tp := strings.Split(topic, "/")
 
+	// A filter that starts with a wildcard never matches a topic that starts with $ (MQTT 3.1.1, 4.7.2).
+	if strings.HasPrefix(topic, "$") && (fp[0] == "+" || fp[0] == "#") {
+		return false
+	}
+
 	for i, f := range fp {
 		if f == "#" {
 			return true
@@ -85,4 +93,77 @@ func topicMatches(filter, topic string) bool {
 	}
 
 	return len(fp) == len(tp)
+}
+
+// stripSharePrefix turns a shared subscription filter, $share/<group>/<filter>, into the filter that
+// is matched against topic names.
+func stripSharePrefix(filter string) string {
+	rest, ok := strings.CutPrefix(filter, "$share/")
+	if !ok {
+		return filter
+	}
+
+	if _, topicFilter, found := strings.Cut(rest, "/"); found {
+		return topicFilter
+	}
+
+	return filter
+}
+
+const (
+	// unackedWarnThreshold is half of mosquitto's default of 20 unacked messages in flight. The app
+	// handles a topic's messages one at a time, so only failed (never committed) ones can reach it.
+	unackedWarnThreshold = 10
+	unackedWarnInterval  = time.Minute
+)
+
+// unackedTracker counts the messages handed to the app that were not committed. A failed handler never
+// commits, and once the broker's in-flight window is full of such messages it stops sending.
+type unackedTracker struct {
+	mu       sync.Mutex
+	count    int
+	gen      int
+	lastWarn time.Time
+	logf     func(format string, args ...any)
+	now      func() time.Time
+}
+
+func newUnackedTracker(logf func(format string, args ...any)) *unackedTracker {
+	return &unackedTracker{logf: logf, now: time.Now}
+}
+
+// handedOut counts a message and returns the generation to pass to committed.
+func (u *unackedTracker) handedOut() int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	u.count++
+
+	if u.count >= unackedWarnThreshold && u.now().Sub(u.lastWarn) >= unackedWarnInterval {
+		u.lastWarn = u.now()
+		u.logf("%d MQTT messages were handed to the app and not committed: a handler returned an error or panicked. "+
+			"The broker redelivers them only after a reconnect or restart, and stops sending new messages "+
+			"when too many are unacked", u.count)
+	}
+
+	return u.gen
+}
+
+func (u *unackedTracker) committed(gen int) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	if gen == u.gen && u.count > 0 {
+		u.count--
+	}
+}
+
+// reset forgets the count on a reconnect: the broker redelivers every unacked message then, and they are
+// counted again when handed out.
+func (u *unackedTracker) reset() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+
+	u.count = 0
+	u.gen++
 }
