@@ -60,6 +60,17 @@ func SelectByQuery(dialect, tableName, field string) string {
 		bindVar(dialect, 1))
 }
 
+// ExistsByQuery returns a query that yields one row when a row with the given field value exists, and none
+// otherwise. It selects a constant, so no column of the row is read.
+func ExistsByQuery(dialect, tableName, field string) string {
+	q := quote(dialect)
+
+	return fmt.Sprintf(`SELECT 1 FROM %s WHERE %s=%s LIMIT 1`,
+		quotedString(q, tableName),
+		quotedString(q, field),
+		bindVar(dialect, 1))
+}
+
 func UpdateByQuery(dialect, tableName string, fieldNames []string, field string) string {
 	q := quote(dialect)
 	fieldNamesLength := len(fieldNames)

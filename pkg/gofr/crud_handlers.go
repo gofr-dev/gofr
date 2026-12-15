@@ -332,10 +332,10 @@ func (e *entity) Update(c *Context) (any, error) {
 	return fmt.Sprintf("%s successfully updated with id: %s", e.name, id), nil
 }
 
-// ensureExists returns ErrorEntityNotFound when no row has the given id. It does not scan the row, so a table
-// with columns the entity struct lacks does not fail the check.
+// ensureExists returns ErrorEntityNotFound when no row has the given id. It reads no column of the row, so it
+// stays cheap on wide tables and a table with columns the entity struct lacks does not fail the check.
 func (e *entity) ensureExists(c *Context, id string) error {
-	query := sql.SelectByQuery(c.SQL.Dialect(), e.tableName, e.primaryKey)
+	query := sql.ExistsByQuery(c.SQL.Dialect(), e.tableName, e.primaryKey)
 
 	rows, err := c.SQL.QueryContext(c, query, id)
 	if err != nil {
