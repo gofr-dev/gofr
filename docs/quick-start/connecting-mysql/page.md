@@ -434,7 +434,7 @@ for another `TimeoutSec`. When either field is 0, the default applies: 5 failure
 Only failures of `Query` and `QueryContext` on a replica are counted.
 
 If you create the resolver with `dbresolver.NewResolver` instead of `InitDBResolver`, set the same values with the
-`dbresolver.WithCircuitBreaker(maxFailures, timeout)` option.
+`dbresolver.WithCircuitBreaker(maxFailures, timeoutSec)` option.
 
 **3. Connection Pool Tuning (Optional)**
 

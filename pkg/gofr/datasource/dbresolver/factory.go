@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"go.opentelemetry.io/otel/trace"
 	"gofr.dev/pkg/gofr"
@@ -141,7 +140,7 @@ func (p *ResolverProvider) Connect() {
 		WithStrategy(strategy),
 		WithFallback(p.cfg.ReadFallback),
 		WithPrimaryRoutes(primaryRoutesMap),
-		WithCircuitBreaker(p.cfg.MaxFailures, time.Duration(p.cfg.TimeoutSec)*time.Second),
+		WithCircuitBreaker(p.cfg.MaxFailures, p.cfg.TimeoutSec),
 	)
 
 	logger.Logf("DB Resolver initialized with %d replicas", len(replicas))
