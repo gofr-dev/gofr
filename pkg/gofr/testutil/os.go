@@ -23,10 +23,14 @@ func StderrOutputForFunc(f func()) string {
 // restored and the pipe closed in a defer, so a function that does not return normally, as when
 // t.FailNow or a failed require exits the goroutine, does not leave later writes in the test binary
 // going to a pipe that nobody reads.
+//
+// If the pipe cannot be created, f still runs, its output goes to the stream, and "" is returned.
 func outputForFunc(stream **os.File, f func()) (out string) {
 	r, w, err := os.Pipe()
 	if err != nil {
-		panic("testutil: creating the capture pipe: " + err.Error())
+		f()
+
+		return ""
 	}
 
 	var buf bytes.Buffer
