@@ -393,7 +393,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  DB_SSL_MODE
--  TLS/SSL mode for database connections. Supported modes: **disable** (no TLS), **preferred** (attempts TLS, falls back to plain), **require** (enforces TLS, skips validation), **skip-verify** (enforces TLS, no certificate validation), **verify-ca** (enforces TLS, validates certificate against CA), **verify-full** (enforces TLS with full validation including hostname). Currently supported for MySQL/MariaDB and PostgreSQL. For Supabase, modes weaker than `require` (and unknown or MySQL-only modes such as `preferred` and `skip-verify`) are raised to `require`; `verify-ca` and `verify-full` are kept.
+-  TLS/SSL mode for database connections. Supported modes: **disable** (no TLS), **preferred** (attempts TLS, falls back to plain), **require** (enforces TLS, skips validation), **skip-verify** (enforces TLS, no certificate validation), **verify-ca** (enforces TLS, validates certificate against CA), **verify-full** (enforces TLS with full validation including hostname). Currently supported for MySQL/MariaDB and PostgreSQL. For Supabase, modes weaker than `require` (and unknown or MySQL-only modes such as `preferred` and `skip-verify`) are raised to `require`; `verify-ca` and `verify-full` are kept when `DB_TLS_CA_CERT` is set, and otherwise become `require` with a warning.
 -  disable
 
 ---
@@ -405,7 +405,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 - DB_TLS_CA_CERT
-- Path to CA certificate file for TLS connections. Required for **verify-ca** and **verify-full** SSL modes. Applies to MySQL/MariaDB, PostgreSQL, Supabase and CockroachDB (passed to the last three as `sslrootcert`). On those three, setting it with `DB_SSL_MODE=require` also makes the server certificate be checked against that CA when the file exists; a missing file is ignored in that mode.
+- Path to CA certificate file for TLS connections. Required for **verify-ca** and **verify-full** SSL modes. Applies to MySQL/MariaDB, PostgreSQL, Supabase and CockroachDB (passed to the last three as `sslrootcert`). On those three it is used only for **verify-ca** and **verify-full**; every other mode ignores it.
 - None
 
 ---

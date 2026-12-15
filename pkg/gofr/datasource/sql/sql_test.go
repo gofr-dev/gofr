@@ -735,35 +735,43 @@ func TestSQL_getDBConnectionString_PostgresQuoting(t *testing.T) {
 }
 
 func TestSQL_getDBConnectionString_PostgresSSLRootCert(t *testing.T) {
-	const base = "host=host port=5432 user=user password=pw dbname=test sslmode=verify-full"
+	const base = "host=host port=5432 user=user password=pw dbname=test sslmode="
 
 	testCases := []struct {
 		desc    string
 		dialect string
+		sslMode string
 		caCert  string
-		expOut  string
+		expCert string
 	}{
-		{desc: "postgres with a CA cert", dialect: "postgres", caCert: "/certs/ca.crt",
-			expOut: base + " sslrootcert=/certs/ca.crt"},
-		{desc: "supabase with a CA cert", dialect: "supabase", caCert: "/certs/ca.crt",
-			expOut: base + " sslrootcert=/certs/ca.crt"},
-		{desc: "postgres without a CA cert", dialect: "postgres", expOut: base},
-		{desc: "supabase without a CA cert", dialect: "supabase", expOut: base},
-		{desc: "path with a space and a quote", dialect: "postgres", caCert: `/my certs/it's.crt`,
-			expOut: base + ` sslrootcert='/my certs/it\'s.crt'`},
+		{desc: "postgres verify-full", dialect: "postgres", sslMode: "verify-full", caCert: "/certs/ca.crt",
+			expCert: " sslrootcert=/certs/ca.crt"},
+		{desc: "postgres verify-ca", dialect: "postgres", sslMode: "verify-ca", caCert: "/certs/ca.crt",
+			expCert: " sslrootcert=/certs/ca.crt"},
+		{desc: "supabase verify-full", dialect: "supabase", sslMode: "verify-full", caCert: "/certs/ca.crt",
+			expCert: " sslrootcert=/certs/ca.crt"},
+		{desc: "cockroachdb verify-full", dialect: "cockroachdb", sslMode: "verify-full", caCert: "/certs/ca.crt",
+			expCert: " sslrootcert=/certs/ca.crt"},
+		{desc: "path with a space and a quote", dialect: "postgres", sslMode: "verify-full", caCert: `/my certs/it's.crt`,
+			expCert: ` sslrootcert='/my certs/it\'s.crt'`},
+		{desc: "no CA cert", dialect: "postgres", sslMode: "verify-full"},
+		// With a CA, lib/pq would check the certificate for require too, and stop connections that work.
+		{desc: "require ignores the CA cert", dialect: "postgres", sslMode: "require", caCert: "/certs/ca.crt"},
+		{desc: "supabase require ignores the CA cert", dialect: "supabase", sslMode: "require", caCert: "/certs/ca.crt"},
+		{desc: "disable ignores the CA cert", dialect: "postgres", sslMode: "disable", caCert: "/certs/ca.crt"},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.desc, func(t *testing.T) {
 			connString, err := getDBConnectionString(&DBConfig{
 				Dialect: tc.dialect, HostName: "host", User: "user", Password: "pw",
-				Port: "5432", Database: "test", SSLMode: "verify-full", tlsCACert: tc.caCert,
+				Port: "5432", Database: "test", SSLMode: tc.sslMode, tlsCACert: tc.caCert,
 			})
 
 			require.NoError(t, err)
-			assert.Equal(t, tc.expOut, connString)
+			assert.Equal(t, base+tc.sslMode+tc.expCert, connString)
 
-			if tc.caCert != "" {
+			if tc.expCert != "" {
 				parsed, perr := pq.NewConfig(connString)
 				require.NoError(t, perr)
 				assert.Equal(t, tc.caCert, parsed.SSLRootCert)

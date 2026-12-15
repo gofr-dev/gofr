@@ -23,6 +23,10 @@ const (
 
 	// supabaseDirectHostPrefix is the first label of a Supabase direct-connection host.
 	supabaseDirectHostPrefix = "db"
+
+	supabaseSSLWarning = "Supabase connections require SSL. Setting DB_SSL_MODE to 'require'"
+	supabaseCAWarning  = supabaseSSLWarning + "; to verify the server certificate, " +
+		"set DB_TLS_CA_CERT to the Supabase root CA file"
 )
 
 // SupabaseConfig extends DBConfig to include Supabase-specific configuration.
@@ -43,7 +47,7 @@ func GetSupabaseConfig(configs config.Config) *SupabaseConfig {
 		return nil
 	}
 
-	dbConfig.SSLMode, _ = supabaseSSLMode(dbConfig.SSLMode) // Enforce at least require for Supabase
+	dbConfig.SSLMode, _ = supabaseSSLMode(dbConfig.SSLMode, dbConfig.tlsCACert) // Enforce at least require for Supabase
 
 	connectionType := strings.ToLower(configs.GetOrDefault("SUPABASE_CONNECTION_TYPE", connTypeDirect))
 	projectRef := configs.Get("SUPABASE_PROJECT_REF")
@@ -63,15 +67,22 @@ func GetSupabaseConfig(configs config.Config) *SupabaseConfig {
 	}
 }
 
-// supabaseSSLMode returns the DB_SSL_MODE to use for Supabase. Modes that are at least as strong as
-// require (require, verify-ca, verify-full) are kept, matched without regard to case and surrounding
-// spaces; anything weaker or unknown is raised to require, and raised is true.
-func supabaseSSLMode(mode string) (effective string, raised bool) {
+// supabaseSSLMode returns the DB_SSL_MODE to use for Supabase, and the warning to log when that is not
+// the configured one. The mode is matched without regard to case and surrounding spaces. require is
+// kept. verify-ca and verify-full are kept only with a CA file: Supabase signs its certificate with its
+// own CA, so without one every connection would fail. Anything else becomes require.
+func supabaseSSLMode(mode, caCert string) (effective, warning string) {
 	switch m := strings.ToLower(strings.TrimSpace(mode)); m {
-	case requireSSLMode, sslModeVerifyCA, sslModeVerifyFull:
-		return m, false
+	case requireSSLMode:
+		return m, ""
+	case sslModeVerifyCA, sslModeVerifyFull:
+		if caCert != "" {
+			return m, ""
+		}
+
+		return requireSSLMode, supabaseCAWarning
 	default:
-		return requireSSLMode, true
+		return requireSSLMode, supabaseSSLWarning
 	}
 }
 
@@ -100,9 +111,9 @@ func configureSupabaseConnection(supaConfig *SupabaseConfig, logger datasource.L
 		return
 	}
 
-	mode, raised := supabaseSSLMode(supaConfig.SSLMode)
-	if raised {
-		logger.Warnf("Supabase connections require SSL. Setting DB_SSL_MODE to 'require'")
+	mode, warning := supabaseSSLMode(supaConfig.SSLMode, supaConfig.tlsCACert)
+	if warning != "" {
+		logger.Warn(warning)
 	}
 
 	supaConfig.SSLMode = mode

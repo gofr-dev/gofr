@@ -520,55 +520,68 @@ func TestNewSupabaseSQL(t *testing.T) {
 	}
 }
 
-const supabaseSSLWarning = "Supabase connections require SSL. Setting DB_SSL_MODE to 'require'"
-
 type supabaseSSLModeCase struct {
-	name, mode, expected string
-	warns                bool
+	name, mode, caCert, expected string
+	warning                      string // empty means no warning
 }
 
 func supabaseSSLModeCases() []supabaseSSLModeCase {
+	const ca = "/certs/supabase.crt"
+
 	return []supabaseSSLModeCase{
-		{"empty", "", "require", true},
-		{"disable", "disable", "require", true},
-		{"allow", "allow", "require", true},
-		{"prefer", "prefer", "require", true},
-		{"preferred", "preferred", "require", true},
-		{"skip-verify", "skip-verify", "require", true},
-		{"unknown", "bogus", "require", true},
-		{"require", "require", "require", false},
-		{"verify-ca", "verify-ca", "verify-ca", false},
-		{"verify-full", "verify-full", "verify-full", false},
-		{"upper case verify-full", "VERIFY-FULL", "verify-full", false},
-		{"padded verify-ca", " Verify-CA ", "verify-ca", false},
+		{"empty", "", "", "require", supabaseSSLWarning},
+		{"disable", "disable", "", "require", supabaseSSLWarning},
+		{"disable with a CA", "disable", ca, "require", supabaseSSLWarning},
+		{"allow", "allow", "", "require", supabaseSSLWarning},
+		{"prefer", "prefer", "", "require", supabaseSSLWarning},
+		{"preferred", "preferred", "", "require", supabaseSSLWarning},
+		{"skip-verify", "skip-verify", "", "require", supabaseSSLWarning},
+		{"unknown", "bogus", "", "require", supabaseSSLWarning},
+		{"require", "require", "", "require", ""},
+		{"require with a CA", "require", ca, "require", ""},
+		{"verify-ca with a CA", "verify-ca", ca, "verify-ca", ""},
+		{"verify-full with a CA", "verify-full", ca, "verify-full", ""},
+		{"upper case verify-full with a CA", "VERIFY-FULL", ca, "verify-full", ""},
+		{"padded verify-ca with a CA", " Verify-CA ", ca, "verify-ca", ""},
+		{"verify-ca without a CA", "verify-ca", "", "require", supabaseCAWarning},
+		{"verify-full without a CA", "verify-full", "", "require", supabaseCAWarning},
 	}
+}
+
+// assertSupabaseWarning checks the warning in logs. supabaseCAWarning starts with supabaseSSLWarning, so
+// the text only it has is checked on its own.
+func assertSupabaseWarning(t *testing.T, want, logs string) {
+	t.Helper()
+
+	assert.Equal(t, want != "", strings.Contains(logs, supabaseSSLWarning))
+	assert.Equal(t, want == supabaseCAWarning, strings.Contains(logs, "DB_TLS_CA_CERT"))
 }
 
 func TestSetupSupabaseDefaults_SSLMode(t *testing.T) {
 	for _, tc := range supabaseSSLModeCases() {
 		t.Run(tc.name, func(t *testing.T) {
-			dbConfig := &DBConfig{Dialect: supabaseDialect, SSLMode: tc.mode}
+			dbConfig := &DBConfig{Dialect: supabaseDialect, SSLMode: tc.mode, tlsCACert: tc.caCert}
 
 			logs := testutil.StdoutOutputForFunc(func() {
 				setupSupabaseDefaults(dbConfig, config.NewMockConfig(nil), logging.NewMockLogger(logging.DEBUG))
 			})
 
 			assert.Equal(t, tc.expected, dbConfig.SSLMode)
-			assert.Equal(t, tc.warns, strings.Contains(logs, supabaseSSLWarning))
+			assertSupabaseWarning(t, tc.warning, logs)
 		})
 	}
 }
 
 func TestSetupSupabaseDefaults_DSNKeepsVerifyFull(t *testing.T) {
 	dbConfig := &DBConfig{Dialect: supabaseDialect, HostName: "db.xyz.supabase.co", User: "postgres",
-		Password: "pw", Port: "5432", SSLMode: "verify-full"}
+		Password: "pw", Port: "5432", SSLMode: "verify-full", tlsCACert: "/certs/supabase.crt"}
 
 	setupSupabaseDefaults(dbConfig, config.NewMockConfig(nil), logging.NewMockLogger(logging.DEBUG))
 
 	dsn, err := getDBConnectionString(dbConfig)
 
 	require.NoError(t, err)
-	assert.Contains(t, dsn, "sslmode=verify-full")
+	assert.Contains(t, dsn, "sslmode=verify-full sslrootcert=/certs/supabase.crt")
 	assert.NotContains(t, dsn, "sslmode=require")
 }
 
@@ -576,7 +589,7 @@ func TestConfigureSupabaseConnection_SSLMode(t *testing.T) {
 	for _, tc := range supabaseSSLModeCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			supaConfig := &SupabaseConfig{
-				DBConfig:       &DBConfig{Dialect: supabaseDialect, User: "postgres", SSLMode: tc.mode},
+				DBConfig:       &DBConfig{Dialect: supabaseDialect, User: "postgres", SSLMode: tc.mode, tlsCACert: tc.caCert},
 				ConnectionType: "direct",
 				ProjectRef:     "xyz",
 			}
@@ -586,7 +599,7 @@ func TestConfigureSupabaseConnection_SSLMode(t *testing.T) {
 			})
 
 			assert.Equal(t, tc.expected, supaConfig.DBConfig.SSLMode)
-			assert.Equal(t, tc.warns, strings.Contains(logs, supabaseSSLWarning))
+			assertSupabaseWarning(t, tc.warning, logs)
 		})
 	}
 }
@@ -596,6 +609,7 @@ func TestGetSupabaseConfig_SSLMode(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := config.NewMockConfig(map[string]string{
 				"DB_DIALECT": "supabase", "DB_SSL_MODE": tc.mode, "SUPABASE_PROJECT_REF": "xyz",
+				"DB_TLS_CA_CERT": tc.caCert,
 			})
 
 			supaConfig := GetSupabaseConfig(cfg)

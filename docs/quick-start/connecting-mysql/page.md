@@ -181,7 +181,7 @@ DB_USER=postgres
 DB_PASSWORD=your_database_password
 DB_NAME=postgres
 DB_PORT=5432      # Optional, defaults based on connection type
-DB_SSL_MODE=require  # Optional; raised to at least "require" for Supabase (verify-ca and verify-full are kept)
+DB_SSL_MODE=require  # Optional; raised to at least "require" for Supabase (verify-ca and verify-full need DB_TLS_CA_CERT)
 
 # Supabase-specific configs
 SUPABASE_PROJECT_REF=your_project_ref_id
@@ -189,7 +189,7 @@ SUPABASE_CONNECTION_TYPE=direct  # Options: direct, session, transaction
 SUPABASE_REGION=us-east-1  # Required for pooled connections
 ```
 
-With `verify-ca` or `verify-full`, the server certificate is checked against the system CA pool, unless the lib/pq driver finds a root certificate in `PGSSLROOTCERT` or `~/.postgresql/root.crt`. If the certificate cannot be verified, the connection fails; `DB_SSL_MODE=require` still checks the CA when such a root certificate file is present, and otherwise connects without verification.
+To have the server certificate verified, set `DB_SSL_MODE` to `verify-ca` or `verify-full` and `DB_TLS_CA_CERT` to the path of Supabase's root certificate, which you can download from the database settings in the Supabase dashboard. Without `DB_TLS_CA_CERT`, GoFr logs a warning and uses `require`, which encrypts the connection but does not verify the certificate.
 
 Alternatively, you can provide a full connection string:
 

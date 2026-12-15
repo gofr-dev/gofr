@@ -140,12 +140,12 @@ func setupSupabaseDefaults(dbConfig *DBConfig, configs config.Config, logger dat
 		dbConfig.Database = dialectPostgres
 	}
 
-	mode, raised := supabaseSSLMode(dbConfig.SSLMode)
-	if raised {
-		logger.Warnf("Supabase connections require SSL. Setting DB_SSL_MODE to 'require'")
+	mode, warning := supabaseSSLMode(dbConfig.SSLMode, dbConfig.tlsCACert)
+	if warning != "" {
+		logger.Warn(warning)
 	}
 
-	dbConfig.SSLMode = mode // Supabase needs at least require; verify-ca and verify-full are kept
+	dbConfig.SSLMode = mode // Supabase needs at least require; verify-ca and verify-full are kept with a CA
 
 	if dbConfig.Port == strconv.Itoa(defaultDBPort) {
 		dbConfig.Port = "5432"
@@ -572,11 +572,7 @@ func getDBConnectionString(dbConfig *DBConfig) (string, error) {
 			quotePGValue(dbConfig.Password), quotePGValue(dbConfig.Database),
 			quotePGValue(dbConfig.SSLMode))
 
-		// lib/pq checks the server certificate against this file for verify-ca and verify-full,
-		// and for require too once the file exists (lib/pq ssl.go, the libpq behavior).
-		if dbConfig.tlsCACert != "" {
-			connStr = fmt.Sprintf("%s sslrootcert=%s", connStr, quotePGValue(dbConfig.tlsCACert))
-		}
+		connStr += pgSSLRootCert(dbConfig)
 
 		if dbConfig.connectTimeout > 0 {
 			connStr = fmt.Sprintf("%s connect_timeout=%d", connStr, dbConfig.connectTimeout)
@@ -829,4 +825,16 @@ func getServerName(hostname string) string {
 	}
 
 	return hostname
+}
+
+// pgSSLRootCert returns the sslrootcert keyword for the libpq dialects, or "" when it must not be set.
+// Only the verify modes get the CA file. With require, lib/pq would also check the server certificate
+// against it once the file exists (lib/pq ssl.go, the libpq behavior), and require means encrypted but
+// not checked.
+func pgSSLRootCert(dbConfig *DBConfig) string {
+	if dbConfig.tlsCACert == "" || (dbConfig.SSLMode != sslModeVerifyCA && dbConfig.SSLMode != sslModeVerifyFull) {
+		return ""
+	}
+
+	return " sslrootcert=" + quotePGValue(dbConfig.tlsCACert)
 }
