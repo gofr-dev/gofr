@@ -247,9 +247,10 @@ func (c *CommonFileSystem) RemoveAll(dirPath string) error {
 
 	// Delete each object in the directory. Object stores list by plain string
 	// prefix, so "logs" also returns "logs.txt" and "logs-archive/..." (#4725):
-	// keep only the directory itself and what is under "<dir>/". The root
-	// ("" or ".") has no such boundary and keeps everything listed.
-	dir := strings.TrimSuffix(dirPath, "/")
+	// keep only the directory itself and what is under "<dir>/". The path is
+	// cleaned because FTP lists "logs/a.txt" for "./logs" and "logs//" too. The
+	// root ("", "." or "/") has no such boundary and keeps everything listed.
+	dir := strings.TrimSuffix(path.Clean(dirPath), "/")
 
 	for _, obj := range objects {
 		if dir != "" && dir != "." && obj != dir && !strings.HasPrefix(obj, dir+"/") {

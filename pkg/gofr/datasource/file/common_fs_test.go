@@ -279,6 +279,18 @@ func TestCommonFileSystem_RemoveAll_ScopedToDirectory(t *testing.T) {
 			deleted: []string{"logs/", "logs/a.txt"},
 		},
 		{
+			name:    "leading ./ on the directory, listed without it",
+			dirPath: "./logs",
+			listed:  []string{"logs/a.txt", "logs.txt"},
+			deleted: []string{"logs/a.txt"},
+		},
+		{
+			name:    "repeated trailing slash, listed with one",
+			dirPath: "logs//",
+			listed:  []string{"logs/a.txt", "logs.txt"},
+			deleted: []string{"logs/a.txt"},
+		},
+		{
 			name:    "root has no boundary and deletes everything listed",
 			dirPath: "",
 			listed:  []string{"a.txt", "dir/b.txt"},
