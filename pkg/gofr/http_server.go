@@ -46,23 +46,7 @@ type httpServer struct {
 var (
 	errInvalidCertificateFile = errors.New("invalid certificate file")
 	errInvalidKeyFile         = errors.New("invalid key file")
-	errIncompleteTLSConfig    = errors.New("incomplete TLS configuration")
 )
-
-// checkTLSConfig rejects a certificate/key pair where only one half is configured, so the
-// server never silently falls back to plain HTTP when TLS was asked for.
-func checkTLSConfig(certFile, keyFile string) error {
-	switch {
-	case certFile != "" && keyFile == "":
-		return fmt.Errorf("%w: CERT_FILE is set but KEY_FILE is empty, "+
-			"so the HTTPS server cannot start; set both or neither", errIncompleteTLSConfig)
-	case certFile == "" && keyFile != "":
-		return fmt.Errorf("%w: KEY_FILE is set but CERT_FILE is empty, "+
-			"so the HTTPS server cannot start; set both or neither", errIncompleteTLSConfig)
-	}
-
-	return nil
-}
 
 // logRouterChoice reports the route matcher the router resolved to.
 //
@@ -116,15 +100,6 @@ func newHTTPServer(c *container.Container, port int, middlewareConfigs middlewar
 	}
 }
 
-// scheme names the protocol the server will use; checkTLSConfig has already ensured the pair is complete.
-func (s *httpServer) scheme() string {
-	if s.certFile != "" {
-		return "HTTPS"
-	}
-
-	return "HTTP"
-}
-
 func (s *httpServer) run(c *container.Container) {
 	// Developer Note:
 	//	WebSocket connections do not inherently support authentication mechanisms.
@@ -135,13 +110,6 @@ func (s *httpServer) run(c *container.Container) {
 	s.router.Use(
 		middleware.WSHandlerUpgrade(c, s.ws),
 	)
-
-	// Checked before anything is published, so a later Shutdown sees no server.
-	if err := checkTLSConfig(s.certFile, s.keyFile); err != nil {
-		c.Error(err)
-
-		return
-	}
 
 	s.srvMu.Lock()
 
@@ -159,7 +127,8 @@ func (s *httpServer) run(c *container.Container) {
 		return
 	}
 
-	c.Logf("Starting %s server on port: %d", s.scheme(), s.port)
+	c.Logf("Starting server on port: %d", s.port)
+	s.warnIncompleteTLS(c)
 
 	// Assign under the lock, then operate on the local copy so the blocking
 	// ListenAndServe call below never holds it. Shutdown reads srv under the
@@ -172,12 +141,7 @@ func (s *httpServer) run(c *container.Container) {
 	s.srv = srv
 	s.srvMu.Unlock()
 
-	s.listen(c, srv)
-}
-
-// listen blocks serving srv: HTTPS when certFile and keyFile are both set, else HTTP.
-func (s *httpServer) listen(c *container.Container, srv *http.Server) {
-	// If both certFile and keyFile are set, validate and run HTTPS server
+	// If both certFile and keyFile are provided, validate and run HTTPS server
 	if s.certFile != "" && s.keyFile != "" {
 		if err := validateCertificateAndKeyFiles(s.certFile, s.keyFile); err != nil {
 			c.Error(err)
@@ -192,10 +156,25 @@ func (s *httpServer) listen(c *container.Container, srv *http.Server) {
 		return
 	}
 
-	// If neither certFile nor keyFile is set, run the HTTP server
+	// Unless both certFile and keyFile are provided, run the HTTP server
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		c.Errorf("error while listening to http server, err: %v", err)
 	}
+}
+
+// warnIncompleteTLS logs that the server falls back to plain HTTP because only one of CERT_FILE and
+// KEY_FILE is set, which otherwise looks the same as having asked for HTTP.
+func (s *httpServer) warnIncompleteTLS(c *container.Container) {
+	set, empty := "CERT_FILE", "KEY_FILE"
+
+	switch {
+	case (s.certFile == "") == (s.keyFile == ""):
+		return
+	case s.certFile == "":
+		set, empty = empty, set
+	}
+
+	c.Warnf("%s is set but %s is empty, serving plain HTTP; set both or neither", set, empty)
 }
 
 func (s *httpServer) Shutdown(ctx context.Context) error {
