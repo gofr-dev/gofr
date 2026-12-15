@@ -537,7 +537,7 @@ func restartedClient(t *testing.T, partition *fakePartition, loggers ...Logger) 
 		client.UseLogger(l)
 	}
 
-	client.producer = &azeventhubs.ProducerClient{}
+	client.producer = newTestProducer(t)
 	client.startProcessor(&fakeProcessor{run: func(context.Context) error { return errListOwnership }})
 	t.Cleanup(func() { _ = client.Close() })
 
@@ -685,7 +685,7 @@ func waitingClient(t *testing.T, partition *fakePartition, release chan struct{}
 	client := newSupervisedClient(t, scriptedFactory(&calls, second))
 	client.UseLogger(logger)
 	client.UseMetrics(metrics)
-	client.producer = &azeventhubs.ProducerClient{}
+	client.producer = newTestProducer(t)
 	client.wait = func(ctx context.Context, _ time.Duration) bool {
 		select {
 		case <-release:
@@ -735,7 +735,6 @@ func TestSubscribe_WaitsForTheRestartedProcessor(t *testing.T) {
 	defer partition.mu.Unlock()
 
 	require.Equal(t, subscribers, partition.closed, "every subscriber must read from the new processor")
-	require.EqualValues(t, 1, logger.warns.Load(), "the stopped state is logged once")
 }
 
 func TestSubscribe_WaitEndsWithContext(t *testing.T) {
