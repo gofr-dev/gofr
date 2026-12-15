@@ -2,8 +2,9 @@ package migration
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,6 +23,12 @@ type openTSDBMigrator struct {
 	filePath string
 	migrator
 	mu sync.Mutex
+
+	// afterTempCreated runs after the temporary file has been created and
+	// before anything is written to it. It is nil in production; tests set
+	// it to observe that the migration file target is still absent during
+	// that window.
+	afterTempCreated func()
 }
 
 type tsdbMigrationRecord struct {
@@ -35,9 +42,17 @@ const (
 	dirPerm = 0755
 	// defaultMigrationFilePerm is used when the migration file does not exist yet.
 	defaultMigrationFilePerm = 0644
+	// tempFilePerm is the requested mode for a new temporary file. It is 0666
+	// so the process umask decides the final mode, the same way os.Create
+	// does; a fixed mode would ignore the umask and can leave the file
+	// world-readable.
+	tempFilePerm = 0o666
+	// maxTempFileAttempts bounds the retries on a random temporary file name
+	// colliding with a file another instance already created.
+	maxTempFileAttempts = 10
+	// tempFilePrefix matches the glob tests use to find leftover temp files.
+	tempFilePrefix = ".gofr_migrations-"
 )
-
-var errNilFileHandle = errors.New("failed to create migration file: received nil file handle")
 
 // apply initializes openTSDBMigrator using the openTsdbDS.
 func (ds openTSDBDS) apply(m migrator) migrator {
@@ -94,12 +109,13 @@ func (om *openTSDBMigrator) validateExistingFile(c *container.Container) error {
 }
 
 // createEmptyMigrationFile creates a new empty migration file.
-// It writes "[]" to a temporary file in the same directory and links it
-// into place with os.Link, so concurrent instances never observe an
-// empty file. If the target already exists (another instance created it),
-// that is treated as success.
+// It writes "[]" to a temporary file in the same directory and publishes it
+// into place, so concurrent instances never observe an empty file. The
+// temporary file is created with mode 0666 so the process umask decides its
+// permissions, the same way development's plain os.Create did. If the target
+// already exists (another instance created it), that is treated as success.
 func (om *openTSDBMigrator) createEmptyMigrationFile(c *container.Container) error {
-	tmpFile, err := os.CreateTemp(filepath.Dir(om.filePath), ".gofr_migrations-*.tmp")
+	tmpFile, err := createMigrationTempFile(filepath.Dir(om.filePath))
 	if err != nil {
 		return fmt.Errorf("failed to create temporary file: %w", err)
 	}
@@ -108,18 +124,19 @@ func (om *openTSDBMigrator) createEmptyMigrationFile(c *container.Container) err
 
 	defer func() {
 		_ = tmpFile.Close()
-		_ = os.Remove(tmpFilePath) // Clean up temp file
+
+		_ = os.Remove(tmpFilePath) // Clean up temp file if it was not published
 	}()
+
+	// The target must still be absent here: the temp file exists, nothing
+	// has been written yet, and the migration file has not been published.
+	if om.afterTempCreated != nil {
+		om.afterTempCreated()
+	}
 
 	// Write "[]" to the temp file.
 	if _, err := tmpFile.WriteString("[]"); err != nil {
 		return fmt.Errorf("failed to initialize migration file: %w", err)
-	}
-
-	// os.CreateTemp creates the file with 0600; give it the default
-	// migration file mode.
-	if err := tmpFile.Chmod(defaultMigrationFilePerm); err != nil {
-		return fmt.Errorf("failed to set temporary file permissions: %w", err)
 	}
 
 	// Close the temp file first: Windows cannot rename a file that is still open
@@ -127,17 +144,78 @@ func (om *openTSDBMigrator) createEmptyMigrationFile(c *container.Container) err
 		return fmt.Errorf("failed to close temporary file: %w", err)
 	}
 
-	// Link the temp file into place. os.Link fails if the target already
-	// exists; treat that as success because another instance already
-	// created the migration file.
-	if err := os.Link(tmpFilePath, om.filePath); err != nil {
-		if os.IsExist(err) {
-			return nil
-		}
-		return fmt.Errorf("failed to create migration file: %w", err)
+	if err := publishMigrationFile(tmpFilePath, om.filePath); err != nil {
+		return err
 	}
 
 	c.Debugf("Created new migration file: %s", om.filePath)
+
+	return nil
+}
+
+// createMigrationTempFile creates a uniquely named empty file in dir. O_EXCL
+// makes the creation fail instead of truncating a file another instance
+// already owns, and the random name keeps concurrent instances from colliding.
+func createMigrationTempFile(dir string) (*os.File, error) {
+	var err error
+
+	for range maxTempFileAttempts {
+		var name string
+
+		name, err = migrationTempFileName(dir)
+		if err != nil {
+			return nil, err
+		}
+
+		var f *os.File
+
+		f, err = os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, tempFilePerm)
+		if err == nil {
+			return f, nil
+		}
+
+		if !os.IsExist(err) {
+			return nil, err
+		}
+	}
+
+	return nil, err
+}
+
+// migrationTempFileName returns a temp file path in dir with a
+// cryptographically random suffix.
+func migrationTempFileName(dir string) (string, error) {
+	var suffix [8]byte
+
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return "", fmt.Errorf("failed to generate temporary file name: %w", err)
+	}
+
+	return filepath.Join(dir, tempFilePrefix+hex.EncodeToString(suffix[:])+".tmp"), nil
+}
+
+// publishMigrationFile publishes tempPath as target. os.Link comes first
+// because it fails when the target already exists, which means another
+// instance created the migration file first and its content must be kept.
+// Hard links are not supported everywhere - FUSE mounts report
+// "operation not supported" - so when Link fails for any other reason the
+// temp file is renamed into place instead, but only while the target is
+// still absent, so an existing migration file is never overwritten.
+func publishMigrationFile(tempPath, target string) error {
+	err := os.Link(tempPath, target)
+	if err == nil || os.IsExist(err) {
+		return nil
+	}
+
+	if _, statErr := os.Stat(target); statErr == nil {
+		return nil // the target appeared while we were linking
+	} else if !os.IsNotExist(statErr) {
+		return fmt.Errorf("failed to create migration file: %w", err)
+	}
+
+	if err = os.Rename(tempPath, target); err != nil && !os.IsExist(err) {
+		return fmt.Errorf("failed to create migration file: %w", err)
+	}
 
 	return nil
 }

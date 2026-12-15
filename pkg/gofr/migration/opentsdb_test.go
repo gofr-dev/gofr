@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1489,7 +1490,9 @@ func Test_OpenTSDBWriteMigrationsAtomically_FileMode(t *testing.T) {
 	}{{
 		desc: "keeps the existing file mode",
 		setup: func(t *testing.T, filePath string) {
-			require.NoError(t, os.WriteFile(filePath, []byte("[]"), 0o640))
+			t.Helper()
+
+			require.NoError(t, os.WriteFile(filePath, []byte("[]"), 0o600))
 			require.NoError(t, os.Chmod(filePath, 0o640))
 		},
 		want: 0o640,
@@ -1517,24 +1520,66 @@ func Test_OpenTSDBWriteMigrationsAtomically_FileMode(t *testing.T) {
 
 func Test_OpenTSDBCreateEmptyMigrationFile_Concurrent(t *testing.T) {
 	filePath := filepath.Join(t.TempDir(), "migrations.json")
+
 	const instances = 8
+
 	mockContainer, _ := container.NewMockContainer(t)
 
 	var wg sync.WaitGroup
+
 	errs := make([]error, instances)
+
 	for i := 0; i < instances; i++ {
 		wg.Add(1)
+
 		go func(i int) {
 			defer wg.Done()
+
 			om := &openTSDBMigrator{filePath: filePath}
+
 			errs[i] = om.createEmptyMigrationFile(mockContainer)
 		}(i)
 	}
+
 	wg.Wait()
 
 	for i := range errs {
 		require.NoError(t, errs[i], "instance %d", i)
 	}
+
+	data, err := os.ReadFile(filePath)
+	require.NoError(t, err)
+	assert.Equal(t, "[]", string(data))
+}
+
+// Test_OpenTSDBCreateEmptyMigrationFile_TargetAbsentBeforeWrite pins the
+// window the atomic publish closes: a goroutine reads the target after the
+// temp file exists but before "[]" is written to it, and the migration file
+// must still be absent then. development created the target up front, so a
+// reader in that window could observe an empty or partially written file
+// instead of a missing one.
+func Test_OpenTSDBCreateEmptyMigrationFile_TargetAbsentBeforeWrite(t *testing.T) {
+	filePath := filepath.Join(t.TempDir(), "migrations.json")
+	mockContainer, _ := container.NewMockContainer(t)
+
+	var readErr error
+
+	om := &openTSDBMigrator{
+		filePath: filePath,
+		afterTempCreated: func() {
+			readDone := make(chan error, 1)
+
+			go func() {
+				_, err := os.Stat(filePath)
+				readDone <- err
+			}()
+
+			readErr = <-readDone
+		},
+	}
+
+	require.NoError(t, om.createEmptyMigrationFile(mockContainer))
+	require.ErrorIs(t, readErr, fs.ErrNotExist, "target must not exist while the temp file is being written")
 
 	data, err := os.ReadFile(filePath)
 	require.NoError(t, err)
