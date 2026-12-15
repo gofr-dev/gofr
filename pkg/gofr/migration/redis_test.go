@@ -430,29 +430,49 @@ func TestRedisMigrator_CommitMigration_ExecError(t *testing.T) {
 }
 
 func TestRedisMigrator_Rollback(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	t.Cleanup(ctrl.Finish)
-
-	c, _ := container.NewMockContainer(t)
-	mockMigrator := NewMockmigrator(ctrl)
-	mockLogger := container.NewMockLogger(ctrl)
-	c.Logger = mockLogger
-
-	s, _ := miniredis.Run()
-	defer s.Close()
-
-	client := goRedis.NewClient(&goRedis.Options{Addr: s.Addr()})
-	m := redisMigrator{Redis: client, migrator: mockMigrator}
-
-	data := transactionData{
-		MigrationNumber: 1,
-		RedisTx:         client.TxPipeline(),
+	tests := []struct {
+		desc   string
+		result *goRedis.Cmd
+	}{
+		{desc: "lock owned by this process is released", result: goRedis.NewCmdResult(int64(1), nil)},
+		{desc: "lock held by another process is left alone", result: goRedis.NewCmdResult(int64(0), nil)},
+		{desc: "release error does not stop the exit", result: goRedis.NewCmdResult(nil, errEval)},
 	}
 
-	mockMigrator.EXPECT().rollback(c, &data)
-	mockLogger.EXPECT().Fatalf(gomock.Any(), gomock.Any())
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
 
-	m.rollback(c, &data)
+			c, mocks := container.NewMockContainer(t)
+			mockMigrator := NewMockmigrator(ctrl)
+			mockLogger := container.NewMockLogger(ctrl)
+			c.Logger = mockLogger
+
+			s, _ := miniredis.Run()
+			defer s.Close()
+
+			client := goRedis.NewClient(&goRedis.Options{Addr: s.Addr()})
+			m := redisMigrator{Redis: client, migrator: mockMigrator}
+
+			data := transactionData{
+				MigrationNumber: 1,
+				OwnerID:         "owner-1",
+				RedisTx:         client.TxPipeline(),
+			}
+
+			// The lock is released before Fatalf, because Fatalf exits the process and skips any defer.
+			gomock.InOrder(
+				mocks.Redis.EXPECT().Eval(gomock.Any(), gomock.Any(), []string{lockKey}, "owner-1").Return(tc.result),
+				mockMigrator.EXPECT().rollback(c, &data),
+				mockLogger.EXPECT().Fatalf(gomock.Any(), gomock.Any()),
+			)
+			mockLogger.EXPECT().Debug(gomock.Any()).AnyTimes()
+			mockLogger.EXPECT().Errorf(gomock.Any()).AnyTimes()
+			mockLogger.EXPECT().Errorf(gomock.Any(), gomock.Any()).AnyTimes()
+
+			m.rollback(c, &data)
+		})
+	}
 }
 
 func TestRedisMigrator_UnlockError(t *testing.T) {
