@@ -15,6 +15,8 @@ import (
 type deadlineConn struct {
 	net.Conn
 	idle time.Duration
+	// onTimeout, when set, runs after a timeout has closed the connection.
+	onTimeout func()
 }
 
 func (c *deadlineConn) Read(p []byte) (int, error) {
@@ -42,5 +44,9 @@ func (c *deadlineConn) Write(p []byte) (int, error) {
 func (c *deadlineConn) closeOnTimeout(err error) {
 	if errors.Is(err, os.ErrDeadlineExceeded) {
 		_ = c.Conn.Close()
+
+		if c.onTimeout != nil {
+			c.onTimeout()
+		}
 	}
 }

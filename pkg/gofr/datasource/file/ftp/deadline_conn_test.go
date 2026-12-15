@@ -83,3 +83,24 @@ func TestDeadlineConn_WriteTimesOutAndCloses(t *testing.T) {
 		}
 	}
 }
+
+// A timeout on one connection of an FTP session tells the session, so the control connection
+// can be closed with it.
+func TestDeadlineConn_OnTimeout(t *testing.T) {
+	client, server := net.Pipe()
+
+	defer client.Close()
+	defer server.Close()
+
+	timedOut := make(chan struct{}, 1)
+	conn := &deadlineConn{Conn: client, idle: 50 * time.Millisecond, onTimeout: func() { timedOut <- struct{}{} }}
+
+	_, err := conn.Read(make([]byte, 1))
+	require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+
+	select {
+	case <-timedOut:
+	default:
+		t.Fatal("onTimeout was not called")
+	}
+}
