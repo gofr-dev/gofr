@@ -71,6 +71,11 @@ type storageAdapter struct {
 	// data transfer it starts, runs under cmdMu. Readers use their own connection instead
 	// (see openReader), because their transfer stays open until the caller closes them.
 	cmdMu sync.Mutex
+
+	// sizeProbed is the connection whose answer to SIZE on a directory is in sizeOnlyFiles, see
+	// sizeTellsFiles. Both are guarded by cmdMu.
+	sizeProbed    *ftp.ServerConn
+	sizeOnlyFiles bool
 }
 
 // Connect initializes the FTP client and logs in to the server.
@@ -426,7 +431,7 @@ func (s *storageAdapter) StatObject(_ context.Context, name string) (*file.Objec
 	objectPath := s.buildPath(trimmed)
 
 	s.cmdMu.Lock()
-	entry, err := statEntry(conn, objectPath)
+	entry, err := s.statEntry(conn, objectPath)
 	s.cmdMu.Unlock()
 
 	if err != nil {
@@ -449,7 +454,7 @@ func (s *storageAdapter) StatObject(_ context.Context, name string) (*file.Objec
 // statEntry returns the entry for objectPath itself, never one of its children. It asks the
 // server with MLST and, when the server has no MLST, lists the parent directory and picks the
 // entry by base name. The caller must hold cmdMu.
-func statEntry(conn *ftp.ServerConn, objectPath string) (*ftp.Entry, error) {
+func (s *storageAdapter) statEntry(conn *ftp.ServerConn, objectPath string) (*ftp.Entry, error) {
 	clean := path.Clean(objectPath)
 
 	// The root has no parent entry to match, so listing it proves it exists.
@@ -470,7 +475,7 @@ func statEntry(conn *ftp.ServerConn, objectPath string) (*ftp.Entry, error) {
 	// SIZE (+MDTM) costs one short reply, where a listing of a big parent costs the whole
 	// directory. It also finds a dotfile in a subdirectory, which LIST hides. A directory and
 	// a missing path both fail it, so the parent listing tells them apart.
-	if entry := statFromSize(conn, clean); entry != nil {
+	if entry := s.statFromSize(conn, clean); entry != nil {
 		return entry, nil
 	}
 
@@ -478,10 +483,15 @@ func statEntry(conn *ftp.ServerConn, objectPath string) (*ftp.Entry, error) {
 }
 
 // statFromSize returns a file entry built from SIZE and MDTM, or nil when the server refuses
-// SIZE. A missing MDTM only leaves the time zero.
-func statFromSize(conn *ftp.ServerConn, clean string) *ftp.Entry {
+// SIZE or answers it for directories too. A missing MDTM only leaves the time zero. The caller
+// must hold cmdMu.
+func (s *storageAdapter) statFromSize(conn *ftp.ServerConn, clean string) *ftp.Entry {
+	if s.sizeProbed == conn && !s.sizeOnlyFiles {
+		return nil
+	}
+
 	size, err := conn.FileSize(clean)
-	if err != nil || size < 0 {
+	if err != nil || size < 0 || !s.sizeTellsFiles(conn) {
 		return nil
 	}
 
@@ -492,6 +502,26 @@ func statFromSize(conn *ftp.ServerConn, clean string) *ftp.Entry {
 	}
 
 	return entry
+}
+
+// sizeTellsFiles reports whether the server refuses SIZE for a directory, so that an answer means
+// a file. Some servers answer it for both. It asks for the size of the working directory once per
+// connection. The caller must hold cmdMu.
+func (s *storageAdapter) sizeTellsFiles(conn *ftp.ServerConn) bool {
+	if s.sizeProbed == conn {
+		return s.sizeOnlyFiles
+	}
+
+	_, err := conn.FileSize(".")
+
+	var reply *textproto.Error
+	if err != nil && !errors.As(err, &reply) {
+		return false // the connection failed, so nothing is known about the server
+	}
+
+	s.sizeProbed, s.sizeOnlyFiles = conn, err != nil
+
+	return s.sizeOnlyFiles
 }
 
 // statRoot returns a directory entry for the root when the server lists it.
@@ -591,7 +621,7 @@ func (s *storageAdapter) makeDir(_ context.Context, name string) error {
 	}
 
 	// MKD is refused for an existing path too, so ask the server what is there.
-	entry, err := statEntry(conn, dirPath)
+	entry, err := s.statEntry(conn, dirPath)
 	if err != nil {
 		// A non-empty dot-directory is hidden from the parent listing and answers a listing of
 		// itself with its children, which statEntry cannot tell from a missing path.

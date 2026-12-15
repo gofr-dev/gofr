@@ -2191,6 +2191,30 @@ func TestStorageAdapter_StatObject_SizeBeforeParentList(t *testing.T) {
 	assert.Zero(t, listCalls.Load())
 }
 
+// Some servers answer SIZE for a directory too. There SIZE cannot tell a file from a directory, so
+// the parent listing decides, and SIZE is not asked again.
+func TestStorageAdapter_StatObject_SizeAnsweredForDirectories(t *testing.T) {
+	port, listCalls := startFakeSizeFTPServer(t,
+		map[string]string{"": "drwxr-xr-x   2 u g 4096 Jan  2 03:04 logs\r\n" +
+			"-rw-r--r--   1 u g   12 Jan  2 03:04 app.log\r\n"},
+		map[string]string{".": "4096", "logs": "4096", "app.log": "12"})
+
+	adapter := &storageAdapter{cfg: getTestConfig(port)}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	info, err := adapter.StatObject(t.Context(), "logs")
+
+	require.NoError(t, err)
+	assert.True(t, info.IsDir)
+
+	info, err = adapter.StatObject(t.Context(), "app.log")
+
+	require.NoError(t, err)
+	assert.False(t, info.IsDir)
+	assert.Equal(t, int64(12), info.Size)
+	assert.Equal(t, int32(2), listCalls.Load())
+}
+
 // SIZE is refused for a directory and for a missing path alike, so the parent listing decides.
 func TestStorageAdapter_StatObject_SizeFailsFallsBackToParentList(t *testing.T) {
 	port, listCalls := startFakeSizeFTPServer(t,
