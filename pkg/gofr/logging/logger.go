@@ -8,6 +8,8 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -121,18 +123,81 @@ func (l *logger) logf(level Level, format string, args ...any) {
 // allocation count is identical either way -- measured at 4 for Log and 6 for
 // Infof, before and after. encoding/json produces the same bytes for both.
 //
-// An error message (or an error element of a multi-argument message) is written
-// as its Error() text: encoding/json would otherwise write most errors as {}.
+// An error message (or an error element of a multi-argument message) that
+// encoding/json would write as {} is written as its Error() text instead.
 func (*logger) encodeJSON(entry *logEntry, out io.Writer) {
 	entry.Message = jsonMessage(entry.Message)
 
 	_ = json.NewEncoder(out).Encode(entry)
 }
 
-// errorText returns v.Error() when v is an error that encoding/json would not
-// already encode meaningfully. Errors that implement json.Marshaler or
-// encoding.TextMarshaler keep their own encoding, and a typed-nil pointer is
-// left alone (it encodes as null, and Error() on it could panic).
+// emptyJSONTypes caches hasNoJSONFields per error type, because walking a type's
+// fields allocates. It holds one entry per error type the application logs.
+//
+//nolint:gochecknoglobals // a process-wide cache of a property of types
+var emptyJSONTypes sync.Map // reflect.Type -> bool
+
+// hasNoJSONFields reports whether t is a struct, or a pointer to one, with no
+// field encoding/json writes, so that it encodes as {}.
+func hasNoJSONFields(t reflect.Type) bool {
+	if empty, ok := emptyJSONTypes.Load(t); ok {
+		return empty.(bool)
+	}
+
+	empty := !writesJSONFields(t)
+	emptyJSONTypes.Store(t, empty)
+
+	return empty
+}
+
+func writesJSONFields(t reflect.Type) bool {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+
+	if t.Kind() != reflect.Struct {
+		return true
+	}
+
+	for _, f := range reflect.VisibleFields(t) {
+		tag := f.Tag.Get("json")
+		if !f.IsExported() || tag == "-" {
+			continue
+		}
+
+		ft := f.Type
+		if ft.Kind() == reflect.Pointer {
+			ft = ft.Elem()
+		}
+
+		// encoding/json inlines an untagged embedded struct, and VisibleFields
+		// lists its fields as well, so the struct itself is not a field.
+		if f.Anonymous && ft.Kind() == reflect.Struct && strings.Split(tag, ",")[0] == "" {
+			continue
+		}
+
+		return true
+	}
+
+	return false
+}
+
+// safeErrorText returns err.Error(). A panic in Error() (e.g. an error with a nil
+// field) is recovered and reported in the text, as fmt does for terminal output.
+func safeErrorText(err error) (text string) {
+	defer func() {
+		if r := recover(); r != nil {
+			text = fmt.Sprintf("%%!v(PANIC=Error method: %v)", r)
+		}
+	}()
+
+	return err.Error()
+}
+
+// errorText returns the Error() text of v when v is an error that encoding/json
+// would write as {}. Every other error keeps the JSON it has: one with exported
+// fields, one that implements json.Marshaler or encoding.TextMarshaler, one that
+// is not a struct, and a typed-nil pointer (null, and Error() on it could panic).
 func errorText(v any) (string, bool) {
 	err, ok := v.(error)
 	if !ok {
@@ -148,12 +213,14 @@ func errorText(v any) (string, bool) {
 		return "", false
 	}
 
-	// fmt.Sprint recovers a panic in Error() (e.g. an error with a nil field),
-	// exactly as terminal output does.
-	return fmt.Sprint(err), true
+	if !hasNoJSONFields(reflect.TypeOf(v)) {
+		return "", false
+	}
+
+	return safeErrorText(err), true
 }
 
-// jsonMessage replaces error values in msg with their text. A []any is cloned
+// jsonMessage replaces errors in msg that would be written as {} with their text. A []any is cloned
 // before its first change, so the caller's slice is never written; a message
 // with no error is returned as-is, without allocating.
 func jsonMessage(msg any) any {
