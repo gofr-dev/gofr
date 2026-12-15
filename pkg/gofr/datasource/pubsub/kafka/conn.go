@@ -6,6 +6,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/segmentio/kafka-go"
 )
@@ -23,25 +24,17 @@ type Conn struct {
 // k.conn / k.dialer writes must be serialized against the readers that
 // take connMu (Health, Controller, ensureConnected, getNewReader, ...).
 func (k *kafkaClient) initialize(ctx context.Context) error {
-	dialer, err := setupDialer(&k.config)
+	multi, err := k.dial(ctx)
 	if err != nil {
 		return err
 	}
 
-	conns, err := connectToBrokers(ctx, k.config.Brokers, dialer, k.logger)
-	if err != nil {
-		return err
-	}
-
-	multi := &multiConn{
-		conns:  conns,
-		dialer: dialer,
-	}
-
-	writer := createKafkaWriter(&k.config, dialer, k.logger)
+	// The writer and the readers must use the dialer that connected: after a
+	// plaintext fallback it is not the one KAFKA_SECURITY_PROTOCOL asks for.
+	writer := createKafkaWriter(&k.config, multi.dialer, k.logger)
 	reader := make(map[string]Reader)
 
-	k.logger.Logf("connected to %d Kafka brokers", len(conns))
+	k.logger.Logf("connected to %d Kafka brokers", len(multi.conns))
 
 	k.connMu.Lock()
 
@@ -59,7 +52,7 @@ func (k *kafkaClient) initialize(ctx context.Context) error {
 	default:
 	}
 
-	k.dialer = dialer
+	k.dialer = multi.dialer
 	k.conn = multi
 
 	// writer is published under connMu alongside conn: retryConnect calls
@@ -165,6 +158,15 @@ func (m *multiConn) Controller() (kafka.Broker, error) {
 	}
 
 	return kafka.Broker{}, errNoActiveConnections
+}
+
+// setDeadline bounds reads and writes on every connection that supports it; a zero time removes the bound.
+func (m *multiConn) setDeadline(t time.Time) {
+	for _, conn := range m.conns {
+		if d, ok := conn.(interface{ SetDeadline(time.Time) error }); ok {
+			_ = d.SetDeadline(t)
+		}
+	}
 }
 
 func (m *multiConn) CreateTopics(topics ...kafka.TopicConfig) error {

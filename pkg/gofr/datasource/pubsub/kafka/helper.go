@@ -171,27 +171,26 @@ func (k *kafkaClient) ensureConnected(ctx context.Context) bool {
 // caller MUST hold connMu for writing. It deliberately does not touch the
 // writer or reader map — those keep their own connections.
 func (k *kafkaClient) reconnectAdminLocked(ctx context.Context) error {
-	dialer := k.dialer
-	if dialer == nil {
-		d, err := setupDialer(&k.config)
-		if err != nil {
-			return err
-		}
+	var (
+		conn *multiConn
+		err  error
+	)
 
-		dialer = d
+	// A dialer that already connected is reused as it is, so a client that
+	// reached the broker securely never falls back to plaintext here.
+	if k.dialer == nil {
+		conn, err = k.dial(ctx)
+	} else {
+		conn, err = k.dialWith(ctx, k.dialer)
 	}
 
-	conns, err := connectToBrokers(ctx, k.config.Brokers, dialer, k.logger)
 	if err != nil {
 		return err
 	}
 
 	old := k.conn
-	k.conn = &multiConn{
-		conns:  conns,
-		dialer: dialer,
-	}
-	k.dialer = dialer
+	k.conn = conn
+	k.dialer = conn.dialer
 
 	// Safe to close while holding the write lock: no other goroutine can
 	// be using the old multiConn because admin entry points all take
@@ -203,11 +202,100 @@ func (k *kafkaClient) reconnectAdminLocked(ctx context.Context) error {
 	return nil
 }
 
-func setupDialer(conf *Config) (*kafka.Dialer, error) {
-	dialer := &kafka.Dialer{
+// dial connects to the brokers with the configured security protocol.
+//
+// A protocol that is not uppercase used to be ignored, and the client connected
+// in plaintext, so an app with such a value and a plaintext listener works. To
+// keep it working, a failed secure connect is retried in plaintext for those
+// values only. An uppercase value never falls back.
+func (k *kafkaClient) dial(ctx context.Context) (*multiConn, error) {
+	conn, err := k.dialConfigured(ctx)
+	if err == nil || !allowsPlaintextFallback(k.config.SecurityProtocol) {
+		return conn, err
+	}
+
+	plain, plainErr := k.dialPlaintext(ctx)
+	if plainErr != nil {
+		k.logger.Debugf("kafka plaintext fallback not used: %v", plainErr)
+
+		return nil, err
+	}
+
+	k.plaintextWarnOnce.Do(func() {
+		logWarnf(k.logger, "KAFKA_SECURITY_PROTOCOL '%s' could not connect with %s (%v); falling back to plaintext as before; "+
+			"set PLAINTEXT or fix the broker; this fallback will be removed in a future release",
+			k.config.SecurityProtocol, strings.ToUpper(k.config.SecurityProtocol), err)
+	})
+
+	return plain, nil
+}
+
+func (k *kafkaClient) dialConfigured(ctx context.Context) (*multiConn, error) {
+	dialer, err := setupDialer(&k.config)
+	if err != nil {
+		return nil, err
+	}
+
+	return k.dialWith(ctx, dialer)
+}
+
+// dialPlaintext connects without TLS and SASL, and returns the connection only
+// if a broker answers on it. A plaintext dial just opens a TCP connection, so it
+// also succeeds against a TLS or SASL listener that then rejects every request.
+func (k *kafkaClient) dialPlaintext(ctx context.Context) (*multiConn, error) {
+	conn, err := k.dialWith(ctx, newPlaintextDialer())
+	if err != nil {
+		return nil, err
+	}
+
+	// A listener that never answers must not block the caller.
+	conn.setDeadline(time.Now().Add(defaultRetryTimeout))
+
+	if _, err := conn.Controller(); err != nil {
+		return nil, errors.Join(err, conn.Close())
+	}
+
+	conn.setDeadline(time.Time{})
+
+	return conn, nil
+}
+
+func (k *kafkaClient) dialWith(ctx context.Context, dialer *kafka.Dialer) (*multiConn, error) {
+	conns, err := connectToBrokers(ctx, k.config.Brokers, dialer, k.logger)
+	if err != nil {
+		return nil, err
+	}
+
+	return &multiConn{conns: conns, dialer: dialer}, nil
+}
+
+// allowsPlaintextFallback reports whether protocol asks for SASL or TLS in a casing that used to be ignored.
+func allowsPlaintextFallback(protocol string) bool {
+	upper := strings.ToUpper(protocol)
+
+	return protocol != upper && upper != protocolPlainText
+}
+
+// logWarnf logs at WARN when the logger supports it, as the pubsub Logger interface has no Warnf.
+func logWarnf(logger pubsub.Logger, format string, args ...any) {
+	if w, ok := logger.(interface{ Warnf(string, ...any) }); ok {
+		w.Warnf(format, args...)
+
+		return
+	}
+
+	logger.Errorf(format, args...)
+}
+
+func newPlaintextDialer() *kafka.Dialer {
+	return &kafka.Dialer{
 		Timeout:   defaultRetryTimeout,
 		DualStack: true,
 	}
+}
+
+func setupDialer(conf *Config) (*kafka.Dialer, error) {
+	dialer := newPlaintextDialer()
 
 	// The validators match the protocol case-insensitively, so the dialer must too.
 	protocol := strings.ToUpper(conf.SecurityProtocol)

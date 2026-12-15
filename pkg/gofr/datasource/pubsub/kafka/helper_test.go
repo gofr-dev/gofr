@@ -2,6 +2,8 @@ package kafka
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"net"
 	"path/filepath"
 	"testing"
@@ -10,7 +12,9 @@ import (
 	"github.com/segmentio/kafka-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
+	"gofr.dev/pkg/gofr/datasource/pubsub"
 	"gofr.dev/pkg/gofr/logging"
 )
 
@@ -224,6 +228,309 @@ func TestKafkaClient_readMessages_NoMessages(t *testing.T) {
 
 			require.NoError(t, err)
 			assert.Equal(t, tc.expResult, result)
+		})
+	}
+}
+
+// warnRecorder is a logger with Warnf that keeps the formatted WARN lines.
+type warnRecorder struct {
+	logging.Logger
+	warns []string
+}
+
+func (w *warnRecorder) Warnf(format string, args ...any) {
+	w.warns = append(w.warns, fmt.Sprintf(format, args...))
+}
+
+// errorRecorder has only the pubsub.Logger methods, so no Warnf, and keeps the formatted ERROR lines.
+type errorRecorder struct {
+	pubsub.Logger
+	errs []string
+}
+
+func (e *errorRecorder) Errorf(format string, args ...any) {
+	e.errs = append(e.errs, fmt.Sprintf(format, args...))
+}
+
+// deadlineConn is a connection that, like *kafka.Conn, has SetDeadline.
+type deadlineConn struct {
+	*MockConnection
+	deadlines []time.Time
+}
+
+func (d *deadlineConn) SetDeadline(t time.Time) error {
+	d.deadlines = append(d.deadlines, t)
+
+	return nil
+}
+
+func isSecure(d *kafka.Dialer) bool {
+	return d.TLS != nil || d.SASLMechanism != nil
+}
+
+// stubDialByProtocol replaces connectToBrokers: a dial with TLS or SASL returns secure, a plain one
+// returns plain, and a nil connection makes that dial fail. It returns the dialers used, in order.
+func stubDialByProtocol(t *testing.T, secure, plain Connection) *[]*kafka.Dialer {
+	t.Helper()
+
+	original := connectToBrokers
+
+	t.Cleanup(func() { connectToBrokers = original })
+
+	dialers := &[]*kafka.Dialer{}
+
+	connectToBrokers = func(_ context.Context, _ []string, d *kafka.Dialer, _ pubsub.Logger) ([]Connection, error) {
+		*dialers = append(*dialers, d)
+
+		conn := plain
+		if isSecure(d) {
+			conn = secure
+		}
+
+		if conn == nil {
+			return nil, errFailedToConnectBrokers
+		}
+
+		return []Connection{conn}, nil
+	}
+
+	return dialers
+}
+
+// answeringConn is a connection to a broker that answers requests.
+func answeringConn(ctrl *gomock.Controller) *MockConnection {
+	conn := NewMockConnection(ctrl)
+	conn.EXPECT().Controller().Return(kafka.Broker{Host: "broker", Port: 9092}, nil).AnyTimes()
+	conn.EXPECT().Close().Return(nil).AnyTimes()
+
+	return conn
+}
+
+func secureConfig(protocol string) Config {
+	return Config{
+		Brokers:          []string{"localhost:9092"},
+		ConsumerGroupID:  "consumer",
+		BatchSize:        1,
+		BatchBytes:       1,
+		BatchTimeout:     1,
+		SecurityProtocol: protocol,
+		SASLMechanism:    "PLAIN",
+		SASLUser:         "u",
+		SASLPassword:     "p",
+		TLS:              TLSConfig{InsecureSkipVerify: true},
+	}
+}
+
+func TestKafkaClient_initialize_FallsBackToPlaintext(t *testing.T) {
+	unreadableCA := secureConfig("ssl")
+	unreadableCA.TLS.CACertFile = filepath.Join(t.TempDir(), "missing-ca.pem")
+
+	unknownMechanism := secureConfig("sasl_plaintext")
+	unknownMechanism.SASLMechanism = "UNKNOWN"
+
+	tests := []struct {
+		desc     string
+		config   Config
+		expDials int
+		expWarn  string
+	}{
+		{desc: "ssl", config: secureConfig("ssl"), expDials: 2, expWarn: "'ssl' could not connect with SSL ("},
+		{desc: "sasl_plaintext", config: secureConfig("sasl_plaintext"), expDials: 2,
+			expWarn: "'sasl_plaintext' could not connect with SASL_PLAINTEXT ("},
+		{desc: "sasl_ssl", config: secureConfig("sasl_ssl"), expDials: 2, expWarn: "'sasl_ssl' could not connect with SASL_SSL ("},
+		{desc: "Sasl_Ssl", config: secureConfig("Sasl_Ssl"), expDials: 2, expWarn: "'Sasl_Ssl' could not connect with SASL_SSL ("},
+		// These settings were never read for a lowercase protocol, so they must not stop the client either.
+		{desc: "unreadable CA file", config: unreadableCA, expDials: 1, expWarn: errCACertFileRead.Error()},
+		{desc: "unknown SASL mechanism", config: unknownMechanism, expDials: 1, expWarn: errUnsupportedSASLMechanism.Error()},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			dialers := stubDialByProtocol(t, nil, answeringConn(gomock.NewController(t)))
+			logger := &warnRecorder{Logger: logging.NewMockLogger(logging.DEBUG)}
+			k := &kafkaClient{config: tc.config, logger: logger}
+
+			require.NoError(t, k.initialize(t.Context()))
+
+			t.Cleanup(func() { _ = k.Close() })
+
+			assert.Len(t, *dialers, tc.expDials)
+			assert.False(t, isSecure(k.dialer))
+			require.Len(t, logger.warns, 1)
+			assert.Contains(t, logger.warns[0], tc.expWarn)
+			assert.Contains(t, logger.warns[0], "falling back to plaintext")
+		})
+	}
+}
+
+// After a fallback every connection must be plaintext, or publish, subscribe and Query would still fail.
+func TestKafkaClient_initialize_FallbackDialerIsUsedEverywhere(t *testing.T) {
+	stubDialByProtocol(t, nil, answeringConn(gomock.NewController(t)))
+
+	k := &kafkaClient{config: secureConfig("sasl_ssl"), logger: logging.NewMockLogger(logging.DEBUG)}
+
+	require.NoError(t, k.initialize(t.Context()))
+
+	t.Cleanup(func() { _ = k.Close() })
+
+	writer, ok := k.writer.(*kafka.Writer)
+	require.True(t, ok)
+
+	transport, ok := writer.Transport.(*kafka.Transport)
+	require.True(t, ok)
+	assert.Nil(t, transport.TLS)
+	assert.Nil(t, transport.SASL)
+
+	groupReader, ok := k.getNewReader("orders").(*kafka.Reader)
+	require.True(t, ok)
+
+	t.Cleanup(func() { _ = groupReader.Close() })
+
+	queryReader, err := k.createReader("orders", 0)
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = queryReader.Close() })
+
+	assert.False(t, isSecure(k.dialer))
+	assert.Same(t, k.dialer, k.conn.dialer)
+	assert.Same(t, k.dialer, groupReader.Config().Dialer)
+	assert.Same(t, k.dialer, queryReader.Config().Dialer)
+}
+
+func TestKafkaClient_initialize_NoFallback(t *testing.T) {
+	tests := []struct {
+		desc       string
+		protocol   string
+		secureDial bool
+		expErr     error
+		expSecure  bool
+	}{
+		{desc: "uppercase SSL fails", protocol: protocolSSL, expErr: errFailedToConnectBrokers, expSecure: true},
+		{desc: "uppercase SASL_PLAINTEXT fails", protocol: protocolSASL, expErr: errFailedToConnectBrokers, expSecure: true},
+		{desc: "uppercase SASL_SSL fails", protocol: protocolSASLSSL, expErr: errFailedToConnectBrokers, expSecure: true},
+		{desc: "lowercase ssl connects", protocol: "ssl", secureDial: true, expSecure: true},
+		{desc: "lowercase sasl_ssl connects", protocol: "sasl_ssl", secureDial: true, expSecure: true},
+		{desc: "lowercase plaintext connects", protocol: "plaintext"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+
+			var secure Connection
+			if tc.secureDial {
+				secure = answeringConn(ctrl)
+			}
+
+			// The plain dial would succeed, so a wrong fallback shows up as a second dial.
+			dialers := stubDialByProtocol(t, secure, answeringConn(ctrl))
+			logger := &warnRecorder{Logger: logging.NewMockLogger(logging.DEBUG)}
+			k := &kafkaClient{config: secureConfig(tc.protocol), logger: logger}
+
+			err := k.initialize(t.Context())
+
+			t.Cleanup(func() { _ = k.Close() })
+
+			require.ErrorIs(t, err, tc.expErr)
+			require.Len(t, *dialers, 1)
+			assert.Equal(t, tc.expSecure, isSecure((*dialers)[0]))
+			assert.Empty(t, logger.warns)
+		})
+	}
+}
+
+// A plaintext dial to a TLS listener opens a TCP connection, so it must not count as connected.
+func TestKafkaClient_initialize_PlaintextNotAnswered(t *testing.T) {
+	missingCA := secureConfig("ssl")
+	missingCA.TLS.CACertFile = filepath.Join(t.TempDir(), "missing-ca.pem")
+
+	tests := []struct {
+		desc   string
+		config Config
+		expErr error
+	}{
+		{desc: "secure dial fails", config: secureConfig("ssl"), expErr: errFailedToConnectBrokers},
+		{desc: "dialer setup fails", config: missingCA, expErr: errCACertFileRead},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			conn := NewMockConnection(gomock.NewController(t))
+			conn.EXPECT().Controller().Return(kafka.Broker{}, io.EOF)
+			conn.EXPECT().Close().Return(nil)
+
+			stubDialByProtocol(t, nil, conn)
+
+			logger := &warnRecorder{Logger: logging.NewMockLogger(logging.DEBUG)}
+			k := &kafkaClient{config: tc.config, logger: logger}
+
+			require.ErrorIs(t, k.initialize(t.Context()), tc.expErr)
+			assert.Nil(t, k.conn)
+			assert.Nil(t, k.dialer)
+			assert.Nil(t, k.writer)
+			assert.Empty(t, logger.warns)
+		})
+	}
+}
+
+func TestKafkaClient_dialPlaintext_BoundsTheCheck(t *testing.T) {
+	conn := &deadlineConn{MockConnection: answeringConn(gomock.NewController(t))}
+
+	stubDialByProtocol(t, nil, conn)
+
+	k := &kafkaClient{config: secureConfig("ssl"), logger: logging.NewMockLogger(logging.DEBUG)}
+
+	_, err := k.dialPlaintext(t.Context())
+
+	require.NoError(t, err)
+	require.Len(t, conn.deadlines, 2)
+	assert.WithinDuration(t, time.Now().Add(defaultRetryTimeout), conn.deadlines[0], defaultRetryTimeout/2)
+	assert.True(t, conn.deadlines[1].IsZero(), "the deadline must not outlive the check")
+}
+
+func TestKafkaClient_dial_WarnsOnce(t *testing.T) {
+	stubDialByProtocol(t, nil, answeringConn(gomock.NewController(t)))
+
+	// Without Warnf the message must still be visible, so it goes to Errorf.
+	logger := &errorRecorder{Logger: logging.NewMockLogger(logging.DEBUG)}
+	k := &kafkaClient{config: secureConfig("ssl"), logger: logger}
+
+	for range 2 {
+		_, err := k.dial(t.Context())
+		require.NoError(t, err)
+	}
+
+	require.Len(t, logger.errs, 1)
+	assert.Contains(t, logger.errs[0], "falling back to plaintext")
+}
+
+func TestKafkaClient_reconnectAdminLocked_Fallback(t *testing.T) {
+	secureDialer, err := setupDialer(&Config{SecurityProtocol: protocolSSL, TLS: TLSConfig{InsecureSkipVerify: true}})
+	require.NoError(t, err)
+
+	tests := []struct {
+		desc     string
+		dialer   *kafka.Dialer
+		expErr   error
+		expDials int
+		expWarns int
+	}{
+		{desc: "never connected falls back", expDials: 2, expWarns: 1},
+		{desc: "connected securely before does not", dialer: secureDialer, expErr: errFailedToConnectBrokers, expDials: 1},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			dialers := stubDialByProtocol(t, nil, answeringConn(gomock.NewController(t)))
+			logger := &warnRecorder{Logger: logging.NewMockLogger(logging.DEBUG)}
+			k := &kafkaClient{config: secureConfig("ssl"), dialer: tc.dialer, logger: logger}
+
+			err := k.reconnectAdminLocked(t.Context())
+
+			require.ErrorIs(t, err, tc.expErr)
+			assert.Len(t, *dialers, tc.expDials)
+			assert.Len(t, logger.warns, tc.expWarns)
+			assert.Equal(t, tc.dialer != nil, isSecure(k.dialer))
 		})
 	}
 }

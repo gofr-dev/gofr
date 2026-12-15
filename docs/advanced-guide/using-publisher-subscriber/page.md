@@ -109,7 +109,7 @@ that are specific for the type of message broker user wants to use.
 ---
 
 - `KAFKA_SECURITY_PROTOCOL`
-- Security protocol used to communicate with Kafka (PLAINTEXT, SSL, SASL_PLAINTEXT or SASL_SSL, case-insensitive).
+- Security protocol used to communicate with Kafka (PLAINTEXT, SSL, SASL_PLAINTEXT or SASL_SSL). Use uppercase, see [Security protocol casing](#security-protocol-casing).
 - `-`
 - `PLAINTEXT`
 - `SASL_SSL`
@@ -197,6 +197,14 @@ KAFKA_TLS_INSECURE_SKIP_VERIFY=true
 ```
 
 The SASL and TLS settings apply to every connection the Kafka client opens, including `Query`.
+
+#### Security protocol casing
+
+Write `KAFKA_SECURITY_PROTOCOL` in uppercase. With `SSL`, `SASL_PLAINTEXT` or `SASL_SSL`, GoFr connects with that protocol or not at all.
+
+A value in another casing, such as `ssl`, was ignored in earlier releases and the client connected in plaintext. GoFr now applies the protocol, but if that connection fails and the broker answers in plaintext, it falls back to plaintext, without TLS and SASL, and logs a `WARN`. A broker that does not accept plaintext is never used this way: GoFr reports the failed connection and keeps retrying.
+
+The fallback keeps existing apps working and will be removed in a future release. It also means that anyone who can interfere with the network can force a plaintext connection. If you see the `WARN`, set `PLAINTEXT` if that is what the broker speaks; otherwise fix the secure connection and write the value in uppercase.
 
 #### Docker setup
 ```shell
