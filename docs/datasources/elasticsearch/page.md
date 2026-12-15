@@ -15,8 +15,8 @@ To connect to `Elasticsearch`, you need to provide the following environment var
 - `PASSWORD`: The password for the specified user.
 
 Prefer `USERNAME` and `PASSWORD` over credentials inside an address. If an address does carry credentials (for example
-`http://user:password@host:9200`), logs and the health check details show it with the credentials replaced by
-`REDACTED` (`http://REDACTED@host:9200`).
+`http://user:password@host:9200`), logs and the health check details show it with the password replaced by
+`REDACTED` (`http://user:REDACTED@host:9200`). A query string is hidden as well.
 
 ## Setup
 

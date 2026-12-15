@@ -17,10 +17,16 @@ func Test_redactServerError(t *testing.T) {
 		desc    string
 		servers string
 		leaks   []string
+		visible string
 	}{
-		{"unescaped slash in password", "nats://app:p/ss@nats:4222", []string{"p/ss", ":p"}},
-		{"bad percent escape", "nats://a:p%zz@h:4222", []string{"p%zz", "%zz"}},
-		{"password in list", "nats://ok:4222, nats://a:p%zz@h:4222", []string{"p%zz", "%zz"}},
+		{"unescaped slash in password", "nats://app:pa/ss@nats:4222", []string{"pa/ss", ":pa"}, "app:REDACTED"},
+		{"bad percent escape", "nats://app:pa%zz@h:4222", []string{"pa%zz", "%zz"}, "app:REDACTED"},
+		{"unescaped hash in password", "nats://app:pa#ss@h:4222", []string{"pa#ss", ":pa"}, "app:REDACTED"},
+		{"password in list", "nats://ok:4222, nats://a:pa%zz@h:4222", []string{"pa%zz", "%zz"}, "a:REDACTED"},
+		{
+			"several unparsable URLs", "nats://a:pa/ss@h1:4222, nats://b:pa#ss@h2:4222",
+			[]string{"pa/ss", "pa#ss", ":pa"}, "b:REDACTED",
+		},
 	}
 
 	for _, tc := range tests {
@@ -37,7 +43,7 @@ func Test_redactServerError(t *testing.T) {
 
 			got := redactServerError(fmt.Errorf("nats: %w", perr), tc.servers)
 
-			assert.Contains(t, got, "REDACTED")
+			assert.Contains(t, got, tc.visible)
 
 			for _, leak := range tc.leaks {
 				assert.NotContains(t, got, leak)

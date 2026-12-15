@@ -89,7 +89,11 @@ func (cm *ConnectionManager) Connect() error {
 
 	connInterface, err := cm.natsConnector.Connect(cm.config.Server, opts...)
 	if err != nil {
-		cm.logger.Debugf("Failed to connect to NATS server at %v: %v", server, redactServerError(err, cm.config.Server))
+		// The error is returned to callers that log it, so it must not carry the credentials either.
+		err = redactError(err, cm.config.Server)
+
+		cm.logger.Debugf("Failed to connect to NATS server at %v: %v", server, err)
+
 		return err
 	}
 

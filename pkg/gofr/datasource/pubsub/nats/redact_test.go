@@ -22,14 +22,26 @@ func Test_redactServerURL(t *testing.T) {
 		in   string
 		want string
 	}{
-		{"user and password", "nats://app:s3cret@nats:4222", "nats://REDACTED@nats:4222"},
+		{"user and password", "nats://app:s3cret@nats:4222", "nats://app:REDACTED@nats:4222"},
+		{"password with slash", "nats://app:pa/ss@nats:4222", "nats://app:REDACTED@nats:4222"},
+		{"password with percent", "nats://app:pa%zz@nats:4222", "nats://app:REDACTED@nats:4222"},
+		{"password with hash", "nats://app:pa#ss@nats:4222", "nats://app:REDACTED@nats:4222"},
+		{"password with hash and numeric start", "nats://app:12#ss@nats:4222", "nats://app:REDACTED@nats:4222"},
+		{"password with at sign", "nats://app:pa@ss@nats:4222", "nats://app:REDACTED@nats:4222"},
+		{"schemeless password with slash", "app:pa/ss@nats:4222", "app:REDACTED@nats:4222"},
+		{
+			"server list with unparsable password", "nats://ok:4222, nats://a:pa/ss@n1:4222, nats://b:pa#ss@n2:4222",
+			"nats://ok:4222,nats://a:REDACTED@n1:4222,nats://b:REDACTED@n2:4222",
+		},
 		{"token", "nats://tok3n@nats:4222", "nats://REDACTED@nats:4222"},
 		{
 			"server list", "nats://a:p1@n1:4222, nats://b:p2@n2:4222",
-			"nats://REDACTED@n1:4222,nats://REDACTED@n2:4222",
+			"nats://a:REDACTED@n1:4222,nats://b:REDACTED@n2:4222",
 		},
-		{"schemeless", "app:s3cret@nats:4222", "REDACTED@nats:4222"},
-		{"unparsable userinfo", "nats://a:p%zz@h:4222", "nats://REDACTED@h:4222"},
+		{"schemeless", "app:s3cret@nats:4222", "app:REDACTED@nats:4222"},
+		{"schemeless token", "tok3n@nats:4222", "REDACTED@nats:4222"},
+		{"unparsable userinfo", "nats://a:p%zz@h:4222", "nats://a:REDACTED@h:4222"},
+		{"password with query", "nats://app:s3cret@nats:4222?x=s3cret", "nats://app:REDACTED@nats:4222?REDACTED"},
 		{"query", "nats://nats:4222?token=s3cret", "nats://nats:4222?REDACTED"},
 		{"no userinfo", "nats://localhost:4222", "nats://localhost:4222"},
 		{"no userinfo list", "nats://n1:4222, nats://n2:4222", "nats://n1:4222, nats://n2:4222"},
@@ -41,9 +53,10 @@ func Test_redactServerURL(t *testing.T) {
 			got := redactServerURL(tc.in)
 
 			assert.Equal(t, tc.want, got)
-			assert.NotContains(t, got, "s3cret")
-			assert.NotContains(t, got, "p1@")
-			assert.NotContains(t, got, "p2@")
+
+			for _, secret := range []string{"s3cret", "p1@", "p2@", "pa/ss", "pa%zz", "pa#ss", "pa@ss", "12#", "tok3n"} {
+				assert.NotContains(t, got, secret)
+			}
 		})
 	}
 }
@@ -54,13 +67,13 @@ func TestConnectionManager_Health_RedactsCredentials(t *testing.T) {
 	cm := &ConnectionManager{conn: mockConn, config: &Config{Server: credentialedServer}}
 
 	mockConn.EXPECT().Status().Return(nats.CONNECTED)
-	assert.Equal(t, "nats://REDACTED@nats:4222", cm.Health().Details["server"])
+	assert.Equal(t, "nats://app:REDACTED@nats:4222", cm.Health().Details["server"])
 
 	mockConn.EXPECT().Status().Return(nats.CLOSED)
 
 	health := cm.Health()
 	assert.Equal(t, datasource.StatusDown, health.Status)
-	assert.Equal(t, "nats://REDACTED@nats:4222", health.Details["server"])
+	assert.Equal(t, "nats://app:REDACTED@nats:4222", health.Details["server"])
 }
 
 func TestConnectionManager_Connect_RedactsCredentials(t *testing.T) {
@@ -97,7 +110,7 @@ func TestConnectionManager_Connect_RedactsCredentials(t *testing.T) {
 				})
 			})
 
-			assert.Contains(t, out+stderr, "nats://REDACTED@nats:4222")
+			assert.Contains(t, out+stderr, "nats://app:REDACTED@nats:4222")
 			assert.NotContains(t, out+stderr, "s3cret")
 		})
 	}
@@ -149,6 +162,6 @@ func TestClient_Connect_RedactsCredentials(t *testing.T) {
 	})
 
 	require.ErrorIs(t, err, errConnectionError)
-	assert.Contains(t, stderr, "failed to connect to NATS server at nats://REDACTED@nats:4222")
+	assert.Contains(t, stderr, "failed to connect to NATS server at nats://app:REDACTED@nats:4222")
 	assert.NotContains(t, out+stderr, "s3cret")
 }

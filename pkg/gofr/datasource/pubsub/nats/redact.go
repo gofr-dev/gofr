@@ -10,7 +10,8 @@ const redacted = "REDACTED"
 
 // redactServerURL returns the NATS server string with credentials removed so it is safe to log or report.
 // A NATS server string may be a comma-separated list, and entries may omit the scheme.
-// Userinfo (user:password or a token) and any query are replaced by REDACTED, and the fragment is dropped.
+// The password of user:password and the whole userinfo of a bare token are replaced by REDACTED, as is any query.
+// The fragment is dropped.
 // A string without userinfo, query or fragment is returned unchanged.
 func redactServerURL(servers string) string {
 	if !strings.ContainsAny(servers, "@?#") {
@@ -35,8 +36,13 @@ func redactEntry(entry string) string {
 		return redactUnparsed(entry)
 	}
 
+	// A '#' in a password ends the URL early, so the rest of the secret lands in the fragment.
+	if strings.Contains(u.Fragment, "@") {
+		return redactUnparsed(entry)
+	}
+
 	if u.User != nil {
-		u.User = url.User(redacted)
+		u.User = redactUser(u.User)
 	}
 
 	if u.RawQuery != "" {
@@ -47,6 +53,24 @@ func redactEntry(entry string) string {
 	u.RawFragment = ""
 
 	return u.String()
+}
+
+// redactUser keeps the user name and hides the password; a user without a password is a token and is hidden whole.
+func redactUser(u *url.Userinfo) *url.Userinfo {
+	if _, ok := u.Password(); ok {
+		return url.UserPassword(u.Username(), redacted)
+	}
+
+	return url.User(redacted)
+}
+
+// redactUserinfo is redactUser for raw userinfo text that url.Parse could not read.
+func redactUserinfo(userinfo string) string {
+	if i := strings.Index(userinfo, ":"); i >= 0 {
+		return userinfo[:i+1] + redacted
+	}
+
+	return redacted
 }
 
 // redactUnparsed handles entries url.Parse rejects or reads without a host (e.g. a schemeless user:pass@host:port).
@@ -65,12 +89,14 @@ func redactUnparsed(entry string) string {
 		prefix = entry[:i+3]
 	}
 
+	userinfo := entry[len(prefix):at]
+
 	rest := entry[at:]
 	if i := strings.IndexAny(rest, "?#"); i >= 0 {
 		rest = rest[:i]
 	}
 
-	return prefix + redacted + rest
+	return prefix + redactUserinfo(userinfo) + rest
 }
 
 // redactServerError returns err's message with every credentialed entry of servers replaced by its redacted form.
@@ -106,7 +132,7 @@ func redactInMessage(msg, entry string) string {
 		}
 
 		if secret := entry[start:at]; secret != "" {
-			msg = strings.ReplaceAll(msg, secret, redacted)
+			msg = strings.ReplaceAll(msg, secret, redactUserinfo(secret))
 		}
 	}
 

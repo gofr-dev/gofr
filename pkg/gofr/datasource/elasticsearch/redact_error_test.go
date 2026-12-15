@@ -16,10 +16,19 @@ func Test_redactAddressesError(t *testing.T) {
 		desc      string
 		addresses []string
 		leaks     []string
+		visible   string
 	}{
-		{"unescaped slash in password", []string{"http://app:p/ss@es:9200"}, []string{"p/ss", ":p"}},
-		{"bad percent escape", []string{"http://a:p%zz@h:9200"}, []string{"p%zz", "%zz"}},
-		{"password in list", []string{"http://ok:9200", "http://a:p%zz@h:9200"}, []string{"p%zz", "%zz"}},
+		{"unescaped slash in password", []string{"http://app:pa/ss@es:9200"}, []string{"pa/ss", ":pa"}, "app:REDACTED"},
+		{"bad percent escape", []string{"http://app:pa%zz@h:9200"}, []string{"pa%zz", "%zz"}, "app:REDACTED"},
+		{"unescaped hash in password", []string{"http://app:pa#ss@h:9200"}, []string{"pa#ss", ":pa"}, "app:REDACTED"},
+		{
+			"password in list", []string{"http://ok:9200", "http://a:pa%zz@h:9200"},
+			[]string{"pa%zz", "%zz"}, "a:REDACTED",
+		},
+		{
+			"several unparsable URLs", []string{"http://a:pa/ss@h1:9200", "http://b:pa#ss@h2:9200"},
+			[]string{"pa/ss", "pa#ss", ":pa"}, "b:REDACTED",
+		},
 	}
 
 	for _, tc := range tests {
@@ -36,7 +45,7 @@ func Test_redactAddressesError(t *testing.T) {
 
 			got := redactAddressesError(fmt.Errorf("elasticsearch: %w", perr), tc.addresses)
 
-			assert.Contains(t, got, "REDACTED")
+			assert.Contains(t, got, tc.visible)
 
 			for _, leak := range tc.leaks {
 				assert.NotContains(t, got, leak)

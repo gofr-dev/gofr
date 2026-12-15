@@ -9,7 +9,8 @@ import (
 const redacted = "REDACTED"
 
 // redactAddresses returns the addresses with credentials removed so they are safe to log or report.
-// Userinfo (user:password) and any query are replaced by REDACTED, and the fragment is dropped.
+// The password of user:password and the whole userinfo of a bare token are replaced by REDACTED, as is any query.
+// The fragment is dropped.
 // An address without userinfo, query or fragment is returned unchanged.
 func redactAddresses(addresses []string) []string {
 	if addresses == nil {
@@ -34,8 +35,13 @@ func redactAddress(address string) string {
 		return redactUnparsed(address)
 	}
 
+	// A '#' in a password ends the URL early, so the rest of the secret lands in the fragment.
+	if strings.Contains(u.Fragment, "@") {
+		return redactUnparsed(address)
+	}
+
 	if u.User != nil {
-		u.User = url.User(redacted)
+		u.User = redactUser(u.User)
 	}
 
 	if u.RawQuery != "" {
@@ -46,6 +52,24 @@ func redactAddress(address string) string {
 	u.RawFragment = ""
 
 	return u.String()
+}
+
+// redactUser keeps the user name and hides the password; a user without a password is a token and is hidden whole.
+func redactUser(u *url.Userinfo) *url.Userinfo {
+	if _, ok := u.Password(); ok {
+		return url.UserPassword(u.Username(), redacted)
+	}
+
+	return url.User(redacted)
+}
+
+// redactUserinfo is redactUser for raw userinfo text that url.Parse could not read.
+func redactUserinfo(userinfo string) string {
+	if i := strings.Index(userinfo, ":"); i >= 0 {
+		return userinfo[:i+1] + redacted
+	}
+
+	return redacted
 }
 
 // redactUnparsed handles addresses url.Parse rejects or reads without a host.
@@ -64,12 +88,14 @@ func redactUnparsed(address string) string {
 		prefix = address[:i+3]
 	}
 
+	userinfo := address[len(prefix):at]
+
 	rest := address[at:]
 	if i := strings.IndexAny(rest, "?#"); i >= 0 {
 		rest = rest[:i]
 	}
 
-	return prefix + redacted + rest
+	return prefix + redactUserinfo(userinfo) + rest
 }
 
 // redactAddressesError returns err's message with every credentialed address replaced by its redacted form.
@@ -105,7 +131,7 @@ func redactInMessage(msg, address string) string {
 		}
 
 		if secret := address[start:at]; secret != "" {
-			msg = strings.ReplaceAll(msg, secret, redacted)
+			msg = strings.ReplaceAll(msg, secret, redactUserinfo(secret))
 		}
 	}
 
