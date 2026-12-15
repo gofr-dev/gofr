@@ -23,69 +23,55 @@ const (
 // Circuit breaker for replica health with atomic operations.
 type circuitBreaker struct {
 	failures    atomic.Int32
-	lastFailure atomic.Pointer[time.Time]
-	state       atomic.Pointer[circuitBreakerState]
+	lastFailure atomic.Int64 // Unix nanoseconds of the last failure; 0 means no recent failure.
+	state       atomic.Int32 // A circuitBreakerState, held by value so CompareAndSwap compares states.
 	maxFailures int32
 	timeout     time.Duration
 }
 
+// newCircuitBreaker returns a closed circuit breaker: circuitStateClosed is the zero value of state.
 func newCircuitBreaker(maxFailures int32, timeout time.Duration) *circuitBreaker {
-	cb := &circuitBreaker{
+	return &circuitBreaker{
 		maxFailures: maxFailures,
 		timeout:     timeout,
 	}
+}
 
-	// Initialize state to closed
-	initialState := circuitStateClosed
-	cb.state.Store(&initialState)
-
-	return cb
+func (cb *circuitBreaker) currentState() circuitBreakerState {
+	return circuitBreakerState(cb.state.Load())
 }
 
 func (cb *circuitBreaker) allowRequest() bool {
-	state := cb.state.Load()
-	if *state != circuitStateOpen {
+	if cb.currentState() != circuitStateOpen {
 		return true
 	}
 
-	lastFailurePtr := cb.lastFailure.Load()
-	if lastFailurePtr == nil {
+	lastFailure := cb.lastFailure.Load()
+	if lastFailure == 0 {
 		return true
 	}
 
-	if time.Since(*lastFailurePtr) <= cb.timeout {
+	if time.Since(time.Unix(0, lastFailure)) <= cb.timeout {
 		return false
 	}
 
-	// Try to transition from open to half-open. atomic.Pointer.CompareAndSwap
-	// compares addresses, not the values they point to, so it must be given the
-	// pointer loaded above: a fresh &circuitStateOpen never matches, and the
-	// breaker would stay open forever (#4726). If another goroutine changed the
-	// state since the Load, the swap fails and this request is not let through.
-	halfOpenState := circuitStateHalfOpen
-
-	return cb.state.CompareAndSwap(state, &halfOpenState)
+	// Move from open to half-open. If another goroutine changed the state since
+	// the check above, the swap fails and this request is not let through.
+	return cb.state.CompareAndSwap(int32(circuitStateOpen), int32(circuitStateHalfOpen))
 }
 
 func (cb *circuitBreaker) recordSuccess() {
 	cb.failures.Store(0)
-
-	// Reset lastFailure to nil to indicate no recent failures
-	cb.lastFailure.Store(nil)
-
-	closedState := circuitStateClosed
-
-	cb.state.Store(&closedState)
+	cb.lastFailure.Store(0)
+	cb.state.Store(int32(circuitStateClosed))
 }
 
 func (cb *circuitBreaker) recordFailure() {
 	failures := cb.failures.Add(1)
-	now := time.Now()
-	cb.lastFailure.Store(&now)
+
+	cb.lastFailure.Store(time.Now().UnixNano())
 
 	if failures >= cb.maxFailures {
-		openState := circuitStateOpen
-
-		cb.state.Store(&openState)
+		cb.state.Store(int32(circuitStateOpen))
 	}
 }
