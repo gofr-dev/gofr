@@ -54,9 +54,9 @@ func (rl *rateLimiter) buildFullURL(path string) string {
 		return path
 	}
 
-	// Get base URL from embedded HTTP service
-	httpSvcImpl, ok := rl.HTTP.(*httpService)
-	if !ok {
+	// Get base URL from the underlying HTTP service, through any wrapping options.
+	httpSvcImpl := extractHTTPService(rl.HTTP)
+	if httpSvcImpl == nil {
 		return path
 	}
 

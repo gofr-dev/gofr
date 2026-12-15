@@ -250,6 +250,38 @@ func TestRateLimiter_UnparsablePath_WrappedService(t *testing.T) {
 	}
 }
 
+// The limit is keyed by the service address whether the rate limiter is added before or after another option.
+func TestRateLimiter_ServiceKey_IndependentOfOptionOrder(t *testing.T) {
+	headers := &DefaultHeaders{Headers: map[string]string{"X-Test": "1"}}
+
+	tests := []struct {
+		desc    string
+		options func(limiter Options) []Options
+	}{
+		{desc: "rate limiter only", options: func(l Options) []Options { return []Options{l} }},
+		{desc: "rate limiter first", options: func(l Options) []Options { return []Options{l, headers} }},
+		{desc: "rate limiter last", options: func(l Options) []Options { return []Options{headers, l} }},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			cfg := &RateLimiterConfig{Requests: 10, Window: time.Second, Burst: 10, Store: &mockStore{allowed: false}}
+
+			svc := NewHTTPService("http://example.com", logging.NewMockLogger(logging.DEBUG), nil, tc.options(cfg)...)
+
+			resp, err := svc.Get(t.Context(), "foo", nil)
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+
+			var limitErr *RateLimitError
+
+			require.ErrorAs(t, err, &limitErr)
+			assert.Equal(t, "http://example.com", limitErr.ServiceKey)
+		})
+	}
+}
+
 func TestRateLimiter_HTTPMethods(t *testing.T) {
 	mock := &mockHTTP{}
 
