@@ -38,8 +38,8 @@ type Config struct {
 	Password string
 	Port     int
 	Database string
-	// Deprecated Provide Host User Password Port Instead and driver will generate the URI.
-	// URI accepts mongodb:// and mongodb+srv:// and is the way to reach SRV clusters such as MongoDB Atlas.
+	// URI is the full connection string, mongodb:// or mongodb+srv://, and is the way to reach SRV clusters
+	// such as MongoDB Atlas. When it is empty, the URI is built from Host, Port, User, Password and Database.
 	URI               string
 	ConnectionTimeout time.Duration
 }
