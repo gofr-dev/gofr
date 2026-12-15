@@ -182,22 +182,22 @@ func writesJSONFields(t reflect.Type) bool {
 	return false
 }
 
-// safeErrorText returns err.Error(). A panic in Error() (e.g. an error with a nil
-// field) is recovered and reported in the text, as fmt does for terminal output.
-func safeErrorText(err error) (text string) {
+// safeErrorText returns err.Error(). If Error() panics (e.g. an error with a nil
+// field), ok is false and the caller keeps the value as it is.
+func safeErrorText(err error) (text string, ok bool) {
 	defer func() {
-		if r := recover(); r != nil {
-			text = fmt.Sprintf("%%!v(PANIC=Error method: %v)", r)
+		if recover() != nil {
+			text, ok = "", false
 		}
 	}()
 
-	return err.Error()
+	return err.Error(), true
 }
 
 // errorText returns the Error() text of v when v is an error that encoding/json
 // would write as {}. Every other error keeps the JSON it has: one with exported
 // fields, one that implements json.Marshaler or encoding.TextMarshaler, one that
-// is not a struct, and a typed-nil pointer (null, and Error() on it could panic).
+// is not a struct, a typed-nil pointer (null), and one whose Error() panics.
 func errorText(v any) (string, bool) {
 	err, ok := v.(error)
 	if !ok {
@@ -217,7 +217,7 @@ func errorText(v any) (string, bool) {
 		return "", false
 	}
 
-	return safeErrorText(err), true
+	return safeErrorText(err)
 }
 
 // jsonMessage replaces errors in msg that would be written as {} with their text. A []any is cloned

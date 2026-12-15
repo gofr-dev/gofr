@@ -1204,17 +1204,39 @@ type panicErr struct{ inner error }
 
 func (e panicErr) Error() string { return e.inner.Error() }
 
-// A bare err.Error() would panic inside the logger. The text is the one fmt
-// produces, which is what terminal output shows.
-func TestLogger_PanickingErrorDoesNotPanic(t *testing.T) {
+// When Error() panics the logger must not panic and must write what
+// encoding/json wrote before: {} for a struct error, null for a typed-nil pointer.
+// Formatted calls go through fmt, as before.
+func TestLogger_PanickingErrorKeepsItsJSON(t *testing.T) {
+	tests := []struct {
+		name string
+		log  func(l *logger)
+		want string
+	}{
+		{"single", func(l *logger) { l.Error(panicErr{}) }, `{}`},
+		{"in args", func(l *logger) { l.Error("save failed:", panicErr{}) }, `["save failed:",{}]`},
+		{"next to a working error", func(l *logger) { l.Error(errDiskFull, panicErr{}) }, `["disk full",{}]`},
+		{"error entry", func(l *logger) { l.ErrorEntry(panicErr{}) }, `{}`},
+		{"typed-nil single", func(l *logger) { l.Error((*ptrErr)(nil)) }, `null`},
+		{"typed-nil in args", func(l *logger) { l.Error("save failed:", (*ptrErr)(nil)) }, `["save failed:",null]`},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := &bytes.Buffer{}
+
+			require.NotPanics(t, func() { tc.log(newBufLogger(buf)) })
+			assert.Equal(t, errLine(tc.want), logCharNormalize(buf.String()))
+		})
+	}
+}
+
+func TestLogger_PanickingErrorFormattedGoesThroughFmt(t *testing.T) {
 	buf := &bytes.Buffer{}
 
-	require.NotPanics(t, func() { newBufLogger(buf).Error(panicErr{}) })
+	newBufLogger(buf).Errorf("failed: %v", panicErr{})
 
-	var entry struct{ Message string }
-
-	require.NoError(t, json.Unmarshal(buf.Bytes(), &entry))
-	assert.Equal(t, fmt.Sprint(panicErr{}), entry.Message)
+	assert.Contains(t, buf.String(), "%!v(PANIC=Error method:")
 }
 
 // Only Error() itself may allocate: the per-type field check is cached.
