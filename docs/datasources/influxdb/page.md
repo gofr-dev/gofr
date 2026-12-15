@@ -43,7 +43,11 @@ go get gofr.dev/pkg/gofr/datasource/influxdb@latest
 
 ## Observability
 
-When you register the client with `app.AddInfluxDB`, GoFr wires logs, the `app_influxdb_stats` histogram and OpenTelemetry tracing. Each call creates a span named `influxdb-<operation>` (for example `influxdb-write-point` or `influxdb-query`), and `Query` spans carry the Flux text in the `influxdb.query` attribute.
+When you register the client with `app.AddInfluxDB`, GoFr wires logs, the `app_influxdb_stats` histogram and OpenTelemetry tracing. Each call creates a span named `influxdb-<operation>` (for example `influxdb-write-point` or `influxdb-query`), and a failed call is marked as an error span with the error recorded on it.
+
+`Query` spans carry the full Flux text in the `influxdb.query` attribute, including any literal values written in the query. Anyone who can read your tracing backend can read them, so keep secrets and personal data out of Flux queries.
+
+OpenCensus tracers passed to `client.UseTracer` still work and still receive the spans, but they are deprecated: GoFr logs a `WARN`, and support will be removed in a future release. Remove the `UseTracer` call to use GoFr's OpenTelemetry tracer.
 
 ## Example
 ```go

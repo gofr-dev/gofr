@@ -7,7 +7,9 @@ import (
 	"time"
 
 	influxdb "github.com/influxdata/influxdb-client-go/v2"
+	octrace "go.opencensus.io/trace"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -33,6 +35,11 @@ type Client struct {
 	logger  Logger
 	metrics Metrics
 	tracer  trace.Tracer
+
+	// openCensus is true once UseTracer was given an OpenCensus tracer. Spans
+	// then go to OpenCensus, whichever other tracer is set before or after.
+	openCensus       bool
+	openCensusWarned bool
 }
 
 type HealthInflux struct {
@@ -78,7 +85,9 @@ func (c *Client) CreateOrganization(ctx context.Context, orgName string) (string
 
 	newOrg, err := c.influx.organization.CreateOrganizationWithName(tracedCtx, orgName)
 	if err != nil {
+		span.recordError(err)
 		c.logger.Errorf("failed to create new organization with name '%v' %v", orgName, err)
+
 		return "", err
 	}
 
@@ -106,6 +115,8 @@ func (c *Client) DeleteOrganization(ctx context.Context, orgID string) error {
 
 	err := c.influx.organization.DeleteOrganizationWithID(tracedCtx, orgID)
 	if err != nil {
+		span.recordError(err)
+
 		return err
 	}
 
@@ -129,6 +140,8 @@ func (c *Client) ListOrganization(ctx context.Context) (map[string]string, error
 
 	allOrg, err := c.influx.organization.GetOrganizations(tracedCtx)
 	if err != nil {
+		span.recordError(err)
+
 		return nil, errFetchOrganization
 	}
 
@@ -172,6 +185,8 @@ func (c *Client) CreateBucket(ctx context.Context, orgID, bucketName string) (bu
 
 	newBucket, err := c.influx.bucket.CreateBucketWithNameWithID(tracedCtx, orgID, bucketName)
 	if err != nil {
+		span.recordError(err)
+
 		return "", err
 	}
 
@@ -197,6 +212,8 @@ func (c *Client) DeleteBucket(ctx context.Context, bucketID string) error {
 	defer c.sendOperationStats(start, "DeleteBucket", "delete-bucket", span, bucketID)
 
 	if err := c.influx.bucket.DeleteBucketWithID(tracedCtx, bucketID); err != nil {
+		span.recordError(err)
+
 		return err
 	}
 
@@ -229,6 +246,8 @@ func (c *Client) HealthCheck(ctx context.Context) (any, error) {
 
 	health, err := c.influx.client.Health(tracedCtx)
 	if err != nil {
+		span.recordError(err)
+
 		h.Status = statusDown
 		h.Details["error"] = err.Error()
 
@@ -271,6 +290,8 @@ func (c *Client) ListBuckets(ctx context.Context, org string) (buckets map[strin
 
 	bucketsDomain, err := c.influx.bucket.FindBucketsByOrgName(tracedCtx, org)
 	if err != nil {
+		span.recordError(err)
+
 		return nil, err
 	}
 
@@ -302,7 +323,9 @@ func (c *Client) Ping(ctx context.Context) (bool, error) {
 
 	ping, err := c.influx.client.Ping(tracedCtx)
 	if err != nil {
+		span.recordError(err)
 		c.logger.Errorf("%v", err)
+
 		return false, err
 	}
 
@@ -319,6 +342,7 @@ func (c *Client) Query(ctx context.Context, org, fluxQuery string) ([]map[string
 
 	result, err := queryAPI.Query(tracedCtx, fluxQuery)
 	if err != nil {
+		span.recordError(err)
 		c.logger.Errorf("InfluxDB Flux Query '%v' failed: %v", fluxQuery, err.Error())
 
 		return nil, err
@@ -328,6 +352,7 @@ func (c *Client) Query(ctx context.Context, org, fluxQuery string) ([]map[string
 
 	for result.Next() {
 		if result.Err() != nil {
+			span.recordError(result.Err())
 			c.logger.Errorf("Error processing InfluxDB Flux Query result: %v", result.Err().Error())
 
 			return nil, result.Err()
@@ -343,6 +368,7 @@ func (c *Client) Query(ctx context.Context, org, fluxQuery string) ([]map[string
 	}
 
 	if result.Err() != nil {
+		span.recordError(result.Err())
 		c.logger.Errorf("Final error in InfluxDB Flux Query result: %v", result.Err().Error())
 
 		return nil, result.Err()
@@ -354,6 +380,7 @@ func (c *Client) Query(ctx context.Context, org, fluxQuery string) ([]map[string
 func (c *Client) UseLogger(logger any) {
 	if l, ok := logger.(Logger); ok {
 		c.logger = l
+		c.warnOpenCensus()
 	}
 }
 
@@ -363,20 +390,45 @@ func (c *Client) UseMetrics(metrics any) {
 	}
 }
 
-// UseTracer sets the tracer for InfluxDB client.
+// UseTracer sets the tracer for InfluxDB client. It accepts an OpenTelemetry tracer.
+//
+// An OpenCensus tracer is deprecated but still works: spans then go to the
+// global OpenCensus API, even if an OpenTelemetry tracer is also set.
 func (c *Client) UseTracer(tracer any) {
-	t, ok := tracer.(trace.Tracer)
-	if !ok {
+	switch t := tracer.(type) {
+	case octrace.Tracer:
+		c.openCensus = true
+		c.warnOpenCensus()
+	case trace.Tracer:
+		c.tracer = t
+	default:
 		// Ignoring the tracer silently is what hid the missing spans before, so say so.
 		if c.logger != nil {
-			c.logger.Errorf("influxdb: ignoring a tracer of type %T, so no span is created; "+
-				"pass a go.opentelemetry.io/otel/trace.Tracer", tracer)
+			c.logger.Errorf("influxdb: ignoring a tracer of type %T; pass a go.opentelemetry.io/otel/trace.Tracer", tracer)
 		}
+	}
+}
+
+// warnOpenCensus logs the OpenCensus deprecation once. An app sets its tracer before
+// app.AddInfluxDB sets the logger, so both UseTracer and UseLogger call it.
+func (c *Client) warnOpenCensus() {
+	if !c.openCensus || c.openCensusWarned || c.logger == nil {
+		return
+	}
+
+	c.openCensusWarned = true
+
+	const msg = "influxdb: OpenCensus tracers are deprecated and support will be removed in a future release; " +
+		"remove the UseTracer call to use GoFr's OpenTelemetry tracer"
+
+	// The Logger interface has no Warnf; adding it would make UseLogger reject existing loggers.
+	if w, ok := c.logger.(interface{ Warnf(string, ...any) }); ok {
+		w.Warnf(msg)
 
 		return
 	}
 
-	c.tracer = t
+	c.logger.Errorf(msg)
 }
 
 func (c *Client) WritePoint(ctx context.Context,
@@ -392,7 +444,9 @@ func (c *Client) WritePoint(ctx context.Context,
 	writeAPI := c.influx.client.WriteAPIBlocking(org, bucket)
 
 	if err := writeAPI.WritePoint(tracedCtx, p); err != nil {
+		span.recordError(err)
 		c.logger.Errorf("Failed to write point to influxdb: %v", err.Error())
+
 		return err
 	}
 
@@ -444,22 +498,60 @@ func (c *Client) Connect() {
 	c.logger.Logf("connected to influxdb at : %v", c.config.URL)
 }
 
-func (c *Client) addTrace(ctx context.Context, method, query string) (context.Context, trace.Span) {
+// opSpan is the span of one operation: OpenTelemetry, OpenCensus, or none when no tracer is set.
+type opSpan struct {
+	otel       trace.Span
+	openCensus *octrace.Span
+}
+
+// recordError marks the span as failed. OpenCensus spans are left as they always were.
+func (s opSpan) recordError(err error) {
+	if s.otel == nil {
+		return
+	}
+
+	s.otel.RecordError(err)
+	s.otel.SetStatus(codes.Error, err.Error())
+}
+
+func (s opSpan) end() {
+	if s.otel != nil {
+		s.otel.End()
+	}
+
+	if s.openCensus != nil {
+		s.openCensus.End()
+	}
+}
+
+func (c *Client) addTrace(ctx context.Context, method, query string) (context.Context, opSpan) {
+	name := "influxdb-" + method
+
+	if c.openCensus {
+		ctxWithSpan, span := octrace.StartSpan(ctx, name)
+
+		if query != "" {
+			span.AddAttributes(octrace.StringAttribute("influxdb.query", query))
+		}
+
+		return ctxWithSpan, opSpan{openCensus: span}
+	}
+
 	if c.tracer != nil {
-		ctxWithSpan, span := c.tracer.Start(ctx, "influxdb-"+method)
+		ctxWithSpan, span := c.tracer.Start(ctx, name)
 
 		if query != "" {
 			span.SetAttributes(attribute.String("influxdb.query", query))
 		}
 
-		return ctxWithSpan, span
+		return ctxWithSpan, opSpan{otel: span}
 	}
 
-	return ctx, nil
+	return ctx, opSpan{}
 }
 
 // sendOperationStats logs duration, ends span, records histogram.
-func (c *Client) sendOperationStats(start time.Time, methodType, query string, span trace.Span, args ...any) {
+func (c *Client) sendOperationStats(start time.Time, methodType, query string, span opSpan, args ...any) {
 	durationMS := time.Since(start).Milliseconds()
 
 	c.logger.Debug(&QueryLog{
@@ -469,9 +561,7 @@ func (c *Client) sendOperationStats(start time.Time, methodType, query string, s
 		Args:      args,
 	})
 
-	if span != nil {
-		span.End()
-	}
+	span.end()
 
 	if c.metrics != nil {
 		opType := getOperationType(query)
