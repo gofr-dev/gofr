@@ -420,7 +420,6 @@ func (a *App) startHTTPServer(wg *sync.WaitGroup) {
 
 		if a.container.Logger != nil {
 			a.container.Logger.Infof("Registered HTTP server on port: %d", a.httpServer.port)
-			a.warnNoWebSocketLimit()
 		}
 
 		go func(s *httpServer) {

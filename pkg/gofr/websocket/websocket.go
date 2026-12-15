@@ -134,11 +134,6 @@ func (*Connection) HostName() string {
 type Manager struct {
 	ConnectionHub
 	WebSocketUpgrader *WSUpgrader
-
-	// ReadLimit is the maximum size, in bytes, of a message read from an upgraded connection.
-	// A larger message closes the connection with close code 1009. Zero, the default, or negative
-	// means no limit.
-	ReadLimit int64
 }
 
 // ConnectionHub stores and provide functionality to work with

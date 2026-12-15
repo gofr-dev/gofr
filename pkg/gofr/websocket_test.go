@@ -17,9 +17,10 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/mock/gomock"
 
+	"gofr.dev/pkg/gofr/config"
 	"gofr.dev/pkg/gofr/container"
+	"gofr.dev/pkg/gofr/logging"
 	"gofr.dev/pkg/gofr/testutil"
 	gofrWebsocket "gofr.dev/pkg/gofr/websocket"
 )
@@ -590,34 +591,53 @@ func Test_WebSocket_MaxMessageBytesConfig(t *testing.T) {
 	}
 }
 
-// The recommendation is logged only for an app that serves WebSocket routes and has not chosen a limit.
-func TestApp_warnNoWebSocketLimit(t *testing.T) {
+// Only an invalid value is reported; unset, 0 and a valid number are silent.
+func Test_readWSMaxMessageBytes(t *testing.T) {
 	tests := []struct {
-		desc                   string
-		registered, configured bool
-		warnings               int
+		desc     string
+		value    string
+		expected int64
+		warns    bool
 	}{
-		{desc: "WebSocket route without a limit", registered: true, warnings: 1},
-		{desc: "WebSocket route with a limit", registered: true, configured: true},
-		{desc: "no WebSocket route"},
+		{desc: "unset applies no limit"},
+		{desc: "a positive value is kept", value: "2048", expected: 2048},
+		{desc: "zero applies no limit", value: "0"},
+		{desc: "whitespace is trimmed", value: " 64 ", expected: 64},
+		{desc: "a negative value is ignored with a warning", value: "-1", warns: true},
+		{desc: "a non-integer value is ignored with a warning", value: "abc", warns: true},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.desc, func(t *testing.T) {
-			logger := container.NewMockLogger(gomock.NewController(t))
-			logger.EXPECT().Warnf(gomock.Cond(func(format string) bool {
-				return strings.Contains(format, "WS_MAX_MESSAGE_BYTES")
-			})).Times(tc.warnings)
+			cfg := config.NewMockConfig(map[string]string{wsMaxMessageBytesKey: tc.value})
 
-			app := &App{
-				container:           &container.Container{Logger: logger},
-				httpServer:          &httpServer{wsLimitConfigured: tc.configured},
-				webSocketRegistered: tc.registered,
+			var got int64
+
+			logs := testutil.StdoutOutputForFunc(func() {
+				got = readWSMaxMessageBytes(cfg, logging.NewMockLogger(logging.WARN))
+			})
+
+			assert.Equal(t, tc.expected, got)
+
+			if !tc.warns {
+				assert.Empty(t, logs)
+				return
 			}
 
-			app.warnNoWebSocketLimit()
+			assert.Contains(t, logs, wsMaxMessageBytesKey)
+			assert.NotContains(t, logs, tc.value, "the raw value must not be logged")
 		})
 	}
+}
+
+// A server that was never built, or has no limit, leaves the connection as it is.
+func TestApp_applyWebSocketReadLimit_NoServerOrNoLimit(t *testing.T) {
+	conn := &websocket.Conn{}
+
+	assert.NotPanics(t, func() {
+		(&App{}).applyWebSocketReadLimit(conn)
+		(&App{httpServer: &httpServer{}}).applyWebSocketReadLimit(conn)
+	})
 }
 
 // Old code: the terminal set in handleWebSocketError excludes ErrReadLimit and ErrCloseSent, so the loop

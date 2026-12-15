@@ -7,13 +7,18 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	gWebsocket "github.com/gorilla/websocket"
 
+	"gofr.dev/pkg/gofr/config"
+	"gofr.dev/pkg/gofr/logging"
 	"gofr.dev/pkg/gofr/websocket"
 )
+
+const wsMaxMessageBytesKey = "WS_MAX_MESSAGE_BYTES"
 
 var (
 	ErrMarshalingResponse = errors.New("error marshaling response")
@@ -24,15 +29,34 @@ func (a *App) OverrideWebsocketUpgrader(wsUpgrader websocket.Upgrader) {
 	a.httpServer.ws.WebSocketUpgrader.Upgrader = wsUpgrader
 }
 
-// warnNoWebSocketLimit recommends WS_MAX_MESSAGE_BYTES to an app that serves WebSocket routes without
-// it. Incoming messages are unlimited then, so one client can make the server buffer a message of any size.
-func (a *App) warnNoWebSocketLimit() {
-	if !a.webSocketRegistered || a.httpServer.wsLimitConfigured {
+// applyWebSocketReadLimit sets WS_MAX_MESSAGE_BYTES on an upgraded connection, before the first read.
+// Without a limit gorilla buffers a message of any size, so one client can exhaust the server's memory
+// (gofr#4767). A larger message closes the connection with close code 1009.
+func (a *App) applyWebSocketReadLimit(conn *gWebsocket.Conn) {
+	if a.httpServer == nil || a.httpServer.wsMaxMessageBytes <= 0 {
 		return
 	}
 
-	a.container.Logger.Warnf("WebSocket messages have no size limit, so one client can exhaust the server's memory; " +
-		"set WS_MAX_MESSAGE_BYTES, for example 1048576 for 1 MiB, or 0 to keep no limit and silence this warning")
+	conn.SetReadLimit(a.httpServer.wsMaxMessageBytes)
+}
+
+// readWSMaxMessageBytes reads WS_MAX_MESSAGE_BYTES. Unset or 0 returns 0, which means no limit. A value that is
+// negative or not an integer also returns 0, after a warning that names the key but not the value.
+func readWSMaxMessageBytes(cfg config.Config, logger logging.Logger) int64 {
+	value := strings.TrimSpace(cfg.Get(wsMaxMessageBytesKey))
+	if value == "" {
+		return 0
+	}
+
+	n, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || n < 0 {
+		logger.Warnf("invalid value for config %s, expected a non-negative integer: no limit is applied",
+			wsMaxMessageBytesKey)
+
+		return 0
+	}
+
+	return n
 }
 
 // WebSocket registers a handler function for a WebSocket route. This method allows you to define a route handler for
@@ -46,8 +70,6 @@ func (a *App) warnNoWebSocketLimit() {
 // descriptors (gofr#4635).
 func (a *App) WebSocket(route string, handler Handler) {
 	a.registeringWebSocket = true
-	a.webSocketRegistered = true
-
 	defer func() { a.registeringWebSocket = false }()
 
 	a.add("GET", route, func(ctx *Context) (any, error) {
@@ -65,6 +87,8 @@ func (a *App) WebSocket(route string, handler Handler) {
 		}
 
 		ctx.Request = conn
+
+		a.applyWebSocketReadLimit(conn.Conn)
 
 		// The parent must be ctx.currentContext(), not ctx nor ctx.Context: both
 		// forward to the context being set here, so the value context's parent

@@ -42,8 +42,8 @@ type httpServer struct {
 	keyFile     string
 	staticFiles map[string]string
 
-	// wsLimitConfigured is set when WS_MAX_MESSAGE_BYTES has a valid value, 0 (no limit) included.
-	wsLimitConfigured bool
+	// wsMaxMessageBytes is WS_MAX_MESSAGE_BYTES; zero means no limit.
+	wsMaxMessageBytes int64
 }
 
 var (
@@ -82,11 +82,6 @@ func newHTTPServer(c *container.Container, port int, middlewareConfigs middlewar
 
 	wsManager := websocket.New()
 
-	// A nil limit means WS_MAX_MESSAGE_BYTES is unset or invalid: messages are not limited.
-	if middlewareConfigs.WebSocketReadLimit != nil {
-		wsManager.ReadLimit = *middlewareConfigs.WebSocketReadLimit
-	}
-
 	metricsOpts := []middleware.MetricsOption{middleware.WithCardinalityLimit(middlewareConfigs.MetricsCardinalityLimit)}
 
 	// A nil limit means METRICS_UNMATCHED_LIMIT is unset: keep the default budget.
@@ -105,8 +100,6 @@ func newHTTPServer(c *container.Container, port int, middlewareConfigs middlewar
 		router: r,
 		port:   port,
 		ws:     wsManager,
-
-		wsLimitConfigured: middlewareConfigs.WebSocketReadLimit != nil,
 	}
 }
 

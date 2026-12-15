@@ -751,7 +751,6 @@ func TestManager_New(t *testing.T) {
 	assert.NotNil(t, manager.WebSocketUpgrader)
 	assert.NotNil(t, manager.WebSocketConnections)
 	assert.Empty(t, manager.WebSocketConnections)
-	assert.Zero(t, manager.ReadLimit, "messages are not limited unless a limit is set")
 }
 
 // TestManager_ConnectionManagement tests connection management.
