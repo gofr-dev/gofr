@@ -86,7 +86,15 @@ func (s *storageAdapter) Connect(ctx context.Context) error {
 	client := s3.NewFromConfig(awsCfg, applyClientOptions(prof, s.cfg.EndPoint))
 
 	if _, err := client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(s.cfg.BucketName)}); err != nil {
-		return fmt.Errorf("bucket validation failed: %w", err)
+		// A policy without s3:ListBucket makes HeadBucket fail with 403 while object calls
+		// still work, so keep the client instead of failing every Open and Create.
+		if !isAccessDenied(err) {
+			return fmt.Errorf("bucket validation failed: %w", err)
+		}
+
+		if s.logger != nil {
+			s.logger.Warnf("S3 bucket %s could not be validated (access denied), continuing: %v", s.cfg.BucketName, err)
+		}
 	}
 
 	s.mu.Lock()
@@ -153,6 +161,18 @@ func isNotFound(err error) bool {
 	var respErr *awshttp.ResponseError
 
 	return errors.As(err, &respErr) && respErr.HTTPStatusCode() == http.StatusNotFound
+}
+
+// isAccessDenied reports whether err is S3 refusing the caller: a 403, or an AccessDenied code.
+func isAccessDenied(err error) bool {
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) && apiErr.ErrorCode() == "AccessDenied" {
+		return true
+	}
+
+	var respErr *awshttp.ResponseError
+
+	return errors.As(err, &respErr) && respErr.HTTPStatusCode() == http.StatusForbidden
 }
 
 // isRangeNotSatisfiable reports whether err is a 416, which S3 returns for a range read

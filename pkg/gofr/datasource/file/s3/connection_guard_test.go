@@ -26,7 +26,7 @@ func TestFileOperationsBeforeConnectReturnError(t *testing.T) {
 
 // A Connect that fails leaves the client unset; calls must still return the error.
 func TestFileOperationsAfterFailedConnectReturnError(t *testing.T) {
-	srv := newFakeS3(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) })
+	srv := newFakeS3(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) })
 
 	fs, ok := New(testConfig(srv.URL)).(*fileSystem)
 	require.True(t, ok, "New should return *fileSystem")
@@ -39,7 +39,7 @@ func TestFileOperationsAfterFailedConnectReturnError(t *testing.T) {
 
 	fs.Connect()
 
-	require.False(t, fs.IsConnected(), "expected Connect to fail against a 403 bucket")
+	require.False(t, fs.IsConnected(), "expected Connect to fail against a missing bucket")
 
 	assertDisconnectedOperations(t, fs)
 }

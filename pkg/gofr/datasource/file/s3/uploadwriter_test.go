@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -55,6 +57,7 @@ func answerPart(w http.ResponseWriter, number string, failPart int) {
 	}
 
 	w.Header().Set("ETag", fmt.Sprintf(`"etag-%d"`, n))
+	w.Header().Set("X-Amz-Checksum-Crc32", fmt.Sprintf("crc-%d", n))
 }
 
 // sequence labels each recorded request: PUT, CREATE, PART n, COMPLETE or ABORT.
@@ -151,12 +154,17 @@ func TestUploadWriter(t *testing.T) {
 				case r.Method == http.MethodPost && r.Query.Has("uploads"):
 					assert.Equal(t, "text/csv", r.Header.Get("Content-Type"))
 					assert.Equal(t, "v", r.Header.Get("X-Amz-Meta-K"))
+					assert.Equal(t, "CRC32", r.Header.Get("X-Amz-Checksum-Algorithm"))
 				case r.Method == http.MethodPut:
 					assert.Equal(t, "u1", r.Query.Get("uploadId"))
+					assert.Equal(t, "CRC32", r.Header.Get("X-Amz-Sdk-Checksum-Algorithm"))
 					bodies = append(bodies, string(r.Body))
 				case r.Method == http.MethodPost:
 					etags = append(etags, r.Header.Get("Content-Type"))
 					assert.Less(t, bytes.Index(r.Body, []byte("etag-1")), bytes.Index(r.Body, []byte("etag-2")))
+					// Each part's checksum is echoed back to Complete, or S3 rejects the upload.
+					assert.Contains(t, string(r.Body), "<ChecksumCRC32>crc-1</ChecksumCRC32>")
+					assert.Contains(t, string(r.Body), "<ChecksumCRC32>crc-2</ChecksumCRC32>")
 				}
 			}
 
@@ -164,6 +172,29 @@ func TestUploadWriter(t *testing.T) {
 			assert.Equal(t, tt.payload, strings.ReplaceAll(strings.Join(bodies, "|"), "|", ""))
 			assert.Len(t, etags, 1)
 		})
+	}
+}
+
+// A client set to calculate checksums only when required (the flavors that reject CRC32)
+// must not get a checksum algorithm on the multipart calls.
+func TestUploadWriter_NoChecksumWhenOnlyRequired(t *testing.T) {
+	srv := multipartFake(t, 0, false)
+	a := newTestAdapter(srv)
+	a.partSize = testPartSize
+
+	a.client = newTestClient(srv.URL, true, func(o *s3.Options) {
+		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+	})
+
+	w := a.NewWriterWithOptions(context.Background(), "a.txt", nil)
+
+	_, err := w.Write([]byte("01234567"))
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+
+	for _, r := range srv.requests() {
+		assert.Empty(t, r.Header.Get("X-Amz-Checksum-Algorithm"), r.Method)
+		assert.Empty(t, r.Header.Get("X-Amz-Sdk-Checksum-Algorithm"), r.Method)
 	}
 }
 
