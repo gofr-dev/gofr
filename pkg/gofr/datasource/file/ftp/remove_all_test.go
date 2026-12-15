@@ -345,7 +345,7 @@ func TestRemoveAll_ConnectionLost(t *testing.T) {
 	// The walk lists on a connection of its own, so the lost shared one fails the delete.
 	require.ErrorIs(t, fs.RemoveAll("."), errFailedToDeleteObject)
 
-	lost := &treeRemover{conn: conn, lister: conn}
+	lost := &treeRemover{conn: conn, tried: true}
 	assert.True(t, lost.entryExists("f.txt"), "an unverifiable listing counts as existing")
 
 	_, err = os.Stat(filepath.Join(dir, "f.txt"))
@@ -425,6 +425,10 @@ type fakeTreeServer struct {
 	refuse       map[string]bool
 	lists        []string // the argument of every LIST, in order
 	noHiddenList atomic.Bool
+	// emptyHiddenList makes LIST -a succeed with an empty listing, like a server that takes
+	// "-a dir" as a path. conns counts the control connections accepted.
+	emptyHiddenList atomic.Bool
+	conns           atomic.Int32
 }
 
 func startFakeTreeServer(t *testing.T, tree map[string]bool, refuse ...string) (srv *fakeTreeServer, port int) {
@@ -446,6 +450,8 @@ func startFakeTreeServer(t *testing.T, tree map[string]bool, refuse ...string) (
 			if err != nil {
 				return
 			}
+
+			srv.conns.Add(1)
 
 			go srv.serve(t, conn)
 		}
@@ -524,6 +530,10 @@ func (s *fakeTreeServer) serveList(conn net.Conn, data net.Listener, arg string)
 		_, _ = io.WriteString(conn, "425 no data connection\r\n")
 
 		return
+	}
+
+	if hidden && s.emptyHiddenList.Load() {
+		listing = ""
 	}
 
 	if !found || (hidden && s.noHiddenList.Load()) {
@@ -708,4 +718,34 @@ func TestRemoveAll_HiddenListingStaysOnTheWalk(t *testing.T) {
 	assert.Equal(t, []string{"logs", "logs/.env"}, srv.paths())
 	assert.Contains(t, srv.listArgs(), "-a logs")
 	assert.Contains(t, srv.listArgs(), "logs", "a refused LIST -a falls back to the plain listing")
+}
+
+// A server that takes "-a logs" as a path answers with success and an empty listing, so the
+// walk uses the plain listing when the hidden one is empty.
+func TestRemoveAll_EmptyHiddenListingFallsBackToPlain(t *testing.T) {
+	srv, port := startFakeTreeServer(t, map[string]bool{
+		"logs": true, "logs/a.txt": false, "logs/sub": true, "logs/sub/b.txt": false,
+	})
+	srv.emptyHiddenList.Store(true)
+
+	fs := newFakeTreeFS(t, port)
+
+	require.NoError(t, fs.RemoveAll("logs"))
+
+	assert.Empty(t, srv.paths())
+	assert.Contains(t, srv.listArgs(), "-a logs")
+	assert.Contains(t, srv.listArgs(), "logs")
+}
+
+// The listing connection is dialed on the first listing, so deleting one file opens none.
+func TestRemoveAll_FileDoesNotDialListingConnection(t *testing.T) {
+	srv, port := startFakeTreeServer(t, map[string]bool{"f.txt": false, "logs": true, "logs/a.txt": false})
+
+	fs := newFakeTreeFS(t, port)
+
+	require.NoError(t, fs.RemoveAll("f.txt"))
+	assert.Equal(t, int32(1), srv.conns.Load(), "only the shared connection")
+
+	require.NoError(t, fs.RemoveAll("logs"))
+	assert.Equal(t, int32(2), srv.conns.Load(), "one listing connection for the whole walk")
 }

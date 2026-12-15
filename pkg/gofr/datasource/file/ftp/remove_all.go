@@ -87,47 +87,82 @@ func (s *storageAdapter) removeAll(_ context.Context, name string) error {
 	return w.removePath(full)
 }
 
-// treeRemover deletes on the shared connection and lists on lister. Some servers leave
-// dot-entries out of a plain LIST (vsftpd by default), so lister lists with LIST -a. That is
-// a dial option of the connection and changes every listing on it, so it is set on a connection
-// of its own that lives for one walk and never on the shared one.
+// treeRemover deletes on the shared connection and lists with hidden entries. Some servers
+// leave dot-entries out of a plain LIST (vsftpd by default), so the walk lists with LIST -a.
+// That is a dial option of the connection and changes every listing on it, so it is set on a
+// connection of its own that lives for one walk and never on the shared one.
 type treeRemover struct {
-	conn   *ftp.ServerConn
-	lister *ftp.ServerConn // conn itself, or a connection that lists hidden entries
+	s    *storageAdapter
+	conn *ftp.ServerConn
+
+	// hidden is the listing connection, dialed on the first listing. tried is set once the
+	// dial was attempted or is not wanted, so a walk dials at most once.
+	hidden *ftp.ServerConn
+	tried  bool
 }
 
 // newTreeRemover returns a remover for conn. A server with MLST already lists hidden entries
-// with MLSD, and a failed dial leaves the plain listing of conn, as before.
+// with MLSD, so it needs no connection of its own.
 func (s *storageAdapter) newTreeRemover(conn *ftp.ServerConn) *treeRemover {
-	w := &treeRemover{conn: conn, lister: conn}
+	return &treeRemover{s: s, conn: conn, tried: conn.IsTimePreciseInList()}
+}
 
-	if conn.IsTimePreciseInList() {
-		return w
+// hiddenConn dials the listing connection on first use. A failed dial is not retried: the walk
+// uses the plain listing of the shared connection, as before.
+func (w *treeRemover) hiddenConn() *ftp.ServerConn {
+	if !w.tried {
+		w.tried = true
+
+		if hidden, err := w.s.dialWith(ftp.DialWithForceListHidden(true)); err == nil {
+			w.hidden = hidden
+		}
 	}
 
-	if hidden, err := s.dialWith(ftp.DialWithForceListHidden(true)); err == nil {
-		w.lister = hidden
-	}
-
-	return w
+	return w.hidden
 }
 
 func (w *treeRemover) close() {
-	if w.lister != w.conn {
-		_ = w.lister.Quit()
+	if w.hidden != nil {
+		_ = w.hidden.Quit()
 	}
 }
 
-// list lists dir with hidden entries. When the server answers LIST -a with an error, the plain
-// listing on the shared connection decides: a refused -a looks like a 550 "not found", so any
-// reply error is retried, and a setup that lists today still lists.
+// list lists dir with hidden entries. The plain listing on the shared connection decides when
+// the server answers LIST -a with an error (a refused -a often looks like a 550 "not found") or
+// with nothing at all (a server that takes "-a dir" as a path lists an empty directory), so a
+// setup that lists today still lists.
 func (w *treeRemover) list(dir string) ([]*ftp.Entry, error) {
-	entries, err := w.lister.List(dir)
-	if err != nil && w.lister != w.conn && isReplyError(err) {
+	hidden := w.hiddenConn()
+	if hidden == nil {
 		return w.conn.List(dir)
 	}
 
-	return entries, err
+	entries, err := hidden.List(dir)
+	if err != nil && !isReplyError(err) {
+		return entries, err
+	}
+
+	if err != nil || !hasChildren(entries) {
+		return w.conn.List(dir)
+	}
+
+	return entries, nil
+}
+
+// hasChildren reports whether a listing holds an entry other than "." and "..".
+func hasChildren(entries []*ftp.Entry) bool {
+	for _, e := range entries {
+		if !isDotEntry(e.Name) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// isDotEntry reports whether name is the "." or ".." entry a LIST -a returns.
+func isDotEntry(name string) bool {
+	return name == "." || name == ".."
 }
 
 // removePath deletes a file, or a directory with its contents, at the full path.
@@ -190,7 +225,7 @@ func (w *treeRemover) removeTree(dir string, top bool) error {
 	var errs []error
 
 	for _, entry := range entries {
-		if entry.Name == "." || entry.Name == ".." {
+		if isDotEntry(entry.Name) {
 			continue
 		}
 
