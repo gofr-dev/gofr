@@ -116,12 +116,13 @@ func containsAll(have, want []string) bool {
 type memS3 struct {
 	mu   sync.Mutex
 	objs map[string][]byte
+	puts map[string]http.Header // headers of the last PUT per key
 }
 
 func newMemS3(t *testing.T) (*memS3, *fakeS3) {
 	t.Helper()
 
-	m := &memS3{objs: map[string][]byte{}}
+	m := &memS3{objs: map[string][]byte{}, puts: map[string]http.Header{}}
 
 	return m, newFakeS3(t, m.serve)
 }
@@ -194,6 +195,7 @@ func (m *memS3) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPut:
 		body, _ := io.ReadAll(r.Body)
 		m.objs[key] = body
+		m.puts[key] = r.Header.Clone()
 	case r.Method == http.MethodDelete:
 		delete(m.objs, key)
 		w.WriteHeader(http.StatusNoContent)
@@ -593,6 +595,112 @@ func TestFileSystem_OpenedFile_WriteAt(t *testing.T) {
 
 	_, err = f.WriteAt([]byte("x"), -1)
 	require.ErrorIs(t, err, file.ErrOutOfRange)
+}
+
+// As on development, a Write on an Open handle puts the object with the Content-Type of its
+// extension and Content-Disposition "attachment".
+func TestFileSystem_OpenedFile_WriteHeaders(t *testing.T) {
+	fs, mem, _ := newConnectedFS(t)
+	mem.put("a.txt", "hello")
+
+	f, err := fs.Open("a.txt")
+	require.NoError(t, err)
+
+	_, err = f.Write([]byte("x"))
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	h := mem.puts["a.txt"]
+	assert.Equal(t, "text/plain; charset=utf-8", h.Get("Content-Type"))
+	assert.Equal(t, "attachment", h.Get("Content-Disposition"))
+}
+
+// Another client may shrink the object after this handle moved its offset.
+func TestFileSystem_OpenedFile_ObjectShrinks(t *testing.T) {
+	fs, mem, _ := newConnectedFS(t)
+	mem.put("a.txt", "hello world")
+
+	f, err := fs.Open("a.txt")
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = f.Close() })
+
+	_, err = f.Seek(11, io.SeekStart)
+	require.NoError(t, err)
+
+	mem.put("a.txt", "hi")
+
+	_, err = f.Write([]byte("x"))
+	require.ErrorIs(t, err, file.ErrOutOfRange, "the offset is past the shrunken object")
+
+	n, err := f.WriteAt([]byte("X"), 0)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, "Xi", mem.body("a.txt"))
+
+	rest, err := io.ReadAll(f)
+	require.NoError(t, err)
+	assert.Empty(t, rest, "the offset is clamped to the end of the object")
+}
+
+// OpenFile ignored its flags on development, so an existing object stayed readable and
+// writable whatever the flags; only a truncating open streams now.
+func TestFileSystem_OpenFile_Flags(t *testing.T) {
+	tests := []struct {
+		name       string
+		flag       int
+		exists     bool
+		wantErr    error
+		wantOpened bool // readable and writable Open-style handle
+	}{
+		{name: "O_RDWR existing", flag: os.O_RDWR, exists: true, wantOpened: true},
+		{name: "O_WRONLY existing", flag: os.O_WRONLY, exists: true, wantOpened: true},
+		{name: "O_APPEND existing", flag: os.O_WRONLY | os.O_APPEND, exists: true, wantOpened: true},
+		{name: "O_CREATE existing", flag: os.O_RDWR | os.O_CREATE, exists: true, wantOpened: true},
+		{name: "O_TRUNC existing streams", flag: os.O_RDWR | os.O_TRUNC, exists: true},
+		{name: "O_CREATE missing streams", flag: os.O_WRONLY | os.O_CREATE},
+		{name: "O_RDWR missing", flag: os.O_RDWR, wantErr: file.ErrFileNotFound},
+		{name: "O_RDONLY missing", flag: os.O_RDONLY, wantErr: file.ErrFileNotFound},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fs, mem, _ := newConnectedFS(t)
+
+			if tt.exists {
+				mem.put("a.txt", "hello world")
+			}
+
+			f, err := fs.OpenFile("a.txt", tt.flag, 0o644)
+
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+				assert.Nil(t, f)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.IsType(t, &S3File{}, f)
+
+			t.Cleanup(func() { _ = f.Close() })
+
+			buf := make([]byte, 5)
+			_, readErr := f.Read(buf)
+
+			if !tt.wantOpened {
+				require.Error(t, readErr, "a streaming handle cannot be read")
+				return
+			}
+
+			require.NoError(t, readErr)
+			assert.Equal(t, "hello", string(buf))
+
+			_, err = f.Write([]byte("J"))
+			require.NoError(t, err)
+			assert.Equal(t, "helloJworld", mem.body("a.txt"))
+		})
+	}
 }
 
 func TestFileSystem_OpenedFile_WriteErrors(t *testing.T) {
