@@ -115,8 +115,6 @@ func New(conf *Config, logger pubsub.Logger, metrics Metrics) *kafkaClient { //n
 		closed:  make(chan struct{}),
 	}
 
-	normalizeStartOffset(&client.config, logger)
-
 	ctx := context.Background()
 
 	err = client.initialize(ctx)
@@ -217,6 +215,10 @@ func (k *kafkaClient) readerFor(topic string) (Reader, error) {
 	}
 
 	if k.reader[topic] == nil {
+		// Checked here and not in New, so an app that only publishes logs nothing about a setting it
+		// never uses. The offset is replaced under mu, so the error is logged once per client.
+		normalizeStartOffset(&k.config, k.logger)
+
 		r, err := k.newReaderSafe(topic)
 		if err != nil {
 			return nil, err

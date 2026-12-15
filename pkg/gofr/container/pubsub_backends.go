@@ -109,8 +109,9 @@ func (c *Container) kafkaConfigFromEnv(conf config.Config) *kafka.Config {
 	// This allows control over whether to read historical messages or only new ones:
 	// - Default value -1: Start from the latest offset (only consume new messages after consumer starts)
 	// - Value 0 or -2: Start from the earliest offset (read all historical messages from the beginning)
-	// Any other value is logged as an error and replaced by -1 in kafka.New, because a consumer group
-	// cannot start from a specific offset position.
+	// Any other value is logged as an error and replaced by -1 when the Kafka client builds its first
+	// reader, because a consumer group cannot start from a specific offset position. An app that only
+	// publishes builds no reader, so nothing is logged for it.
 	// This is particularly important for scenarios like message replay, recovery from failures,
 	// or when you only want to process messages that arrive after the consumer is initialized.
 	offSet := c.kafkaInt(conf, "PUBSUB_OFFSET", -1)
