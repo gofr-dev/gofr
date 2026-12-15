@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 
+	"gofr.dev/pkg/gofr/datasource"
 	"gofr.dev/pkg/gofr/datasource/sql"
 	gofrHTTP "gofr.dev/pkg/gofr/http"
 )
@@ -257,7 +258,7 @@ func (e *entity) GetAll(c *Context) (any, error) {
 	}
 
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, datasource.ErrorDB{Err: err, Message: "failed to read rows of " + e.tableName}
 	}
 
 	return entities, nil
