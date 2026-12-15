@@ -19,9 +19,9 @@ const (
 )
 
 var (
-	errUnsupportedDBAuth = fmt.Errorf("unsupported DB_AUTH, so SQL is not initialized; supported values are - %s, %s",
-		dbAuthPassword, dbAuthIAM)
-	errConflictingDBAuth = fmt.Errorf("DB_AUTH=%s conflicts with DB_IAM_AUTH=true, so SQL is not initialized; "+
+	errUnsupportedDBAuth = fmt.Errorf("unsupported DB_AUTH, so no SQL connection is opened from the DB_* config; "+
+		"supported values are - %s, %s", dbAuthPassword, dbAuthIAM)
+	errConflictingDBAuth = fmt.Errorf("DB_AUTH=%s conflicts with DB_IAM_AUTH=true, so no SQL connection is opened from the DB_* config; "+
 		"set DB_AUTH=%s or remove DB_IAM_AUTH", dbAuthPassword, dbAuthIAM)
 	errIAMAuthSQLite = fmt.Errorf("DB_AUTH=%s is not supported for %s, so SQL is not initialized", dbAuthIAM, dialectSQLite)
 )
@@ -76,8 +76,11 @@ func opensSQLFromConfig(conf config.Config, logger logging.Logger) bool {
 }
 
 // dbAuth resolves DB_AUTH, defaulting to password. DB_IAM_AUTH=true, parsed as the
-// cloudsql module parses it, also selects iam: the cloudsql module reads only
-// DB_IAM_AUTH, so it is accepted without a deprecation warning until cloudsql reads DB_AUTH.
+// cloudsql module parses it, also selects iam: released cloudsql versions read only
+// DB_IAM_AUTH, so it is accepted without a deprecation warning.
+//
+// The errors say that no connection is opened from the DB_* config, not that there is no SQL:
+// a connector may still supply one later, as cloudsql does when DB_IAM_AUTH=true is set.
 func dbAuth(conf config.Config) (string, error) {
 	raw := strings.TrimSpace(conf.Get("DB_AUTH"))
 	auth := strings.ToLower(raw)

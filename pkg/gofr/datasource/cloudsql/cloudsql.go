@@ -78,20 +78,20 @@ type Config interface {
 // driver.Connector is what keeps GoFr core (and every other app) free of the GCP SDK.
 type Connector struct {
 	conf   Config
-	logger Logger
+	logger warnLogger
 }
 
-// Logger is the minimal logger cloudsql needs. It is defined locally so this module
+// warnLogger is the minimal logger cloudsql needs. It is defined locally so this module
 // never depends on GoFr core; GoFr's logger satisfies it.
-type Logger interface {
+type warnLogger interface {
 	Warnf(format string, args ...any)
 }
 
-// UseLogger sets the logger used for warnings, keeping logger only if it implements
-// Logger. It is optional: without one, warnings are skipped. GoFr core's AddSQLDB does
-// not call it yet, so until it does, call it yourself to see the warnings.
+// UseLogger sets the logger used for warnings. A logger without a
+// Warnf(format string, args ...any) method is ignored. App.AddSQLDB calls it before
+// Connect; with a GoFr version that does not, call it yourself to see the warnings.
 func (c *Connector) UseLogger(logger any) {
-	if l, ok := logger.(Logger); ok {
+	if l, ok := logger.(warnLogger); ok {
 		c.logger = l
 	}
 }

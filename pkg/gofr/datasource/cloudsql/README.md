@@ -76,9 +76,9 @@ written the way libpq reads it is passed through and arrives decoded — `'x'` a
 (Postgres via pgx, MySQL via go-sql-driver) plus a cleanup that tears down the
 dialer's background credential refresh.
 
-Optionally call `UseLogger` on the `*Connector` with a logger that has a `Warnf` method; `Connect` then logs
-the warning for `DB_IAM_AUTH=true` combined with `DB_AUTH=password` or an unsupported value. Without a logger the
-warning is skipped. GoFr core's `AddSQLDB` does not call `UseLogger` yet.
+`AddSQLDB` hands the `*Connector` the app's logger through `UseLogger`, and `Connect` then logs the warning for
+`DB_IAM_AUTH=true` combined with `DB_AUTH=password` or an unsupported value. GoFr versions whose `AddSQLDB` does not
+call `UseLogger` skip the warning, unless you call `UseLogger` yourself with a logger that has a `Warnf` method.
 
 GoFr core does the wrapping: `AddSQLDB` opens the connector through GoFr's standard
 SQL datasource (`sql.NewSQLFromConnector`), so logging, metrics, health checks and
