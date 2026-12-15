@@ -14,14 +14,6 @@ import (
 // Deprecated shims kept so code written against earlier releases still compiles.
 // They will be removed in a future major release.
 
-// S3File is the handle returned by Open and Create.
-//
-// Deprecated: the S3 file store now returns the shared file.CommonFile; use the file.File
-// interface instead. S3File is an alias for it, so type assertions keep matching.
-//
-//nolint:revive // s3.S3File is repetitive, but it is an existing exported name.
-type S3File = file.CommonFile
-
 // FileSystem is the S3 file store type returned by New.
 //
 // Deprecated: use the file.CloudFileSystem interface that New returns.
