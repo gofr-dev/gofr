@@ -531,6 +531,15 @@ func TestGoogleClient_Subscribe_ResumesWhenReceiveStops(t *testing.T) {
 
 	require.Eventually(t, func() bool { return hasSubStarted(g, topic) }, 5*time.Second, 10*time.Millisecond)
 
+	currentChan := func() chan *pubsub.Message {
+		g.mu.RLock()
+		defer g.mu.RUnlock()
+
+		return g.receiveChan[topic]
+	}
+
+	first := currentChan()
+
 	// A second caller with a live context waits on the same receiver and must outlive its stop.
 	ctxB, cancelB := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancelB()
@@ -547,10 +556,12 @@ func TestGoogleClient_Subscribe_ResumesWhenReceiveStops(t *testing.T) {
 		resCh <- result{m, subErr}
 	}()
 
-	require.Eventually(t, func() bool { return !hasSubStarted(g, topic) }, 5*time.Second, 10*time.Millisecond)
+	// Publish once the receiver has been restarted, which gives the topic a new channel.
+	require.Eventually(t, func() bool {
+		ch := currentChan()
 
-	// Publish once the receiver has been restarted, so the message is not published before it exists.
-	require.Eventually(t, func() bool { return hasSubStarted(g, topic) }, 10*time.Second, 50*time.Millisecond)
+		return ch != nil && ch != first
+	}, 10*time.Second, 10*time.Millisecond)
 
 	_, err := topicObj.Publish(t.Context(), &gcPubSub.Message{Data: []byte("resumed")}).Get(t.Context())
 	require.NoError(t, err)
@@ -636,11 +647,38 @@ func TestGoogleClient_Subscribe_ClosedReceiveChannel(t *testing.T) {
 }
 
 func TestResumeDelay_BacksOffAndCaps(t *testing.T) {
+	assert.Zero(t, resumeDelay(0), "a receiver that ended with its context resumes at once")
 	assert.Equal(t, resumeBackoffMin, resumeDelay(1))
 	assert.Equal(t, 2*resumeBackoffMin, resumeDelay(2))
 	assert.Equal(t, 4*resumeBackoffMin, resumeDelay(3))
 	assert.Equal(t, resumeBackoffMax, resumeDelay(50))
 	assert.Equal(t, resumeBackoffMax, resumeDelay(1000))
+}
+
+// A caller that polls with a short context ends the receiver each time; that must not build up a backoff.
+func TestGoogleClient_stopTopicReceiver_CountsOnlyErrors(t *testing.T) {
+	const topic = "stop-topic"
+
+	g := &googleClient{
+		logger:      logging.NewMockLogger(logging.DEBUG),
+		receiveChan: make(map[string]chan *pubsub.Message),
+		subStarted:  make(map[string]struct{}),
+	}
+
+	stop := func(recErr error) {
+		ch := make(chan *pubsub.Message)
+		g.receiveChan[topic] = ch
+
+		g.stopTopicReceiver(topic, ch, recErr)
+		assert.True(t, g.isStopped(topic))
+	}
+
+	stop(nil)
+	stop(nil)
+	assert.Zero(t, g.failures(topic))
+
+	stop(errSubscriptionMissing)
+	assert.Equal(t, 1, g.failures(topic))
 }
 
 func TestReceiveState_LogDue_RateLimits(t *testing.T) {
@@ -659,7 +697,7 @@ func TestGoogleClient_resumeReceiver_PermanentErrorLogsOnce(t *testing.T) {
 
 	g, _ := newReceiveTestClient(t, topic)
 
-	g.markStopped(topic)
+	g.receiveStates = map[string]*receiveState{topic: {stopped: true, failures: 1}}
 
 	// A closed client makes the existence check fail the way a revoked permission does.
 	require.NoError(t, g.client.(*gcPubSub.Client).Close())
@@ -670,6 +708,9 @@ func TestGoogleClient_resumeReceiver_PermanentErrorLogsOnce(t *testing.T) {
 	var end time.Duration
 
 	out := testutil.StderrOutputForFunc(func() {
+		// The mock logger keeps the stderr it was created with, so create it inside the capture.
+		g.logger = logging.NewMockLogger(logging.DEBUG)
+
 		ch, ok := g.resumeReceiver(ctx, topic, &end)
 
 		assert.Nil(t, ch)

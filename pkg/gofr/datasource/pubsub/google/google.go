@@ -89,8 +89,13 @@ func (s *receiveState) logDue(now time.Time) bool {
 	return true
 }
 
-// resumeDelay returns how long to wait before resume attempt number failures (1 for the first).
+// resumeDelay returns how long to wait before a resume, given the failures since the last message. There is no
+// wait without a failure: the receiver then ended only because the context of the call that started it did.
 func resumeDelay(failures int) time.Duration {
+	if failures == 0 {
+		return 0
+	}
+
 	delay := resumeBackoffMin
 
 	for i := 1; i < failures && delay < resumeBackoffMax; i++ {
@@ -343,16 +348,6 @@ func (g *googleClient) failures(topic string) int {
 	return g.stateLocked(topic).failures
 }
 
-// markStopped records that the topic's receiver stopped, so the next Subscribe resumes instead of creating.
-func (g *googleClient) markStopped(topic string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	st := g.stateLocked(topic)
-	st.stopped = true
-	st.failures++
-}
-
 // resetFailures clears the backoff once a message was delivered, as the receiver is healthy again.
 func (g *googleClient) resetFailures(topic string) {
 	g.mu.Lock()
@@ -507,10 +502,14 @@ func (g *googleClient) stopTopicReceiver(topic string, ch chan *pubsub.Message, 
 
 	st := g.stateLocked(topic)
 	st.stopped = true
-	st.failures++
 
-	if recErr != nil && st.logDue(time.Now()) {
-		g.logger.Errorf("error getting a message from google: %s", recErr.Error())
+	// Receive returns nil when its context ends, which is not a failure.
+	if recErr != nil {
+		st.failures++
+
+		if st.logDue(time.Now()) {
+			g.logger.Errorf("error getting a message from google: %s", recErr.Error())
+		}
 	}
 
 	close(ch)
