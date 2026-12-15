@@ -467,7 +467,31 @@ func statEntry(conn *ftp.ServerConn, objectPath string) (*ftp.Entry, error) {
 		return nil, err
 	}
 
+	// SIZE (+MDTM) costs one short reply, where a listing of a big parent costs the whole
+	// directory. It also finds a dotfile in a subdirectory, which LIST hides. A directory and
+	// a missing path both fail it, so the parent listing tells them apart.
+	if entry := statFromSize(conn, clean); entry != nil {
+		return entry, nil
+	}
+
 	return statFromParent(conn, clean)
+}
+
+// statFromSize returns a file entry built from SIZE and MDTM, or nil when the server refuses
+// SIZE. A missing MDTM only leaves the time zero.
+func statFromSize(conn *ftp.ServerConn, clean string) *ftp.Entry {
+	size, err := conn.FileSize(clean)
+	if err != nil || size < 0 {
+		return nil
+	}
+
+	entry := &ftp.Entry{Name: path.Base(clean), Type: ftp.EntryTypeFile, Size: uint64(size)}
+
+	if mtime, err := conn.GetTime(clean); err == nil {
+		entry.Time = mtime
+	}
+
+	return entry
 }
 
 // statRoot returns a directory entry for the root when the server lists it.
@@ -535,6 +559,19 @@ func statHiddenFile(conn *ftp.ServerConn, clean, base string) (*ftp.Entry, error
 	return e, nil
 }
 
+// hasHiddenChildren reports whether dirPath is a dot-directory that lists at least one entry.
+// The caller must hold cmdMu.
+func hasHiddenChildren(conn *ftp.ServerConn, dirPath string) bool {
+	base := path.Base(dirPath)
+	if !strings.HasPrefix(base, ".") || base == "." || base == ".." {
+		return false
+	}
+
+	entries, err := conn.List(dirPath)
+
+	return err == nil && len(entries) > 0
+}
+
 // makeDir creates the directory with MKD. A directory that already exists is not an error,
 // so concurrent callers and MkdirAll over existing parents succeed; a file with that name is.
 func (s *storageAdapter) makeDir(_ context.Context, name string) error {
@@ -556,6 +593,12 @@ func (s *storageAdapter) makeDir(_ context.Context, name string) error {
 	// MKD is refused for an existing path too, so ask the server what is there.
 	entry, err := statEntry(conn, dirPath)
 	if err != nil {
+		// A non-empty dot-directory is hidden from the parent listing and answers a listing of
+		// itself with its children, which statEntry cannot tell from a missing path.
+		if hasHiddenChildren(conn, dirPath) {
+			return nil
+		}
+
 		return fmt.Errorf("%w %q: %w", errFailedToMakeDir, name, mkdErr)
 	}
 

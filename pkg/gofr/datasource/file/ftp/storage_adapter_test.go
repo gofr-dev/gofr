@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1850,6 +1851,20 @@ func TestStorageAdapter_MakeDir_NameIsFile(t *testing.T) {
 func startFakeListFTPServer(t *testing.T, lists map[string]string) int {
 	t.Helper()
 
+	port, _ := startFakeSizeFTPServer(t, lists, nil)
+
+	return port
+}
+
+// startFakeSizeFTPServer is startFakeListFTPServer for a server that also answers SIZE and
+// MDTM, like vsftpd. sizes maps a path to the size of that file; any other path, a directory
+// included, gets a 550 reply. With sizes nil the server does not advertise SIZE or MDTM. The
+// counter holds the number of LIST commands the server received.
+func startFakeSizeFTPServer(t *testing.T, lists, sizes map[string]string) (port int, listCalls *atomic.Int32) {
+	t.Helper()
+
+	listCalls = &atomic.Int32{}
+
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 
@@ -1862,17 +1877,17 @@ func startFakeListFTPServer(t *testing.T, lists map[string]string) int {
 				return
 			}
 
-			go serveFakeListFTP(t, conn, lists)
+			go serveFakeListFTP(t, conn, lists, sizes, listCalls)
 		}
 	}()
 
 	addr, ok := ln.Addr().(*net.TCPAddr)
 	require.True(t, ok)
 
-	return addr.Port
+	return addr.Port, listCalls
 }
 
-func serveFakeListFTP(t *testing.T, conn net.Conn, lists map[string]string) {
+func serveFakeListFTP(t *testing.T, conn net.Conn, lists, sizes map[string]string, listCalls *atomic.Int32) {
 	t.Helper()
 
 	defer conn.Close()
@@ -1894,9 +1909,16 @@ func serveFakeListFTP(t *testing.T, conn net.Conn, lists map[string]string) {
 			_, _ = io.WriteString(conn, "230 logged in\r\n")
 		case "TYPE":
 			_, _ = io.WriteString(conn, "200 binary\r\n")
+		case "FEAT":
+			serveFakeFeat(conn, sizes)
+		case "SIZE":
+			serveFakeSize(conn, sizes, arg)
+		case "MDTM":
+			serveFakeMDTM(conn, sizes, arg)
 		case "EPSV":
 			data = openFakeDataListener(t, conn)
 		case "LIST":
+			listCalls.Add(1)
 			serveFakeList(conn, data, lists, arg)
 
 			data = nil
@@ -1904,6 +1926,37 @@ func serveFakeListFTP(t *testing.T, conn net.Conn, lists map[string]string) {
 			_, _ = io.WriteString(conn, "502 not implemented\r\n")
 		}
 	}
+}
+
+func serveFakeFeat(conn net.Conn, sizes map[string]string) {
+	if sizes == nil {
+		_, _ = io.WriteString(conn, "502 not implemented\r\n")
+
+		return
+	}
+
+	_, _ = io.WriteString(conn, "211-Features:\r\n SIZE\r\n MDTM\r\n211 End\r\n")
+}
+
+func serveFakeSize(conn net.Conn, sizes map[string]string, arg string) {
+	size, ok := sizes[arg]
+	if !ok {
+		_, _ = io.WriteString(conn, "550 Could not get file size.\r\n")
+
+		return
+	}
+
+	_, _ = fmt.Fprintf(conn, "213 %s\r\n", size)
+}
+
+func serveFakeMDTM(conn net.Conn, sizes map[string]string, arg string) {
+	if _, ok := sizes[arg]; !ok {
+		_, _ = io.WriteString(conn, "550 Could not get file modification time.\r\n")
+
+		return
+	}
+
+	_, _ = io.WriteString(conn, "213 20240102030405\r\n")
 }
 
 func openFakeDataListener(t *testing.T, conn net.Conn) net.Listener {
@@ -2110,4 +2163,68 @@ func TestStorageAdapter_MakeDirAndStatObject_Concurrent(t *testing.T) {
 			requireDir(t, filepath.Join(root, fmt.Sprintf("made-%d-%d", w, i)))
 		}
 	}
+}
+
+// Without MLST, a file is stat'ed with SIZE and MDTM, so its parent is not listed. A dotfile in
+// a subdirectory, which vsftpd leaves out of every listing, is found the same way.
+func TestStorageAdapter_StatObject_SizeBeforeParentList(t *testing.T) {
+	port, listCalls := startFakeSizeFTPServer(t,
+		map[string]string{},
+		map[string]string{"app.log": "12", "dir/.env": "34"})
+
+	adapter := &storageAdapter{cfg: getTestConfig(port)}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	info, err := adapter.StatObject(t.Context(), "app.log")
+
+	require.NoError(t, err)
+	assert.False(t, info.IsDir)
+	assert.Equal(t, "app.log", info.Name)
+	assert.Equal(t, int64(12), info.Size)
+	assert.Equal(t, time.Date(2024, time.January, 2, 3, 4, 5, 0, time.UTC), info.LastModified)
+
+	info, err = adapter.StatObject(t.Context(), "dir/.env")
+
+	require.NoError(t, err)
+	assert.Equal(t, ".env", info.Name)
+	assert.Equal(t, int64(34), info.Size)
+	assert.Zero(t, listCalls.Load())
+}
+
+// SIZE is refused for a directory and for a missing path alike, so the parent listing decides.
+func TestStorageAdapter_StatObject_SizeFailsFallsBackToParentList(t *testing.T) {
+	port, listCalls := startFakeSizeFTPServer(t,
+		map[string]string{"": "drwxr-xr-x   2 u g 4096 Jan  2 03:04 logs\r\n"},
+		map[string]string{})
+
+	adapter := &storageAdapter{cfg: getTestConfig(port)}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	info, err := adapter.StatObject(t.Context(), "logs")
+
+	require.NoError(t, err)
+	assert.True(t, info.IsDir)
+	assert.Equal(t, int32(1), listCalls.Load())
+
+	info, err = adapter.StatObject(t.Context(), "missing")
+
+	require.ErrorIs(t, err, errObjectNotFound)
+	assert.Nil(t, info)
+}
+
+// vsftpd hides a dot-directory from LIST and has no MLST, so MKD of an existing non-empty one
+// is refused. The directory is there, so makeDir returns nil, as it did before this change.
+func TestStorageAdapter_MakeDir_ExistingHiddenDotDir(t *testing.T) {
+	port := startFakeListFTPServer(t, map[string]string{
+		"":       "-rw-r--r--   1 u g   12 Jan  2 03:04 app.log\r\n",
+		".cache": "-rw-r--r--   1 u g    5 Jan  2 03:04 blob\r\n",
+		".empty": "",
+	})
+
+	adapter := &storageAdapter{cfg: getTestConfig(port)}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	require.NoError(t, adapter.makeDir(t.Context(), ".cache"))
+	require.ErrorIs(t, adapter.makeDir(t.Context(), ".empty"), errFailedToMakeDir)
+	require.ErrorIs(t, adapter.makeDir(t.Context(), ".missing"), errFailedToMakeDir)
 }
