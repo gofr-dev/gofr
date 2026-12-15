@@ -3,6 +3,10 @@ package s3
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"regexp"
+	"strings"
 
 	"gofr.dev/pkg/gofr/datasource/file"
 )
@@ -40,6 +44,36 @@ type Logger interface {
 type Metrics interface {
 	NewHistogram(name, desc string, buckets ...float64)
 	RecordHistogram(ctx context.Context, name string, value float64, labels ...string)
+}
+
+// FileLog is the log entry the S3 package wrote in earlier releases.
+//
+// Deprecated: file operations are now logged by the shared file package (see file.OperationLog)
+// and no longer produce a FileLog. It is kept so code that formats one still compiles.
+type FileLog struct {
+	Operation string  `json:"operation"`
+	Duration  int64   `json:"duration"`
+	Status    *string `json:"status"`
+	Location  string  `json:"location,omitempty"`
+	Message   *string `json:"message,omitempty"`
+}
+
+var regexpSpaces = regexp.MustCompile(`\s+`)
+
+func clean(query *string) string {
+	if query == nil {
+		return ""
+	}
+
+	return strings.TrimSpace(regexpSpaces.ReplaceAllString(*query, " "))
+}
+
+// PrettyPrint writes the entry as one terminal line.
+//
+// Deprecated: see FileLog.
+func (fl *FileLog) PrettyPrint(writer io.Writer) {
+	fmt.Fprintf(writer, "\u001B[38;5;8m%-32s \u001B[38;5;148m%-6s\u001B[0m %8d\u001B[38;5;8mµs\u001B[0m %-10s \u001B[0m %-48s \n",
+		clean(&fl.Operation), "AWS_S3", fl.Duration, clean(fl.Status), clean(fl.Message))
 }
 
 var (

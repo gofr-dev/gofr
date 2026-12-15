@@ -389,7 +389,8 @@ func TestFileSystem_Connect(t *testing.T) {
 		wantRetryLog  bool
 	}{
 		{name: "reachable bucket connects", status: http.StatusOK, wantConnected: true},
-		{name: "failure starts the background retry", status: http.StatusForbidden, wantRetryLog: true},
+		{name: "failure starts the background retry", status: http.StatusNotFound, wantRetryLog: true},
+		{name: "forbidden bucket still connects", status: http.StatusForbidden, wantConnected: true},
 	}
 
 	for _, tt := range tests {
@@ -787,4 +788,47 @@ func TestNew_DefaultRetryInterval(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, defaultRetryInterval, fs.retryInterval)
 	assert.Equal(t, time.Minute, defaultRetryInterval)
+}
+
+// The deprecated shims keep code written against earlier releases compiling and working.
+func TestDeprecatedFileLog_PrettyPrint(t *testing.T) {
+	msg, status := "  File   created  ", "SUCCESS"
+	fl := FileLog{Operation: "  Create   file ", Duration: 1234, Status: &status, Message: &msg}
+
+	var buf strings.Builder
+
+	fl.PrettyPrint(&buf)
+
+	assert.Contains(t, buf.String(), "Create file")
+	assert.Contains(t, buf.String(), "File created")
+	assert.Contains(t, buf.String(), "SUCCESS")
+	assert.Contains(t, buf.String(), "AWS_S3")
+}
+
+func TestDeprecatedMocks(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	var (
+		_ Logger  = NewMockLogger(ctrl)
+		_ Metrics = NewMockMetrics(ctrl)
+	)
+
+	client, presigner := NewMocks3Client(ctrl), NewMocks3Presigner(ctrl)
+	client.EXPECT().DeleteObject(gomock.Any(), gomock.Any()).Return(nil, nil)
+
+	_, err := client.DeleteObject(context.Background(), nil)
+	require.NoError(t, err)
+
+	presigner.EXPECT().PresignGetObject(gomock.Any(), gomock.Any()).Return(nil, nil)
+
+	_, err = presigner.PresignGetObject(context.Background(), nil)
+	require.NoError(t, err)
+
+	logger := NewMockLogger(ctrl)
+	logger.EXPECT().Warnf("x")
+	logger.Warnf("x")
+
+	metrics := NewMockMetrics(ctrl)
+	metrics.EXPECT().NewHistogram("h", "d")
+	metrics.NewHistogram("h", "d")
 }

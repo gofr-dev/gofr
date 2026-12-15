@@ -30,9 +30,11 @@ type uploadWriter struct {
 
 	buf      bytes.Buffer
 	uploadID *string
-	parts    []types.CompletedPart
-	closed   bool
-	err      error
+	// algorithm is the checksum algorithm of every part; empty when none is sent.
+	algorithm types.ChecksumAlgorithm
+	parts     []types.CompletedPart
+	closed    bool
+	err       error
 }
 
 var _ io.WriteCloser = (*uploadWriter)(nil)
@@ -122,7 +124,10 @@ func (w *uploadWriter) uploadPart() error {
 	key := aws.ToString(w.input.Key)
 
 	if w.uploadID == nil {
+		w.algorithm = w.checksumAlgorithm()
+
 		out, err := w.client.CreateMultipartUpload(w.ctx, &s3.CreateMultipartUploadInput{
+			ChecksumAlgorithm:  w.algorithm,
 			Bucket:             w.input.Bucket,
 			Key:                w.input.Key,
 			ContentType:        w.input.ContentType,
@@ -139,20 +144,41 @@ func (w *uploadWriter) uploadPart() error {
 	number := int32(len(w.parts) + 1) //nolint:gosec // S3 allows at most 10000 parts
 
 	out, err := w.client.UploadPart(w.ctx, &s3.UploadPartInput{
-		Bucket:     w.input.Bucket,
-		Key:        w.input.Key,
-		UploadId:   w.uploadID,
-		PartNumber: aws.Int32(number),
-		Body:       bytes.NewReader(w.buf.Bytes()),
+		Bucket:            w.input.Bucket,
+		Key:               w.input.Key,
+		UploadId:          w.uploadID,
+		PartNumber:        aws.Int32(number),
+		Body:              bytes.NewReader(w.buf.Bytes()),
+		ChecksumAlgorithm: w.algorithm,
 	})
 	if err != nil {
 		return w.fail(wrapErr(err, "upload part", key))
 	}
 
-	w.parts = append(w.parts, types.CompletedPart{ETag: out.ETag, PartNumber: aws.Int32(number)})
+	// With a checksum algorithm set, S3 needs each part's checksum back in Complete.
+	w.parts = append(w.parts, types.CompletedPart{
+		ETag:              out.ETag,
+		PartNumber:        aws.Int32(number),
+		ChecksumCRC32:     out.ChecksumCRC32,
+		ChecksumCRC32C:    out.ChecksumCRC32C,
+		ChecksumCRC64NVME: out.ChecksumCRC64NVME,
+		ChecksumSHA1:      out.ChecksumSHA1,
+		ChecksumSHA256:    out.ChecksumSHA256,
+	})
 	w.buf.Reset()
 
 	return nil
+}
+
+// checksumAlgorithm mirrors the SDK's upload manager: CRC32 on every part unless the client
+// calculates checksums only when required. Without it, S3-compatible servers that default
+// multipart uploads to a composite checksum type reject the upload.
+func (w *uploadWriter) checksumAlgorithm() types.ChecksumAlgorithm {
+	if w.client.Options().RequestChecksumCalculation == aws.RequestChecksumCalculationWhenRequired {
+		return ""
+	}
+
+	return types.ChecksumAlgorithmCrc32
 }
 
 // fail records err as the sticky error and aborts the multipart upload, best effort.

@@ -22,6 +22,7 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 	"gofr.dev/pkg/gofr/datasource/file"
 )
 
@@ -75,17 +76,17 @@ func (f *fakeS3) requests() []recordedRequest {
 }
 
 // newTestClient builds a real S3 client pointed at the fake server.
-func newTestClient(endpoint string, pathStyle bool) *s3.Client {
+func newTestClient(endpoint string, pathStyle bool, opts ...func(*s3.Options)) *s3.Client {
 	cfg := aws.Config{
 		Region:           "us-east-1",
 		Credentials:      credentials.NewStaticCredentialsProvider("AKID", "secret", ""),
 		RetryMaxAttempts: 1,
 	}
 
-	return s3.NewFromConfig(cfg, func(o *s3.Options) {
+	return s3.NewFromConfig(cfg, append([]func(*s3.Options){func(o *s3.Options) {
 		o.BaseEndpoint = aws.String(endpoint)
 		o.UsePathStyle = pathStyle
-	})
+	}}, opts...)...)
 }
 
 // newTestAdapter returns a connected adapter whose client talks to the fake server.
@@ -112,7 +113,6 @@ func TestStorageAdapter_Connect(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "bucket reachable", status: http.StatusOK},
-		{name: "bucket forbidden", status: http.StatusForbidden, wantErr: true},
 		{name: "bucket missing", status: http.StatusNotFound, wantErr: true},
 	}
 
@@ -147,6 +147,49 @@ func TestStorageAdapter_Connect(t *testing.T) {
 			// Connect on a connected adapter is a no-op.
 			require.NoError(t, a.Connect(context.Background()))
 			assert.Len(t, srv.requests(), 1)
+		})
+	}
+}
+
+// A policy without s3:ListBucket makes HeadBucket fail with 403, but object calls still work.
+func TestStorageAdapter_Connect_ForbiddenKeepsClient(t *testing.T) {
+	tests := []struct {
+		name  string
+		reply func(w http.ResponseWriter)
+	}{
+		{name: "bare 403", reply: func(w http.ResponseWriter) { w.WriteHeader(http.StatusForbidden) }},
+		{name: "AccessDenied body", reply: func(w http.ResponseWriter) { writeS3Error(w, http.StatusForbidden, "AccessDenied") }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := newFakeS3(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodHead && r.URL.Path == "/"+testBucket {
+					tt.reply(w)
+					return
+				}
+
+				_, _ = w.Write([]byte("data"))
+			})
+
+			logger := file.NewMockLogger(gomock.NewController(t))
+			logger.EXPECT().Warnf(gomock.Any(), testBucket, gomock.Any())
+
+			a := &storageAdapter{
+				cfg: &Config{
+					EndPoint: srv.URL, BucketName: testBucket, Region: "us-east-1",
+					AccessKeyID: "AKID", SecretAccessKey: "secret", Flavor: FlavorMinIO,
+				},
+				logger: logger,
+			}
+
+			require.NoError(t, a.Connect(context.Background()))
+
+			r, err := a.NewReader(context.Background(), "a.txt")
+			require.NoError(t, err, "object calls must work after a forbidden HeadBucket")
+
+			body, _ := io.ReadAll(r)
+			assert.Equal(t, "data", string(body))
 		})
 	}
 }
