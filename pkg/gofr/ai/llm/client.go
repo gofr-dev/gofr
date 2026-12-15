@@ -141,6 +141,8 @@ func (c *Client) Connect() {
 		return
 	}
 
+	c.warnIgnoredGenericKey()
+
 	if c.MaxConcurrentRequests > 0 {
 		c.sem = make(chan struct{}, c.MaxConcurrentRequests)
 	}
@@ -158,7 +160,16 @@ func (c *Client) Connect() {
 func (c *Client) resolve() {
 	def, ok := providerDefaults(c.Provider)
 
-	c.resolveBaseURL(def, ok)
+	// Precedence for the endpoint: the BaseURL field, then LLM_BASE_URL from config, then the
+	// provider default.
+	c.baseURL = c.BaseURL
+	if c.baseURL == "" && c.config != nil {
+		c.baseURL = c.config.Get(envBaseURL)
+	}
+
+	if c.baseURL == "" && ok {
+		c.baseURL = def.baseURL
+	}
 
 	if c.apiKey != "" {
 		return
@@ -167,25 +178,12 @@ func (c *Client) resolve() {
 	c.resolveAPIKey(def, ok)
 }
 
-// resolveBaseURL sets the endpoint: the BaseURL field, then LLM_BASE_URL from config (only when it
-// belongs to this client's provider), then the provider default.
-func (c *Client) resolveBaseURL(def providerDefault, ok bool) {
-	c.baseURL = c.BaseURL
-	if c.baseURL == "" && c.usesGenericConfig() {
-		c.baseURL = c.lookupKey(envBaseURL)
-	}
-
-	if c.baseURL == "" && ok {
-		c.baseURL = def.baseURL
-	}
-}
-
 // resolveAPIKey prefers the generic LLM_API_KEY (consistent with LLM_PROVIDER/LLM_MODEL) when it
 // belongs to this client's provider, and falls back to the provider-specific key (OPENAI_API_KEY,
 // GROQ_API_KEY, ...) so existing conventions still work. A client of another provider never gets
 // the generic key, so one provider's key is not sent to another provider.
 func (c *Client) resolveAPIKey(def providerDefault, ok bool) {
-	if c.usesGenericConfig() {
+	if c.usesGenericKey() {
 		c.apiKey = c.lookupKey(envAPIKey)
 	}
 
@@ -194,12 +192,35 @@ func (c *Client) resolveAPIKey(def providerDefault, ok bool) {
 	}
 }
 
-// usesGenericConfig reports whether LLM_API_KEY and LLM_BASE_URL apply to this client: LLM_PROVIDER
-// is unset, or names this client's provider.
-func (c *Client) usesGenericConfig() bool {
+// usesGenericKey reports whether LLM_API_KEY applies to this client: LLM_PROVIDER is unset, or names
+// this client's provider.
+func (c *Client) usesGenericKey() bool {
 	p := c.lookupKey(envProvider)
 
 	return p == "" || p == string(c.Provider)
+}
+
+// warnIgnoredGenericKey logs that LLM_API_KEY is set but not sent by this client because LLM_PROVIDER
+// names another provider, and where its key comes from instead. It never logs a key.
+func (c *Client) warnIgnoredGenericKey() {
+	if c.usesGenericKey() || c.lookupKey(envAPIKey) == "" {
+		return
+	}
+
+	logger, ok := c.logger.(interface {
+		Warnf(format string, args ...any)
+	})
+	if !ok {
+		return
+	}
+
+	source := "this provider has no key variable of its own, so requests are sent without a key"
+	if def, known := providerDefaults(c.Provider); known {
+		source = "its key is read from " + def.envVar
+	}
+
+	logger.Warnf("%s is not used for LLM provider %q (model %q) because %s is %q; %s",
+		envAPIKey, c.Provider, c.Model, envProvider, c.lookupKey(envProvider), source)
 }
 
 // lookupKey reads a key through the injected config only. GoFr's config is env-backed, so this

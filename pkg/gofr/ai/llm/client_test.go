@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -576,16 +577,68 @@ func TestClient_GenericKeyNotSentWithoutOwnKey(t *testing.T) {
 	assert.Empty(t, c.apiKey)
 }
 
-func TestClient_GenericBaseURLNotUsedForOtherProvider(t *testing.T) {
+// A gateway in LLM_BASE_URL serves every model, also one of a provider LLM_PROVIDER does not name.
+func TestClient_BaseURLFromConfigUsedForOtherProvider(t *testing.T) {
 	t.Setenv("LLM_PROVIDER", "groq")
-	t.Setenv("LLM_BASE_URL", "http://groq-gw")
+	t.Setenv("LLM_BASE_URL", "http://gateway")
 
 	c := &Client{Provider: OpenAI, Model: "m"}
 	c.UseConfig(envConfig{})
 
-	def, ok := providerDefaults(OpenAI)
-	require.True(t, ok)
-	assert.Equal(t, def.baseURL, c.baseURL)
+	assert.Equal(t, "http://gateway", c.baseURL)
+}
+
+// warnLogger records Warnf lines; nopLogger has no Warnf.
+type warnLogger struct {
+	nopLogger
+	warnings []string
+}
+
+func (l *warnLogger) Warnf(format string, args ...any) {
+	l.warnings = append(l.warnings, fmt.Sprintf(format, args...))
+}
+
+func TestClient_Connect_WarnsWhenGenericKeyIgnored(t *testing.T) {
+	tests := []struct {
+		desc        string
+		provider    Provider
+		llmProvider string
+		llmKey      string
+		want        string // empty means no warning
+	}{
+		{desc: "other provider", provider: OpenAI, llmProvider: "groq", llmKey: "secret-key", want: "OPENAI_API_KEY"},
+		{desc: "provider without its own variable", provider: "custom", llmProvider: "groq", llmKey: "secret-key", want: "without a key"},
+		{desc: "named provider", provider: Groq, llmProvider: "groq", llmKey: "secret-key"},
+		{desc: "LLM_PROVIDER unset", provider: OpenAI, llmKey: "secret-key"},
+		{desc: "LLM_API_KEY unset", provider: OpenAI, llmProvider: "groq"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Setenv("LLM_PROVIDER", tc.llmProvider)
+			t.Setenv("LLM_API_KEY", tc.llmKey)
+
+			logger := &warnLogger{}
+
+			c := &Client{Provider: tc.provider, Model: "m", BaseURL: "http://localhost"}
+			c.UseLogger(logger)
+			c.UseMetrics(nil)
+			c.UseConfig(envConfig{})
+			c.Connect()
+
+			if tc.want == "" {
+				assert.Empty(t, logger.warnings)
+
+				return
+			}
+
+			require.Len(t, logger.warnings, 1)
+			assert.Contains(t, logger.warnings[0], "LLM_API_KEY")
+			assert.Contains(t, logger.warnings[0], "LLM_PROVIDER")
+			assert.Contains(t, logger.warnings[0], tc.want)
+			assert.NotContains(t, logger.warnings[0], "secret-key")
+		})
+	}
 }
 
 func TestClient_TwoProviders_EachSendsOwnKey(t *testing.T) {

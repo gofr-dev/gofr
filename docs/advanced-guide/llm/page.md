@@ -67,13 +67,17 @@ LLM_API_KEY=your-key-here            # generic key, used for the provider in LLM
 # LLM_BASE_URL=...                   # optional override for any OpenAI-compatible endpoint
 ```
 
-`LLM_API_KEY` and `LLM_BASE_URL` apply to clients of the provider named in `LLM_PROVIDER`, or to every
-client when `LLM_PROVIDER` is unset. For that provider the key is read from the generic `LLM_API_KEY`
-first, then the provider-specific variable (`OPENAI_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`,
-`TOGETHER_API_KEY`, `OLLAMA_API_KEY`) — so an existing `OPENAI_API_KEY` in your environment is honored
-without renaming. When `LLM_PROVIDER` is set, a client of any other provider reads only its own provider variable (or
-its `BaseURL` field) and its provider's default URL, so the named provider's key is never sent to
-another provider. When `LLM_PROVIDER` is unset, `LLM_API_KEY` is sent to every client.
+`LLM_API_KEY` applies to clients of the provider named in `LLM_PROVIDER`, or to every client when
+`LLM_PROVIDER` is unset. For that provider the key is read from the generic `LLM_API_KEY` first, then the
+provider-specific variable (`OPENAI_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `TOGETHER_API_KEY`,
+`OLLAMA_API_KEY`) — so an existing `OPENAI_API_KEY` in your environment is honored without renaming. When
+`LLM_PROVIDER` is set, a client of any other provider reads its key only from its own variable, so the named
+provider's key is never sent to another provider. GoFr logs a warning at startup for each client that
+ignores `LLM_API_KEY` for this reason.
+
+`LLM_BASE_URL` applies to every client that does not set its `BaseURL` field, whatever `LLM_PROVIDER` is, so a
+gateway set there serves all models. A client of another provider still sends its own variable's key to
+the gateway, so set that variable to a key the gateway accepts.
 
 `app.AddLLM` stays available for a custom `ai.Model`, programmatic configuration, or to override the
 model wired from the environment.
