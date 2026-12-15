@@ -17,6 +17,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"gofr.dev/pkg/gofr/container"
 	"gofr.dev/pkg/gofr/testutil"
@@ -553,28 +554,12 @@ func startReadLimitApp(t *testing.T) (*websocket.Conn, *atomic.Int32) {
 	return ws, &calls
 }
 
-// Old code: no read limit is set (middleware/web_socket.go), so the whole message is buffered and the
-// client receives "ok:..." instead of a 1009 close.
-func Test_WebSocket_MessageOverDefaultLimitClosesConnection(t *testing.T) {
-	ws, calls := startReadLimitApp(t)
-
-	require.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(strings.Repeat("a", int(gofrWebsocket.DefaultReadLimit)+1))))
-
-	_, _, err := ws.ReadMessage()
-
-	var closeErr *websocket.CloseError
-
-	require.ErrorAs(t, err, &closeErr)
-	assert.Equal(t, websocket.CloseMessageTooBig, closeErr.Code)
-	assert.Equal(t, int32(1), calls.Load(), "the handler must stop after the read limit error, not re-read the connection")
-}
-
-// Old code: WS_MAX_MESSAGE_BYTES is ignored, so 17 bytes are accepted and "0" is not a distinct mode.
+// WS_MAX_MESSAGE_BYTES is the only thing that limits a message: unset and 0 both accept one of any size.
 func Test_WebSocket_MaxMessageBytesConfig(t *testing.T) {
-	t.Run("a lower limit closes an over-limit message", func(t *testing.T) {
+	t.Run("a limit closes an over-limit message", func(t *testing.T) {
 		t.Setenv("WS_MAX_MESSAGE_BYTES", "16")
 
-		ws, _ := startReadLimitApp(t)
+		ws, calls := startReadLimitApp(t)
 
 		require.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(strings.Repeat("a", 17))))
 
@@ -584,22 +569,55 @@ func Test_WebSocket_MaxMessageBytesConfig(t *testing.T) {
 
 		require.ErrorAs(t, err, &closeErr)
 		assert.Equal(t, websocket.CloseMessageTooBig, closeErr.Code)
+		assert.Equal(t, int32(1), calls.Load(), "the handler must stop after the read limit error, not re-read the connection")
 	})
 
-	t.Run("zero disables the limit", func(t *testing.T) {
-		t.Setenv("WS_MAX_MESSAGE_BYTES", "0")
+	for name, value := range map[string]string{"unset": "", "zero": "0"} {
+		t.Run(name+" applies no limit", func(t *testing.T) {
+			t.Setenv("WS_MAX_MESSAGE_BYTES", value)
 
-		ws, _ := startReadLimitApp(t)
+			ws, _ := startReadLimitApp(t)
 
-		body := strings.Repeat("a", int(gofrWebsocket.DefaultReadLimit)+1)
+			body := strings.Repeat("a", 2<<20)
 
-		require.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(body)))
+			require.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(body)))
 
-		_, msg, err := ws.ReadMessage()
+			_, msg, err := ws.ReadMessage()
 
-		require.NoError(t, err)
-		assert.Equal(t, "ok:"+body, string(msg))
-	})
+			require.NoError(t, err)
+			assert.Equal(t, "ok:"+body, string(msg))
+		})
+	}
+}
+
+// The recommendation is logged only for an app that serves WebSocket routes and has not chosen a limit.
+func TestApp_warnNoWebSocketLimit(t *testing.T) {
+	tests := []struct {
+		desc                   string
+		registered, configured bool
+		warnings               int
+	}{
+		{desc: "WebSocket route without a limit", registered: true, warnings: 1},
+		{desc: "WebSocket route with a limit", registered: true, configured: true},
+		{desc: "no WebSocket route"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			logger := container.NewMockLogger(gomock.NewController(t))
+			logger.EXPECT().Warnf(gomock.Cond(func(format string) bool {
+				return strings.Contains(format, "WS_MAX_MESSAGE_BYTES")
+			})).Times(tc.warnings)
+
+			app := &App{
+				container:           &container.Container{Logger: logger},
+				httpServer:          &httpServer{wsLimitConfigured: tc.configured},
+				webSocketRegistered: tc.registered,
+			}
+
+			app.warnNoWebSocketLimit()
+		})
+	}
 }
 
 // Old code: the terminal set in handleWebSocketError excludes ErrReadLimit and ErrCloseSent, so the loop

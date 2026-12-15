@@ -41,6 +41,9 @@ type httpServer struct {
 	certFile    string
 	keyFile     string
 	staticFiles map[string]string
+
+	// wsLimitConfigured is set when WS_MAX_MESSAGE_BYTES has a valid value, 0 (no limit) included.
+	wsLimitConfigured bool
 }
 
 var (
@@ -79,7 +82,7 @@ func newHTTPServer(c *container.Container, port int, middlewareConfigs middlewar
 
 	wsManager := websocket.New()
 
-	// A nil limit means WS_MAX_MESSAGE_BYTES is unset: keep the default.
+	// A nil limit means WS_MAX_MESSAGE_BYTES is unset or invalid: messages are not limited.
 	if middlewareConfigs.WebSocketReadLimit != nil {
 		wsManager.ReadLimit = *middlewareConfigs.WebSocketReadLimit
 	}
@@ -102,6 +105,8 @@ func newHTTPServer(c *container.Container, port int, middlewareConfigs middlewar
 		router: r,
 		port:   port,
 		ws:     wsManager,
+
+		wsLimitConfigured: middlewareConfigs.WebSocketReadLimit != nil,
 	}
 }
 

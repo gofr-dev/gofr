@@ -261,12 +261,12 @@ func TestGetConfigs_WebSocketReadLimit(t *testing.T) {
 		unset    bool
 		warns    bool
 	}{
-		{name: "unset keeps the default", value: "", unset: true},
+		{name: "unset applies no limit", value: "", unset: true},
 		{name: "a positive value is kept", value: "2048", expected: 2048},
 		{name: "zero disables the limit", value: "0", expected: 0},
 		{name: "whitespace is trimmed", value: " 64 ", expected: 64},
-		{name: "a negative value keeps the default", value: "-1", unset: true, warns: true},
-		{name: "a non-integer value keeps the default", value: "abc", unset: true, warns: true},
+		{name: "a negative value is ignored with a warning", value: "-1", unset: true, warns: true},
+		{name: "a non-integer value is ignored with a warning", value: "abc", unset: true, warns: true},
 	}
 
 	for _, tt := range tests {

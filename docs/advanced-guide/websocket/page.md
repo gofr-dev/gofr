@@ -64,11 +64,11 @@ GoFr allows us to customize the WebSocket upgrader with several options. We can 
 
 ## Message Size Limit
 
-GoFr limits the size of every message a client sends over a WebSocket, so one client cannot make the server buffer an arbitrarily large message in memory.
+By default, GoFr does not limit the size of a message a client sends over a WebSocket, so one client can make the server buffer a very large message in memory. Set `WS_MAX_MESSAGE_BYTES` to the largest message your app expects, for example `1048576` for 1 MiB.
 
-- The default limit is 1 MiB (1048576 bytes).
 - A message over the limit closes the connection with close code `1009` (message too big), and `ctx.Bind` returns `websocket: read limit exceeded`.
-- Set `WS_MAX_MESSAGE_BYTES` to raise or lower the limit, or to `0` for no limit. A negative or non-numeric value logs a warning and keeps the default.
+- If your app registers a WebSocket route and no limit is set, GoFr logs a warning at startup. Set `WS_MAX_MESSAGE_BYTES=0` to keep no limit without the warning.
+- A negative or non-numeric value logs a warning, and no limit is applied.
 
 The limit counts frame payload bytes on the wire, summed across fragments; frame headers are not counted. With `WithCompression` enabled it therefore bounds the compressed size of a message, not its size after decompression.
 

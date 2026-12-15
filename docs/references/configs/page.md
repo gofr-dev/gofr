@@ -272,7 +272,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 - WS_MAX_MESSAGE_BYTES
-- Set the largest incoming WebSocket message, in bytes. A larger message closes the connection with close code 1009. Defaults to 1048576 (1 MiB); set `0` for no limit. See [Message Size Limit](/docs/advanced-guide/websocket#message-size-limit).
+- Set the largest incoming WebSocket message, in bytes. A larger message closes the connection with close code 1009. If unset, messages are not limited and an app with WebSocket routes logs a warning at startup; set `0` to keep no limit without the warning. See [Message Size Limit](/docs/advanced-guide/websocket#message-size-limit).
 
 {% /table %}
 

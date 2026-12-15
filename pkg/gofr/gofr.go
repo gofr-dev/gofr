@@ -72,6 +72,7 @@ type App struct {
 
 	// registeringWebSocket is set while App.WebSocket registers its route.
 	registeringWebSocket bool
+	webSocketRegistered  bool // set by App.WebSocket; the message size limit warning is only for apps that use it
 	rbacEnabled          bool // set by the first EnableRBAC that installs a config; guards its metric registration
 	subscriptionManager  SubscriptionManager
 	graphqlManager       graphQLRunner

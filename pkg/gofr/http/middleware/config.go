@@ -48,8 +48,8 @@ type Config struct {
 	MetricsUnmatchedLimit *int
 
 	// WebSocketReadLimit is WS_MAX_MESSAGE_BYTES: the largest incoming WebSocket message, in
-	// bytes. Zero means no limit. Nil means the key is unset (or invalid), and the websocket
-	// Manager keeps its default limit.
+	// bytes. Zero means no limit, on purpose. Nil means the key is unset (or invalid): messages are
+	// not limited either, and the app warns about it at startup.
 	WebSocketReadLimit *int64
 }
 
@@ -209,9 +209,9 @@ func convertHeaderNames(header string) string {
 	return strings.Join(words, "-")
 }
 
-// webSocketReadLimit reads WS_MAX_MESSAGE_BYTES. Unset returns nil, which keeps the default limit.
-// A value that is negative or not an integer also returns nil after a warning, so a typo keeps the
-// safe default rather than silently disabling the limit; the warning names the key but not the value.
+// webSocketReadLimit reads WS_MAX_MESSAGE_BYTES. Unset returns nil, which applies no limit. A value
+// that is negative or not an integer also returns nil, after a warning that names the key but not the
+// value, so a typo is not silent.
 func webSocketReadLimit(c config.Config, logger configLogger) *int64 {
 	val := strings.TrimSpace(c.Get(keyWebSocketMaxMessageBytes))
 	if val == "" {
@@ -224,7 +224,7 @@ func webSocketReadLimit(c config.Config, logger configLogger) *int64 {
 	}
 
 	if logger != nil {
-		logger.Warnf("invalid value for config %s, expected a non-negative integer: keeping the default limit",
+		logger.Warnf("invalid value for config %s, expected a non-negative integer: no limit is applied",
 			keyWebSocketMaxMessageBytes)
 	}
 

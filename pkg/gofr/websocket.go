@@ -24,6 +24,17 @@ func (a *App) OverrideWebsocketUpgrader(wsUpgrader websocket.Upgrader) {
 	a.httpServer.ws.WebSocketUpgrader.Upgrader = wsUpgrader
 }
 
+// warnNoWebSocketLimit recommends WS_MAX_MESSAGE_BYTES to an app that serves WebSocket routes without
+// it. Incoming messages are unlimited then, so one client can make the server buffer a message of any size.
+func (a *App) warnNoWebSocketLimit() {
+	if !a.webSocketRegistered || a.httpServer.wsLimitConfigured {
+		return
+	}
+
+	a.container.Logger.Warnf("WebSocket messages have no size limit, so one client can exhaust the server's memory; " +
+		"set WS_MAX_MESSAGE_BYTES, for example 1048576 for 1 MiB, or 0 to keep no limit and silence this warning")
+}
+
 // WebSocket registers a handler function for a WebSocket route. This method allows you to define a route handler for
 // WebSocket connections. It internally handles the WebSocket handshake and provides a `websocket.Connection` object
 // within the handler context. User can access the underlying WebSocket connection using `ctx.GetWebsocketConnection()`.
@@ -35,6 +46,8 @@ func (a *App) OverrideWebsocketUpgrader(wsUpgrader websocket.Upgrader) {
 // descriptors (gofr#4635).
 func (a *App) WebSocket(route string, handler Handler) {
 	a.registeringWebSocket = true
+	a.webSocketRegistered = true
+
 	defer func() { a.registeringWebSocket = false }()
 
 	a.add("GET", route, func(ctx *Context) (any, error) {

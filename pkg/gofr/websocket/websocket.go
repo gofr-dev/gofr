@@ -136,7 +136,8 @@ type Manager struct {
 	WebSocketUpgrader *WSUpgrader
 
 	// ReadLimit is the maximum size, in bytes, of a message read from an upgraded connection.
-	// A larger message closes the connection with close code 1009. Zero or negative means no limit.
+	// A larger message closes the connection with close code 1009. Zero, the default, or negative
+	// means no limit.
 	ReadLimit int64
 }
 
@@ -147,15 +148,10 @@ type ConnectionHub struct {
 	WebSocketConnections map[string]*Connection
 }
 
-// DefaultReadLimit is the maximum incoming message size, in bytes, applied to every upgraded connection
-// unless Manager.ReadLimit is changed.
-const DefaultReadLimit int64 = 1 << 20
-
 // New initializes a new websocket manager with default websocket upgrader.
 func New() *Manager {
 	return &Manager{
 		WebSocketUpgrader: NewWSUpgrader(),
-		ReadLimit:         DefaultReadLimit,
 		ConnectionHub: ConnectionHub{
 			mu:                   sync.RWMutex{},
 			WebSocketConnections: make(map[string]*Connection),
