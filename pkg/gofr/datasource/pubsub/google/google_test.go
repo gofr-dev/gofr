@@ -1709,6 +1709,106 @@ func TestRetryConnect_Success(t *testing.T) {
 	require.NoError(t, g.Close())
 }
 
+func TestGoogleClient_waitConnected(t *testing.T) {
+	t.Run("wakes as soon as the client is set", func(t *testing.T) {
+		g := &googleClient{}
+
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			g.setClient(&gcPubSub.Client{})
+		}()
+
+		start := time.Now()
+
+		assert.True(t, g.waitConnected(t.Context()))
+		assert.Less(t, time.Since(start), 5*time.Second)
+	})
+
+	t.Run("returns at once when already connected", func(t *testing.T) {
+		g := &googleClient{client: &gcPubSub.Client{}}
+
+		assert.True(t, g.waitConnected(t.Context()))
+	})
+
+	t.Run("ends at once on context cancellation", func(t *testing.T) {
+		g := &googleClient{}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		start := time.Now()
+
+		assert.False(t, g.waitConnected(ctx))
+		assert.Less(t, time.Since(start), time.Second)
+	})
+}
+
+// Old code waited the full defaultRetryInterval even when the client connected during the wait.
+func TestGoogleClient_Subscribe_WakesWhenClientConnects(t *testing.T) {
+	client := getGoogleClient(t)
+
+	defer client.Close()
+
+	ctrl := gomock.NewController(t)
+	mockMetrics := NewMockMetrics(ctrl)
+
+	mockMetrics.EXPECT().IncrementCounter(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+
+	g := &googleClient{
+		logger:      logging.NewMockLogger(logging.DEBUG),
+		Config:      Config{ProjectID: "test", SubscriptionName: "sub"},
+		metrics:     mockMetrics,
+		receiveChan: make(map[string]chan *pubsub.Message),
+		subStarted:  make(map[string]struct{}),
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		g.setClient(client)
+	}()
+
+	// Once connected, Subscribe creates the subscription and waits for a message until ctx ends.
+	go func() {
+		time.Sleep(time.Second)
+		cancel()
+	}()
+
+	start := time.Now()
+	msg, err := g.Subscribe(ctx, "wake-topic")
+
+	require.NoError(t, err)
+	assert.Nil(t, msg)
+	assert.Less(t, time.Since(start), 5*time.Second)
+
+	g.mu.RLock()
+	_, started := g.subStarted["wake-topic"]
+	g.mu.RUnlock()
+
+	assert.True(t, started, "the subscriber must start right after the connect, not after the retry interval")
+}
+
+func TestGoogleClient_New_NotConnected_LogsWarnOnce(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	var g *googleClient
+
+	out := testutil.StdoutOutputForFunc(func() {
+		g = New(Config{ProjectID: "invalid-project-for-retry", SubscriptionName: "test"},
+			logging.NewMockLogger(logging.DEBUG), NewMockMetrics(ctrl))
+	})
+
+	require.NotNil(t, g)
+
+	if g.getClient() != nil {
+		t.Skip("application default credentials are available, so the connect succeeded")
+	}
+
+	assert.Equal(t, 1, strings.Count(out, "google pubsub client is not connected, retrying"))
+}
+
 func TestGoogleClient_getSubscription_ClientNil(t *testing.T) {
 	client := newClientForServer(t, newTestServer(t))
 
