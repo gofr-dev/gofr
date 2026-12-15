@@ -125,17 +125,17 @@ func connectClient(conf Config, logger pubsub.Logger, logFailures bool) (*gcPubS
 	it := client.Topics(ctx)
 
 	_, err = it.Next()
-	if err != nil {
-		if errors.Is(err, iterator.Done) {
-			logger.Debugf("no topics found in Google PubSub")
-			return client, nil
-		}
-
+	if err != nil && !errors.Is(err, iterator.Done) {
 		if logFailures {
 			logger.Errorf("google pubsub connection validation failed, error: %v", err)
 		}
 
 		return nil, err
+	}
+
+	// A project without topics is connected too.
+	if err != nil {
+		logger.Debugf("no topics found in Google PubSub")
 	}
 
 	logger.Logf("connected to google pubsub client, projectID: %s", client.Project())
