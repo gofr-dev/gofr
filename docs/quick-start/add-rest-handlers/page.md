@@ -26,6 +26,7 @@ If the custom handlers ain't implemented on the struct, GoFr provides default ha
 GET, PUT and DELETE return `404 Not Found` when no row matches the primary key; PUT never creates a record.
 A successful DELETE answers `204 No Content` with an empty body.
 If reading the rows fails part way (for example a dropped connection or a statement timeout), `GET /entity` returns `500 Internal Server Error` instead of a partial list.
+The message reads `failed to read rows of <table>: <driver error>`; with `HIDE_INTERNAL_ERRORS=true` it is replaced with `Internal Server Error`.
 
 > [!NOTE]
 > The registered routes will have the same name as the given struct, but if we want to change route name, we can implement `RestPath` method in the struct:
