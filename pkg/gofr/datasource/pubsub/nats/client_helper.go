@@ -55,6 +55,8 @@ func validateAndPrepare(config *Config, logger pubsub.Logger) error {
 		return err
 	}
 
+	resetNegativeMaxWait(config, logger)
+
 	return nil
 }
 
