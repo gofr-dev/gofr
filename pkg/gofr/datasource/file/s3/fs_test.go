@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -467,6 +468,230 @@ func TestFileSystem_Read(t *testing.T) {
 			assert.Equal(t, tt.content[tt.wantN:], string(rest))
 		})
 	}
+}
+
+// A handle from Open keeps the v0.5.0 write semantics: each Write puts the object at once.
+func TestFileSystem_OpenedFile_Write(t *testing.T) {
+	tests := []struct {
+		name     string
+		prepare  func(t *testing.T, f file.File)
+		write    string
+		wantBody string
+		wantSize int64
+		wantRead string // what a Read after the write returns
+	}{
+		{name: "offset 0 replaces the object", write: "XY", wantBody: "XY", wantSize: 2, wantRead: ""},
+		{
+			name: "after a read it overwrites from the offset",
+			prepare: func(t *testing.T, f file.File) {
+				t.Helper()
+
+				_, err := io.ReadFull(f, make([]byte, 5))
+				require.NoError(t, err)
+			},
+			write: "HE", wantBody: "helloHEorld", wantSize: 11, wantRead: "orld",
+		},
+		{
+			name: "after a seek it keeps the bytes before and after",
+			prepare: func(t *testing.T, f file.File) {
+				t.Helper()
+
+				_, err := f.Seek(6, io.SeekStart)
+				require.NoError(t, err)
+			},
+			write: "W", wantBody: "hello World", wantSize: 11, wantRead: "orld",
+		},
+		{
+			name: "a write past the end extends the object",
+			prepare: func(t *testing.T, f file.File) {
+				t.Helper()
+
+				_, err := f.Seek(0, io.SeekEnd)
+				require.NoError(t, err)
+			},
+			write: "!!", wantBody: "hello world!!", wantSize: 13, wantRead: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fs, mem, _ := newConnectedFS(t)
+			mem.put("a.txt", "hello world")
+
+			f, err := fs.Open("a.txt")
+			require.NoError(t, err)
+
+			t.Cleanup(func() { _ = f.Close() })
+
+			if tt.prepare != nil {
+				tt.prepare(t, f)
+			}
+
+			n, err := f.Write([]byte(tt.write))
+			require.NoError(t, err)
+			assert.Equal(t, len(tt.write), n)
+
+			assert.Equal(t, tt.wantBody, mem.body("a.txt"), "the object is replaced at once, before Close")
+			assert.Equal(t, tt.wantSize, f.Size())
+
+			rest, err := io.ReadAll(f)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantRead, string(rest))
+
+			info, err := fs.Stat("a.txt")
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantSize, info.Size())
+		})
+	}
+}
+
+func TestFileSystem_OpenedFile_WriteTwiceAppends(t *testing.T) {
+	fs, mem, _ := newConnectedFS(t)
+	mem.put("a.txt", "hello world")
+
+	f, err := fs.Open("a.txt")
+	require.NoError(t, err)
+
+	_, err = f.Write([]byte("ab"))
+	require.NoError(t, err)
+
+	_, err = f.Write([]byte("cd"))
+	require.NoError(t, err)
+
+	assert.Equal(t, "abcd", mem.body("a.txt"))
+	assert.EqualValues(t, 4, f.Size())
+	require.NoError(t, f.Close())
+}
+
+func TestFileSystem_OpenedFile_WriteAt(t *testing.T) {
+	fs, mem, _ := newConnectedFS(t)
+	mem.put("a.txt", "hello world")
+
+	f, err := fs.Open("a.txt")
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = f.Close() })
+
+	n, err := f.WriteAt([]byte("W"), 6)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, "hello World", mem.body("a.txt"))
+
+	// The offset does not move, so a Read starts at the beginning and sees the new bytes.
+	all, err := io.ReadAll(f)
+	require.NoError(t, err)
+	assert.Equal(t, "hello World", string(all))
+
+	buf := make([]byte, 5)
+	_, err = f.ReadAt(buf, 6)
+	require.NoError(t, err)
+	assert.Equal(t, "World", string(buf))
+
+	_, err = f.WriteAt([]byte("x"), 99)
+	require.ErrorIs(t, err, file.ErrOutOfRange)
+	assert.Equal(t, "hello World", mem.body("a.txt"))
+
+	_, err = f.WriteAt([]byte("x"), -1)
+	require.ErrorIs(t, err, file.ErrOutOfRange)
+}
+
+func TestFileSystem_OpenedFile_WriteErrors(t *testing.T) {
+	fs, mem, _ := newConnectedFS(t)
+	mem.put("a.txt", "hello world")
+
+	f, err := fs.Open("a.txt")
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = f.Close() })
+
+	_, err = io.ReadFull(f, make([]byte, 5))
+	require.NoError(t, err)
+
+	// The object disappears: a write that must keep its old bytes cannot read them.
+	require.NoError(t, fs.Remove("a.txt"))
+
+	_, err = f.Write([]byte("x"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	_, err = f.WriteAt([]byte("x"), 0)
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	assert.Empty(t, mem.keys(), "a failed write stores nothing")
+}
+
+func TestFileSystem_OpenedFile_Seek(t *testing.T) {
+	fs, mem, _ := newConnectedFS(t)
+	mem.put("a.txt", "hello world")
+
+	f, err := fs.Open("a.txt")
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = f.Close() })
+
+	read := func(n int) string {
+		buf := make([]byte, n)
+		got, _ := io.ReadFull(f, buf)
+
+		return string(buf[:got])
+	}
+
+	pos, err := f.Seek(6, io.SeekStart)
+	require.NoError(t, err)
+	assert.EqualValues(t, 6, pos)
+	assert.Equal(t, "wor", read(3))
+
+	pos, err = f.Seek(1, io.SeekCurrent)
+	require.NoError(t, err)
+	assert.EqualValues(t, 10, pos)
+	assert.Equal(t, "d", read(5))
+
+	pos, err = f.Seek(-5, io.SeekEnd)
+	require.NoError(t, err)
+	assert.EqualValues(t, 6, pos)
+	assert.Equal(t, "world", read(5))
+
+	_, err = f.Seek(12, io.SeekStart)
+	require.ErrorIs(t, err, file.ErrOutOfRange)
+
+	_, err = f.Seek(-1, io.SeekStart)
+	require.ErrorIs(t, err, file.ErrOutOfRange)
+
+	_, err = f.Seek(0, 7)
+	require.ErrorIs(t, err, os.ErrInvalid)
+}
+
+// Open, OpenFile, Create and CreateWithOptions all return *S3File, as the released package did.
+func TestFileSystem_ReturnsS3File(t *testing.T) {
+	fs, mem, _ := newConnectedFS(t)
+	mem.put("a.txt", "x")
+
+	opened, err := fs.Open("a.txt")
+	require.NoError(t, err)
+	assert.IsType(t, &S3File{}, opened)
+
+	openFile, err := fs.OpenFile("a.txt", os.O_RDONLY, 0)
+	require.NoError(t, err)
+	assert.IsType(t, &S3File{}, openFile)
+
+	created, err := fs.Create("b.txt")
+	require.NoError(t, err)
+	assert.IsType(t, &S3File{}, created)
+
+	withOpts, err := fs.CreateWithOptions(context.Background(), "c.txt", nil)
+	require.NoError(t, err)
+	assert.IsType(t, &S3File{}, withOpts)
+
+	// A Create handle streams: the object appears on Close, and Seek stays unsupported.
+	_, err = created.Write([]byte("data"))
+	require.NoError(t, err)
+	assert.NotContains(t, mem.keys(), "b.txt")
+	require.NoError(t, created.Close())
+	assert.Equal(t, "data", mem.body("b.txt"))
+
+	// A failed open returns a nil interface, not a typed nil *S3File.
+	missing, err := fs.Open("missing.txt")
+	require.ErrorIs(t, err, file.ErrFileNotFound)
+	assert.Nil(t, missing)
 }
 
 func TestFileSystem_Create(t *testing.T) {
