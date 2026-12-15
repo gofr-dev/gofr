@@ -517,7 +517,8 @@ func TestGoogleClient_Subscribe_RestartsReceiverAfterReceiveEnds(t *testing.T) {
 	assert.Equal(t, []byte("after restart"), msg.Value)
 }
 
-func TestGoogleClient_Subscribe_ReturnsErrorWhenReceiveStops(t *testing.T) {
+// A Subscribe already waiting on the receiver must resume on its own when the receiver stops, not return an error.
+func TestGoogleClient_Subscribe_ResumesWhenReceiveStops(t *testing.T) {
 	const topic = "stopped-receive-topic"
 
 	g, topicObj := newReceiveTestClient(t, topic)
@@ -530,16 +531,9 @@ func TestGoogleClient_Subscribe_ReturnsErrorWhenReceiveStops(t *testing.T) {
 
 	require.Eventually(t, func() bool { return hasSubStarted(g, topic) }, 5*time.Second, 10*time.Millisecond)
 
-	// A second caller with a live context waits on the same receiver; when it stops it must get an error.
-	ctxB, cancelB := context.WithTimeout(t.Context(), 10*time.Second)
+	// A second caller with a live context waits on the same receiver and must outlive its stop.
+	ctxB, cancelB := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancelB()
-
-	_, err := g.Subscribe(ctxB, topic)
-	require.ErrorIs(t, err, errReceiveStopped)
-
-	// The next Subscribe starts a new receiver and recreates the subscription.
-	ctx2, cancel2 := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel2()
 
 	type result struct {
 		msg *pubsub.Message
@@ -549,21 +543,82 @@ func TestGoogleClient_Subscribe_ReturnsErrorWhenReceiveStops(t *testing.T) {
 	resCh := make(chan result, 1)
 
 	go func() {
-		m, subErr := g.Subscribe(ctx2, topic)
+		m, subErr := g.Subscribe(ctxB, topic)
 		resCh <- result{m, subErr}
 	}()
 
-	require.Eventually(t, func() bool { return hasSubStarted(g, topic) }, 5*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return !hasSubStarted(g, topic) }, 5*time.Second, 10*time.Millisecond)
 
-	_, err = topicObj.Publish(t.Context(), &gcPubSub.Message{Data: []byte("recreated")}).Get(t.Context())
+	// Publish once the receiver has been restarted, so the message is not published before it exists.
+	require.Eventually(t, func() bool { return hasSubStarted(g, topic) }, 10*time.Second, 50*time.Millisecond)
+
+	_, err := topicObj.Publish(t.Context(), &gcPubSub.Message{Data: []byte("resumed")}).Get(t.Context())
 	require.NoError(t, err)
 
 	res := <-resCh
 	require.NoError(t, res.err)
 	require.NotNil(t, res.msg)
-	assert.Equal(t, []byte("recreated"), res.msg.Value)
+	assert.Equal(t, []byte("resumed"), res.msg.Value)
 }
 
+// A subscription deleted at runtime must not be recreated: its settings (dead-letter, filter, ack deadline)
+// would be lost. Subscribe keeps waiting and resumes once the subscription exists again.
+func TestGoogleClient_Subscribe_DoesNotRecreateDeletedSubscription(t *testing.T) {
+	const topic = "deleted-sub-topic"
+
+	g, topicObj := newReceiveTestClient(t, topic)
+
+	ctxA, cancelA := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancelA()
+
+	go func() { _, _ = g.Subscribe(ctxA, topic) }()
+
+	require.Eventually(t, func() bool { return hasSubStarted(g, topic) }, 5*time.Second, 10*time.Millisecond)
+
+	subName := "sub-" + topic
+	sub := g.client.Subscription(subName)
+
+	require.NoError(t, sub.Delete(t.Context()))
+	require.Eventually(t, func() bool { return !hasSubStarted(g, topic) }, 5*time.Second, 10*time.Millisecond)
+
+	ctxB, cancelB := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancelB()
+
+	type result struct {
+		msg *pubsub.Message
+		err error
+	}
+
+	resCh := make(chan result, 1)
+
+	go func() {
+		m, subErr := g.Subscribe(ctxB, topic)
+		resCh <- result{m, subErr}
+	}()
+
+	// Past the first resume attempt, the subscription must still be absent.
+	time.Sleep(resumeBackoffMin + time.Second)
+
+	exists, err := sub.Exists(t.Context())
+	require.NoError(t, err)
+	assert.False(t, exists, "a subscription deleted at runtime must not be recreated")
+	assert.False(t, hasSubStarted(g, topic))
+
+	_, err = g.client.CreateSubscription(t.Context(), subName, gcPubSub.SubscriptionConfig{Topic: topicObj})
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool { return hasSubStarted(g, topic) }, 15*time.Second, 50*time.Millisecond)
+
+	_, err = topicObj.Publish(t.Context(), &gcPubSub.Message{Data: []byte("back")}).Get(t.Context())
+	require.NoError(t, err)
+
+	res := <-resCh
+	require.NoError(t, res.err)
+	require.NotNil(t, res.msg)
+	assert.Equal(t, []byte("back"), res.msg.Value)
+}
+
+// Closed by Close (not stopped by the receiver): Subscribe ends quietly instead of resuming.
 func TestGoogleClient_Subscribe_ClosedReceiveChannel(t *testing.T) {
 	const topic = "closed-chan-topic"
 
@@ -576,15 +631,52 @@ func TestGoogleClient_Subscribe_ClosedReceiveChannel(t *testing.T) {
 	g.subStarted[topic] = struct{}{}
 
 	msg, err := g.Subscribe(t.Context(), topic)
-	require.ErrorIs(t, err, errReceiveStopped)
-	require.Nil(t, msg)
-
-	doneCtx, cancel := context.WithCancel(t.Context())
-	cancel()
-
-	msg, err = g.Subscribe(doneCtx, topic)
 	require.NoError(t, err)
 	require.Nil(t, msg)
+}
+
+func TestResumeDelay_BacksOffAndCaps(t *testing.T) {
+	assert.Equal(t, resumeBackoffMin, resumeDelay(1))
+	assert.Equal(t, 2*resumeBackoffMin, resumeDelay(2))
+	assert.Equal(t, 4*resumeBackoffMin, resumeDelay(3))
+	assert.Equal(t, resumeBackoffMax, resumeDelay(50))
+	assert.Equal(t, resumeBackoffMax, resumeDelay(1000))
+}
+
+func TestReceiveState_LogDue_RateLimits(t *testing.T) {
+	st := &receiveState{}
+	now := time.Now()
+
+	assert.True(t, st.logDue(now), "the first problem is always logged")
+	assert.False(t, st.logDue(now.Add(resumeLogInterval/2)))
+	assert.False(t, st.logDue(now.Add(resumeLogInterval-time.Second)))
+	assert.True(t, st.logDue(now.Add(resumeLogInterval)))
+}
+
+// A permanent error (for example lost permission) must back off and log once, not on every attempt.
+func TestGoogleClient_resumeReceiver_PermanentErrorLogsOnce(t *testing.T) {
+	const topic = "permanent-error-topic"
+
+	g, _ := newReceiveTestClient(t, topic)
+
+	g.markStopped(topic)
+
+	// A closed client makes the existence check fail the way a revoked permission does.
+	require.NoError(t, g.client.(*gcPubSub.Client).Close())
+
+	ctx, cancel := context.WithTimeout(t.Context(), resumeDelay(1)+resumeDelay(2)+time.Second)
+	defer cancel()
+
+	var end time.Duration
+
+	out := testutil.StderrOutputForFunc(func() {
+		ch, ok := g.resumeReceiver(ctx, topic, &end)
+
+		assert.Nil(t, ch)
+		assert.False(t, ok)
+	})
+
+	assert.Equal(t, 1, strings.Count(out, "unable to resume"), out)
 }
 
 func TestSubscribe_ClientNil(t *testing.T) {
