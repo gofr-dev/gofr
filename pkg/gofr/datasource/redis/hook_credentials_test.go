@@ -197,6 +197,26 @@ func Test_credentialArgs(t *testing.T) {
 	}
 }
 
+// credentialArgs runs for every logged command, so a command without credentials must not
+// allocate, whatever the case or type of its name.
+func Test_credentialArgs_NoAllocationWithoutCredentials(t *testing.T) {
+	testCases := []struct {
+		desc string
+		args []any
+	}{
+		{desc: "lower case name", args: []any{"get", "k"}},
+		{desc: "upper case name", args: []any{"GET", "k"}},
+		{desc: "byte slice name", args: []any{[]byte("GET"), "k"}},
+		{desc: "name longer than any credential command", args: []any{"ZRANGEBYSCORE", "k", "0", "1"}},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			assert.Zero(t, testing.AllocsPerRun(100, func() { _ = credentialArgs(tc.args) }))
+		})
+	}
+}
+
 // Regression guard, green on old code: redisotel's DefaultCommandFilter drops
 // the AUTH and credentialed HELLO spans of the handshake, so no span carries
 // the password; this pins that through future go-redis bumps.

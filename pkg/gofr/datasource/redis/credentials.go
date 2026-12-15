@@ -9,8 +9,11 @@ import (
 const (
 	// pairLen is the width of a keyword and its value.
 	pairLen = 2
-	kwAuth  = "auth"
-	kwSet   = "set"
+	// maxNameLen is the length of "sentinel", the longest command name credentialArgs checks.
+	maxNameLen = 8
+
+	kwAuth = "auth"
+	kwSet  = "set"
 )
 
 // logArgs returns the arguments to put in the query log. With hide set, every
@@ -65,6 +68,37 @@ func argString(arg any) (string, bool) {
 	}
 }
 
+// lowerName writes the command name in arg, ASCII lower-cased, into buf and returns the
+// written part. It returns nil for another type or a name longer than buf, which is
+// no credential command. It runs for every logged command, so it must not allocate.
+func lowerName(buf *[maxNameLen]byte, arg any) []byte {
+	switch v := arg.(type) {
+	case string:
+		return lowerASCII(buf, v)
+	case []byte:
+		return lowerASCII(buf, v)
+	default:
+		return nil
+	}
+}
+
+func lowerASCII[T string | []byte](buf *[maxNameLen]byte, name T) []byte {
+	if len(name) > len(buf) {
+		return nil
+	}
+
+	for i := range len(name) {
+		c := name[i]
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+
+		buf[i] = c
+	}
+
+	return buf[:len(name)]
+}
+
 // credentialArgs marks the positions of args that hold a credential, and returns
 // nil when there are none (the common case, with no allocation). go-redis sends
 // HELLO ... AUTH, or AUTH, itself on every new connection and passes it through
@@ -78,9 +112,10 @@ func credentialArgs(args []any) []bool {
 		return nil
 	}
 
-	name, _ := argString(args[0])
-
-	var secret []bool
+	var (
+		nameBuf [maxNameLen]byte
+		secret  []bool
+	)
 
 	mark := func(i int) {
 		if i >= len(args) {
@@ -94,7 +129,8 @@ func credentialArgs(args []any) []bool {
 		secret[i] = true
 	}
 
-	switch name {
+	// A switch on string(bytes) with constant cases does not allocate.
+	switch string(lowerName(&nameBuf, args[0])) {
 	case kwAuth:
 		mark(len(args) - 1)
 	case "hello":
