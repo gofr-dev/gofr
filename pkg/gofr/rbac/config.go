@@ -14,6 +14,7 @@ import (
 
 	"gofr.dev/pkg/gofr/container"
 	"gofr.dev/pkg/gofr/datasource"
+	"gofr.dev/pkg/gofr/logging"
 )
 
 var (
@@ -256,9 +257,13 @@ func (c *Config) prepare() error {
 	}
 
 	if err != nil {
-		if c.Logger != nil {
-			c.Logger.Errorf("RBAC: invalid config passed to rbac.Middleware, every request is refused: %v", err)
+		// Without the cause an operator sees only 403s, so it is logged even when the config has no Logger.
+		logger := c.Logger
+		if logger == nil {
+			logger = logging.NewLogger(logging.ERROR)
 		}
+
+		logger.Errorf("RBAC: invalid config passed to rbac.Middleware, every application route is refused: %v", err)
 
 		return err
 	}

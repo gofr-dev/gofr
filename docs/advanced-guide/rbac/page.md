@@ -124,8 +124,9 @@ app.UseMiddleware(rbac.Middleware(cfg))
 and builds its lookup tables once, when you call it, so call it during setup. A config that
 `EnableRBAC` or `LoadPermissions` already loaded is left as it is.
 
-- An invalid config is not served unprotected: every request is refused with `403`, and the cause is logged
-  once when `Logger` is set.
+- An invalid config does not leave your routes unprotected: every application route is refused with `403`. GoFr's
+  built-in routes, such as `/.well-known/alive`, and its 404 and 405 answers still work. The cause is logged once,
+  to GoFr's default logger if `Logger` is not set.
 - `defaultPolicy` and the startup route check belong to `EnableRBAC`. A request no rule matches is served.
 - If you set `Metrics`, register the `rbac_role_extraction_failures` counter yourself, as `EnableRBAC` does.
 
@@ -1076,9 +1077,9 @@ Or use role inheritance to avoid duplication:
 - For header-based: check that the header is present in requests
 - For JWT-based: ensure OAuth middleware is enabled before RBAC
 
-**Every request gets 403 with a config built in code**
-- `rbac.Middleware` refuses every request when the `rbac.Config` is invalid, for example an endpoint with no `RequiredPermissions` that is not `Public`, or both `JWTClaimPath` and `PermissionsClaimPath` set
-- Set `Logger` on the config: the cause is logged once when `rbac.Middleware` is called
+**Every application route gets 403 with a config built in code**
+- `rbac.Middleware` refuses every application route when the `rbac.Config` is invalid, for example an endpoint with no `RequiredPermissions` that is not `Public`, or both `JWTClaimPath` and `PermissionsClaimPath` set
+- Look for `RBAC: invalid config passed to rbac.Middleware` in the logs: the cause is logged once when `rbac.Middleware` is called
 
 **Permission checks failing**
 - Verify `roles[].permissions` is properly configured
