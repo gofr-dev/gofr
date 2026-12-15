@@ -91,7 +91,7 @@ func Test_isAdministrativeOperation(t *testing.T) {
 	}
 }
 
-func Test_quoteIdent(t *testing.T) {
+func Test_nameStatement(t *testing.T) {
 	tests := []struct {
 		desc    string
 		input   string
@@ -109,6 +109,18 @@ func Test_quoteIdent(t *testing.T) {
 		{desc: "spaces inside angle brackets kept", input: "⟨ ns ⟩", want: "` ns `"},
 		{desc: "opening angle bracket only", input: "⟨ns", want: "`⟨ns`"},
 		{desc: "closing angle bracket only", input: "ns⟩", want: "`ns⟩`"},
+		{desc: "backticks unwrapped", input: " `tenant-1` ", want: "`tenant-1`"},
+		{desc: "IF NOT EXISTS stays outside the quotes", input: "IF NOT EXISTS tenant-1", want: "IF NOT EXISTS `tenant-1`"},
+		{desc: "keywords in any case, with extra spaces", input: " if  not exists  ns", want: "if  not exists `ns`"},
+		{desc: "OVERWRITE before a quoted name", input: "OVERWRITE ⟨ns⟩", want: "OVERWRITE `ns`"},
+		{desc: "keyword only as a prefix of the name", input: "overwrite-1", want: "`overwrite-1`"},
+		{desc: "quoted name that is a keyword", input: "`OVERWRITE`", want: "`OVERWRITE`"},
+		{desc: "second statement after the keywords", input: "OVERWRITE a; REMOVE DATABASE b", want: "OVERWRITE `a; REMOVE DATABASE b`"},
+		{desc: "keywords without a name", input: "IF NOT EXISTS ", wantErr: true},
+		{desc: "empty backticks", input: "``", wantErr: true},
+		{desc: "single backtick", input: "`", wantErr: true},
+		{desc: "backtick inside backticks", input: "`a`b`", wantErr: true},
+		{desc: "backslash inside backticks", input: "`a\\`", wantErr: true},
 		{desc: "empty", input: "", wantErr: true},
 		{desc: "spaces only", input: "   ", wantErr: true},
 		{desc: "empty angle brackets", input: "⟨⟩", wantErr: true},
@@ -120,7 +132,7 @@ func Test_quoteIdent(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.desc, func(t *testing.T) {
-			got, err := quoteIdent(tc.input)
+			got, err := nameStatement("DEFINE DATABASE", tc.input, defineKeywords)
 
 			if tc.wantErr {
 				require.ErrorIs(t, err, errInvalidIdentifier)
@@ -130,7 +142,7 @@ func Test_quoteIdent(t *testing.T) {
 			}
 
 			require.NoError(t, err)
-			assert.Equal(t, tc.want, got)
+			assert.Equal(t, "DEFINE DATABASE "+tc.want+";", got)
 		})
 	}
 }

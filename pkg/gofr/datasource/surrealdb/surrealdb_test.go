@@ -922,20 +922,30 @@ func Test_NamespaceAndDatabaseOperations_QuoteName(t *testing.T) {
 }
 
 // Test_NamespaceAndDatabaseOperations_KeepTodaysName checks that a name SurrealDB already read one way before
-// quoting (surrounding spaces ignored, angle brackets as its own identifier quotes) still targets the same
-// namespace or database. Quoting the raw input would make the spaces or the brackets part of the name.
+// quoting (surrounding spaces ignored, angle brackets and backticks as identifier quotes, leading keywords as
+// part of the statement) still targets the same namespace or database. Quoting the raw input would make all of
+// those part of the name.
 func Test_NamespaceAndDatabaseOperations_KeepTodaysName(t *testing.T) {
-	tests := []struct {
-		name string
-		want string
-	}{
+	tests := []struct{ name, want string }{
 		{name: "  tenant ", want: "`tenant`"},
 		{name: "⟨tenant-1⟩", want: "`tenant-1`"},
 		{name: " ⟨tenant-1⟩\n", want: "`tenant-1`"},
+		{name: "`tenant-1`", want: "`tenant-1`"},
 	}
 
 	for _, op := range nameOperations() {
-		for _, tc := range tests {
+		// Keywords the statement accepts in front of the name, which make start-up code safe to run again.
+		keywords := []string{"IF EXISTS"}
+		if op.verb == "creating" {
+			keywords = []string{"IF NOT EXISTS", "if not exists", "OVERWRITE"}
+		}
+
+		cases := tests
+		for _, k := range keywords {
+			cases = append(cases[:len(cases):len(cases)], struct{ name, want string }{k + " tenant", k + " `tenant`"})
+		}
+
+		for _, tc := range cases {
 			t.Run(op.desc+"/"+strconv.Quote(tc.name), func(t *testing.T) {
 				m := newTestMocks(t)
 				expectOperationStats(m, "query", 1)

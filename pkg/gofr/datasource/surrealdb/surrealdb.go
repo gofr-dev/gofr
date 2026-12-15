@@ -469,48 +469,40 @@ func (c *Client) executeQuery(ctx context.Context, operation, entity, query stri
 
 // CreateNamespace creates a new namespace in the SurrealDB instance.
 func (c *Client) CreateNamespace(ctx context.Context, namespace string) error {
-	quoted, err := quoteIdent(namespace)
+	query, err := nameStatement("DEFINE NAMESPACE", namespace, defineKeywords)
 	if err != nil {
 		return err
 	}
-
-	query := fmt.Sprintf("DEFINE NAMESPACE %s;", quoted)
 
 	return c.executeQuery(ctx, "Creating", namespace, query)
 }
 
 // CreateDatabase creates a new database in the SurrealDB instance.
 func (c *Client) CreateDatabase(ctx context.Context, database string) error {
-	quoted, err := quoteIdent(database)
+	query, err := nameStatement("DEFINE DATABASE", database, defineKeywords)
 	if err != nil {
 		return err
 	}
-
-	query := fmt.Sprintf("DEFINE DATABASE %s;", quoted)
 
 	return c.executeQuery(ctx, "Creating", database, query)
 }
 
 // DropNamespace deletes a namespace from the SurrealDB instance.
 func (c *Client) DropNamespace(ctx context.Context, namespace string) error {
-	quoted, err := quoteIdent(namespace)
+	query, err := nameStatement("REMOVE NAMESPACE", namespace, removeKeywords)
 	if err != nil {
 		return err
 	}
-
-	query := fmt.Sprintf("REMOVE NAMESPACE %s;", quoted)
 
 	return c.executeQuery(ctx, "Dropping", namespace, query)
 }
 
 // DropDatabase deletes a database from the SurrealDB instance.
 func (c *Client) DropDatabase(ctx context.Context, database string) error {
-	quoted, err := quoteIdent(database)
+	query, err := nameStatement("REMOVE DATABASE", database, removeKeywords)
 	if err != nil {
 		return err
 	}
-
-	query := fmt.Sprintf("REMOVE DATABASE %s;", quoted)
 
 	return c.executeQuery(ctx, "Dropping", database, query)
 }
