@@ -83,7 +83,7 @@ The module reads the same variables as GoFr's built-in PostgreSQL support.
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `DB_DIALECT` | `postgres`, `supabase` or `cockroachdb`. Any other value, or no value, is an error. | — |
-| `DB_HOST` | Database host. Required: an empty host is an error. | Supabase: `db.<SUPABASE_PROJECT_REF>.supabase.co` |
+| `DB_HOST` | Database host. If it is empty, GoFr logs a warning and connects to the local machine. | `localhost`; Supabase: `db.<SUPABASE_PROJECT_REF>.supabase.co` |
 | `DB_PORT` | Database port. Set it explicitly: `5432` for `postgres` and `supabase`, `26257` for `cockroachdb`. GoFr's built-in `lib/pq` connection, which opens first, dials port `3306` when it is unset (see [Startup behavior](#startup-behavior)). | The module falls back to `5432` (`26257` for `cockroachdb`), but do not rely on it |
 | `DB_USER` | Username. | — |
 | `DB_PASSWORD` | Password. | — |
@@ -119,8 +119,7 @@ Setting only one of `DB_TLS_CLIENT_CERT` and `DB_TLS_CLIENT_KEY` is also an erro
 
 ### What happens on an error
 
-A configuration error (an unsupported dialect, an empty host, the TLS combinations
-above, or a value pgx cannot parse) stops the connection from opening. The error
+A configuration error (an unsupported dialect, the TLS combinations above, or a value pgx cannot parse) stops the connection from opening. The error
 is logged, and it never contains the password. `ctx.SQL` is left unset, which
 means:
 

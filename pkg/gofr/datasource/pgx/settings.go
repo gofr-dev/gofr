@@ -13,6 +13,7 @@ const (
 	dialectSupabase    = "supabase"
 	dialectCockroachDB = "cockroachdb"
 
+	defaultHost            = "localhost"
 	defaultPostgresPort    = "5432"
 	defaultCockroachDBPort = "26257"
 
@@ -24,7 +25,6 @@ const (
 
 var (
 	errUnsupportedDialect   = errors.New("pgx: unsupported DB_DIALECT; supported dialects are postgres, supabase and cockroachdb")
-	errMissingHost          = errors.New("pgx: DB_HOST is empty")
 	errClientCertKeyPair    = errors.New("pgx: DB_TLS_CLIENT_CERT and DB_TLS_CLIENT_KEY must be set together")
 	errInvalidQueryExecMode = errors.New("pgx: invalid DB_QUERY_EXEC_MODE; accepted values are " +
 		"cache_statement, cache_describe, describe_exec, exec and simple_protocol")
@@ -102,8 +102,10 @@ func parseSettings(conf Config) (settings, error) {
 		s.applySupabaseDefaults(conf)
 	}
 
+	// GoFr core reads an empty DB_HOST as the local machine and warns about it. An
+	// empty host must not reach pgx: it would dial the Unix socket instead.
 	if s.host == "" {
-		return settings{}, errMissingHost
+		s.host = defaultHost
 	}
 
 	if err := s.validateTLS(); err != nil {

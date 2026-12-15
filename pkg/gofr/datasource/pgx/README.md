@@ -51,7 +51,7 @@ GoFr logs configuration warnings itself; the module has no logger of its own.
 | Env var | Description | Default |
 |---------|-------------|---------|
 | `DB_DIALECT` | `postgres`, `supabase` or `cockroachdb`; anything else is an error | — |
-| `DB_HOST` | Database host; required (empty is an error) | Supabase: `db.<SUPABASE_PROJECT_REF>.supabase.co` |
+| `DB_HOST` | Database host; empty means the local machine | `localhost`; Supabase: `db.<SUPABASE_PROJECT_REF>.supabase.co` |
 | `DB_PORT` | Database port; set it explicitly (`5432`, `26257` for `cockroachdb`), because GoFr's built-in `lib/pq` connection dials `3306` when it is unset | Module fallback only: `5432`; `26257` for `cockroachdb` |
 | `DB_USER` / `DB_PASSWORD` | Credentials | — |
 | `DB_NAME` | Database name | Supabase: `postgres` |
