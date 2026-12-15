@@ -237,29 +237,20 @@ func TestRemoveAll_RemoteDirSlash(t *testing.T) {
 }
 
 // With RemoteDir "/", the root case must walk the login directory ("."), not the server's real
-// root "/". The login directory is moved into a subdirectory of the server root, so listing "/"
-// would delete outside.txt and the subdirectory itself.
+// root "/", which holds files outside the login directory on a server that does not jail its users.
 func TestRemoveAll_RemoteDirSlashStaysInLoginDir(t *testing.T) {
-	fs, adapter, dir := newRemoveAllFS(t)
+	srv, port := startFakeTreeServer(t, map[string]bool{"a.txt": false, "d": true, "d/b.txt": false})
+
+	fs := newFakeTreeFS(t, port)
+	adapter, ok := fs.Provider.(*storageAdapter)
+	require.True(t, ok)
+
 	adapter.cfg.RemoteDir = "/"
-
-	mkHostDir(t, dir, "login/d")
-	createTestFile(t, dir, "login/d/b.txt", []byte("b"))
-	createTestFile(t, dir, "login/a.txt", []byte("a"))
-	createTestFile(t, dir, "outside.txt", []byte("o"))
-
-	conn, err := adapter.serverConn()
-	require.NoError(t, err)
-	require.NoError(t, conn.ChangeDir("login"))
 
 	require.NoError(t, fs.RemoveAll("."))
 
-	_, err = os.Stat(filepath.Join(dir, "outside.txt"))
-	require.NoError(t, err, "a file outside the login directory must stay")
-
-	entries, err := os.ReadDir(filepath.Join(dir, "login"))
-	require.NoError(t, err, "the login directory must still exist")
-	assert.Empty(t, entries)
+	assert.Empty(t, srv.paths())
+	assert.Equal(t, []string{"-a .", "-a d"}, srv.listArgs(), "every listing must be relative to the login directory")
 }
 
 // The root walk has no final RMD to re-report a failure, so removeEntry's own error is what
@@ -407,7 +398,7 @@ func TestRemoveAll_EmptyNameIsNoop(t *testing.T) {
 	createTestFile(t, dir, "a.txt", []byte("a"))
 	createTestFile(t, dir, "d/b.txt", []byte("b"))
 
-	require.NoError(t, fs.RemoveAll("."))
+	require.NoError(t, fs.RemoveAll(""))
 
 	_, err := os.Stat(filepath.Join(dir, "a.txt"))
 	require.NoError(t, err, "a top-level file must stay")
