@@ -588,6 +588,8 @@ GoFr reads events only through the Event Hubs processor and the checkpoint conta
 
 If the processor stops, for example because the checkpoint container is missing or the storage key was rotated, the Event Hubs health check reports `DOWN` with the error, and `Subscribe` returns an error instead of delivering events. GoFr creates a new processor and retries with a backoff that starts at 1 second, doubles on every failed attempt up to 30 seconds, and starts over after a healthy run. No configuration is needed for this.
 
+The health check keeps reporting `DOWN` until the new processor has handed out a partition, or has run for a minute, so a sustained storage outage reads `DOWN` throughout. GoFr logs the stopped state once as a warning and once more when the processor is running again. The subscriber loop still logs the error `Subscribe` returns on every attempt. Because of the backoff, reading can resume up to 30 seconds after the storage comes back.
+
 Once the cause is fixed, reading resumes from the last checkpoint. Partitions that another instance claimed in the meantime are taken back after their ownership expires, which takes about a minute by default.
 
 On shutdown GoFr stops the processor first and waits only a few seconds for it before closing the clients.

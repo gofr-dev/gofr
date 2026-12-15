@@ -29,6 +29,7 @@ func (discardLogger) Logf(string, ...any)   {}
 func (discardLogger) Error(...any)          {}
 func (discardLogger) Fatal(...any)          {}
 func (discardLogger) Errorf(string, ...any) {}
+func (discardLogger) Warnf(string, ...any)  {}
 
 // fakeProcessor is an eventProcessor whose behavior each test scripts.
 type fakeProcessor struct {
@@ -317,9 +318,8 @@ func TestProcessorSupervisor_RestartsAfterRunError(t *testing.T) {
 	require.EqualValues(t, 1, calls.Load(), "the stopped processor must be replaced by a new one")
 	require.Equal(t, []time.Duration{time.Second}, client.recordedDelays())
 
-	health := client.Health()
-	require.Equal(t, datasource.StatusUp, health.Status, "Health must recover once the new processor runs")
-	require.NotContains(t, health.Details, "processor")
+	require.Equal(t, datasource.StatusDown, client.Health().Status,
+		"a new processor that has not handed out a partition yet must not clear the stopped state")
 
 	client.processorMu.RLock()
 	current := client.processor
@@ -496,4 +496,123 @@ func TestSubscribe_StoppedErrorCarriesTheCause(t *testing.T) {
 
 	require.ErrorIs(t, err, errProcessorStopped)
 	require.ErrorIs(t, err, errListOwnership)
+}
+
+// countingLogger counts the warnings and info lines the client logs.
+type countingLogger struct {
+	discardLogger
+	warns atomic.Int32
+	infos atomic.Int32
+}
+
+func (l *countingLogger) Warnf(string, ...any) { l.warns.Add(1) }
+func (l *countingLogger) Logf(string, ...any)  { l.infos.Add(1) }
+
+// restartedClient has a stopped processor replaced by one that runs until Close and, when asked
+// for a partition, serves the given one.
+func restartedClient(t *testing.T, partition *fakePartition) *supervisedClient {
+	t.Helper()
+
+	var calls atomic.Int32
+
+	running := make(chan struct{})
+
+	second := &fakeProcessor{
+		run: func(ctx context.Context) error {
+			close(running)
+			<-ctx.Done()
+
+			return nil
+		},
+		next: func(context.Context) partitionReceiver { return partition },
+	}
+
+	metrics := NewMockMetrics(gomock.NewController(t))
+	metrics.EXPECT().IncrementCounter(gomock.Any(), "app_pubsub_subscribe_total_count", "topic", "t", "subscription_name", "0").AnyTimes()
+
+	client := newSupervisedClient(t, scriptedFactory(&calls, second))
+	client.UseMetrics(metrics)
+	client.producer = &azeventhubs.ProducerClient{}
+	client.startProcessor(&fakeProcessor{run: func(context.Context) error { return errListOwnership }})
+	t.Cleanup(func() { _ = client.Close() })
+
+	awaitRunning(t, running, client.processorDone)
+
+	return client
+}
+
+func TestHealth_DownUntilNewProcessorHandsOutPartitions(t *testing.T) {
+	client := restartedClient(t, &fakePartition{id: "0"})
+
+	health := client.Health()
+	require.Equal(t, datasource.StatusDown, health.Status, "a processor that is only retrying storage must read as down")
+	require.Equal(t, "stopped", health.Details["processor"])
+
+	_, err := client.Subscribe(t.Context(), "t")
+	require.NoError(t, err)
+
+	health = client.Health()
+	require.Equal(t, datasource.StatusUp, health.Status, "handing out a partition proves the processor is running")
+	require.NotContains(t, health.Details, "processor")
+}
+
+func TestHealth_UpOnceProcessorHasRunHealthyRunDuration(t *testing.T) {
+	client := restartedClient(t, &fakePartition{id: "0"})
+
+	client.advance(healthyRunDuration - time.Second)
+	require.Equal(t, datasource.StatusDown, client.Health().Status)
+
+	client.advance(time.Second)
+	require.Equal(t, datasource.StatusUp, client.Health().Status, "a run of healthyRunDuration counts as healthy")
+}
+
+func TestHealth_FreshStartIsUpBeforeAnyPartition(t *testing.T) {
+	client := newSupervisedClient(t, scriptedFactory(new(atomic.Int32)))
+	client.startProcessor(&fakeProcessor{})
+	t.Cleanup(func() { _ = client.Close() })
+
+	require.Equal(t, datasource.StatusUp, client.Health().Status, "a first start with no failure must read as up, as before")
+}
+
+func TestSubscribe_LogsStoppedAndRecoveryOnce(t *testing.T) {
+	logger := &countingLogger{}
+
+	partition := &fakePartition{id: "0"}
+	served := false
+
+	client := New(getTestConfigs())
+	client.UseLogger(logger)
+	client.producer = &azeventhubs.ProducerClient{}
+	client.consumer = &mockConsumerClient{}
+	client.processorErr = errListOwnership
+	client.processor = &fakeProcessor{next: func(context.Context) partitionReceiver {
+		if served {
+			return partition
+		}
+
+		return nil
+	}}
+
+	metrics := NewMockMetrics(gomock.NewController(t))
+	metrics.EXPECT().IncrementCounter(gomock.Any(), "app_pubsub_subscribe_total_count", "topic", "t", "subscription_name", "0").AnyTimes()
+	client.UseMetrics(metrics)
+
+	for range 3 {
+		_, err := client.Subscribe(t.Context(), "t")
+		require.ErrorIs(t, err, errProcessorStopped, "Subscribe must keep returning the error")
+	}
+
+	require.EqualValues(t, 1, logger.warns.Load(), "the stopped state must be logged once, not on every call")
+	require.EqualValues(t, 0, logger.infos.Load())
+
+	served = true
+
+	for range 3 {
+		_, err := client.Subscribe(t.Context(), "t")
+		require.NoError(t, err)
+	}
+
+	require.EqualValues(t, 1, logger.warns.Load())
+	require.EqualValues(t, 1, logger.infos.Load(), "recovery must be logged once")
+	require.NoError(t, client.processorFailure())
 }

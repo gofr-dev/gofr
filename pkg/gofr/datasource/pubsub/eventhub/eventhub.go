@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/messaging/azeventhubs"
@@ -81,9 +82,13 @@ type Client struct {
 	// The supervisor replaces it when it stops, so after Connect it is read and written only under
 	// processorMu.
 	processor eventProcessor
-	// processorErr is why the processor last stopped; nil while a processor is running.
+	// processorErr is why the processor last stopped; nil once the new one is consuming.
 	processorErr error
-	processorMu  sync.RWMutex
+	// runStarted is when the current Run began; zero while the processor is stopped.
+	runStarted  time.Time
+	processorMu sync.RWMutex
+	// stoppedLogged is set while the stopped state has been logged and not yet the recovery.
+	stoppedLogged atomic.Bool
 	// newProcessor builds a fresh processor: a stopped SDK Processor cannot be run again.
 	newProcessor func() (eventProcessor, error)
 	// processorDone is closed when the supervisor has returned.
@@ -279,6 +284,8 @@ func (c *Client) Subscribe(ctx context.Context, topic string) (*pubsub.Message, 
 
 		return nil, c.processorStoppedError()
 	}
+
+	c.processorRunning()
 
 	return c.processEventsFromPartitionClient(ctx, topic, partitionClient)
 }

@@ -16,6 +16,7 @@ var (
 
 const (
 	// minRestartBackoff and maxRestartBackoff bound the wait before a stopped processor is re-created.
+	// After storage comes back, reading resumes only when the current wait ends: up to 30s.
 	minRestartBackoff = time.Second
 	maxRestartBackoff = 30 * time.Second
 
@@ -131,9 +132,11 @@ func (c *Client) superviseProcessor(ctx context.Context, proc eventProcessor) {
 	failures := 0
 
 	for proc != nil {
-		c.setProcessorErr(nil)
-
+		// The stopped state is not cleared here: a new Run spends its first seconds retrying
+		// storage. It clears when a partition is handed out or the run lasts healthyRunDuration.
 		started := c.now()
+		c.markRunStart(started)
+
 		err := proc.Run(ctx)
 
 		if ctx.Err() != nil {
@@ -192,27 +195,68 @@ func (c *Client) currentProcessor() eventProcessor {
 	return c.processor
 }
 
+// setProcessorErr records why the processor stopped; the run it ended no longer counts.
 func (c *Client) setProcessorErr(err error) {
 	c.processorMu.Lock()
 	c.processorErr = err
+	c.runStarted = time.Time{}
 	c.processorMu.Unlock()
 }
 
-// processorFailure is why the processor is stopped, or nil while it is running.
+// markRunStart notes when the current processor's Run began.
+func (c *Client) markRunStart(at time.Time) {
+	c.processorMu.Lock()
+	c.runStarted = at
+	c.processorMu.Unlock()
+}
+
+// processorFailure is why the processor is stopped, or nil while it is running. A failure stays
+// until the new processor hands out a partition or has run for healthyRunDuration.
 func (c *Client) processorFailure() error {
 	c.processorMu.RLock()
 	defer c.processorMu.RUnlock()
 
+	if c.processorErr == nil {
+		return nil
+	}
+
+	if !c.runStarted.IsZero() && c.now().Sub(c.runStarted) >= healthyRunDuration {
+		return nil
+	}
+
 	return c.processorErr
+}
+
+// processorRunning is called once a partition has been handed out: the processor is consuming, so
+// a recorded failure is over. It logs the recovery once, after the stopped state was logged.
+func (c *Client) processorRunning() {
+	c.processorMu.Lock()
+	c.processorErr = nil
+	c.processorMu.Unlock()
+
+	if c.stoppedLogged.CompareAndSwap(true, false) {
+		c.logger.Logf("Event Hub processor is running again")
+	}
+}
+
+// logStopped logs the stopped state once per outage; Subscribe is called every couple of seconds.
+func (c *Client) logStopped(err error) {
+	if c.stoppedLogged.CompareAndSwap(false, true) {
+		c.logger.Warnf("%v; Subscribe returns an error until it is running again", err)
+	}
 }
 
 // processorStoppedError is what Subscribe returns while there is no running processor.
 func (c *Client) processorStoppedError() error {
-	if err := c.processorFailure(); err != nil {
-		return fmt.Errorf("%w: %w", errProcessorStopped, err)
+	err := errProcessorStopped
+
+	if cause := c.processorFailure(); cause != nil {
+		err = fmt.Errorf("%w: %w", errProcessorStopped, cause)
 	}
 
-	return errProcessorStopped
+	c.logStopped(err)
+
+	return err
 }
 
 // awaitProcessorStop waits for the supervisor to return, for at most stopWait.

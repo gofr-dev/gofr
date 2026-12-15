@@ -14,6 +14,7 @@ type Logger interface {
 	Error(args ...any)
 	Fatal(args ...any)
 	Errorf(pattern string, args ...any)
+	Warnf(pattern string, args ...any)
 }
 
 type Log struct {
