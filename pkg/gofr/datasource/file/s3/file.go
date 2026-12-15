@@ -3,6 +3,7 @@ package s3
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -64,8 +65,24 @@ func (f *fileSystem) Open(name string) (file.File, error) {
 	return f.wrapOpened(opened), err
 }
 
-// OpenFile opens name with flag. A read-only open behaves like Open; a write open streams like Create.
+// OpenFile opens name with flag. Earlier releases ignored the flags and always returned what
+// Open does, so an existing object keeps that: a handle that can be read and written, unless
+// os.O_TRUNC asks for a fresh object. A missing object with os.O_CREATE or os.O_APPEND is
+// created and streams like Create; a missing one without them is file.ErrFileNotFound.
 func (f *fileSystem) OpenFile(name string, flag int, perm os.FileMode) (file.File, error) {
+	writing := flag&(os.O_WRONLY|os.O_RDWR|os.O_CREATE|os.O_APPEND) != 0
+
+	if writing && flag&os.O_TRUNC == 0 {
+		existing, err := f.CommonFileSystem.Open(name)
+		if err == nil {
+			return f.wrapOpened(existing), nil
+		}
+
+		if !errors.Is(err, file.ErrFileNotFound) || flag&(os.O_CREATE|os.O_APPEND) == 0 {
+			return nil, err
+		}
+	}
+
 	opened, err := f.CommonFileSystem.OpenFile(name, flag, perm)
 	if opened == nil {
 		return nil, err
@@ -286,7 +303,10 @@ func (s *S3File) replace(body []byte) {
 	info := s.info(int64(len(body)))
 	info.LastModified = time.Now()
 
-	s.reopen(info, io.NopCloser(bytes.NewReader(body[s.offset:])), s.offset)
+	// Another client may have shrunk the object since the offset was set.
+	offset := min(s.offset, int64(len(body)))
+
+	s.reopen(info, io.NopCloser(bytes.NewReader(body[offset:])), offset)
 }
 
 func (s *S3File) info(size int64) *file.ObjectInfo {
