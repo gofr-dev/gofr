@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 	"gofr.dev/pkg/gofr/datasource"
+	"gofr.dev/pkg/gofr/datasource/pubsub"
 )
 
 var (
@@ -29,7 +30,6 @@ func (discardLogger) Logf(string, ...any)   {}
 func (discardLogger) Error(...any)          {}
 func (discardLogger) Fatal(...any)          {}
 func (discardLogger) Errorf(string, ...any) {}
-func (discardLogger) Warnf(string, ...any)  {}
 
 // fakeProcessor is an eventProcessor whose behavior each test scripts.
 type fakeProcessor struct {
@@ -510,7 +510,7 @@ func (l *countingLogger) Logf(string, ...any)  { l.infos.Add(1) }
 
 // restartedClient has a stopped processor replaced by one that runs until Close and, when asked
 // for a partition, serves the given one.
-func restartedClient(t *testing.T, partition *fakePartition) *supervisedClient {
+func restartedClient(t *testing.T, partition *fakePartition, loggers ...Logger) *supervisedClient {
 	t.Helper()
 
 	var calls atomic.Int32
@@ -532,6 +532,11 @@ func restartedClient(t *testing.T, partition *fakePartition) *supervisedClient {
 
 	client := newSupervisedClient(t, scriptedFactory(&calls, second))
 	client.UseMetrics(metrics)
+
+	for _, l := range loggers {
+		client.UseLogger(l)
+	}
+
 	client.producer = &azeventhubs.ProducerClient{}
 	client.startProcessor(&fakeProcessor{run: func(context.Context) error { return errListOwnership }})
 	t.Cleanup(func() { _ = client.Close() })
@@ -615,4 +620,166 @@ func TestSubscribe_LogsStoppedAndRecoveryOnce(t *testing.T) {
 	require.EqualValues(t, 1, logger.warns.Load())
 	require.EqualValues(t, 1, logger.infos.Load(), "recovery must be logged once")
 	require.NoError(t, client.processorFailure())
+}
+
+// errorOnlyLogger has no Warnf, like an app logger written against the Logger interface.
+type errorOnlyLogger struct {
+	discardLogger
+	errors atomic.Int32
+}
+
+func (l *errorOnlyLogger) Errorf(string, ...any) { l.errors.Add(1) }
+
+func TestLogStopped_FallsBackWhenLoggerHasNoWarnf(t *testing.T) {
+	logger := &errorOnlyLogger{}
+
+	client := New(getTestConfigs())
+	client.UseLogger(logger)
+	require.NotNil(t, client.logger, "a logger without Warnf must still be accepted")
+
+	client.logStopped(errProcessorStopped)
+	client.logStopped(errProcessorStopped)
+
+	require.EqualValues(t, 1, logger.errors.Load(), "the stopped state is logged once through an existing method")
+}
+
+func TestHealth_TimeBasedRecoveryIsLoggedOnce(t *testing.T) {
+	logger := &countingLogger{}
+	client := restartedClient(t, &fakePartition{id: "0"}, logger)
+
+	client.logStopped(errProcessorStopped)
+	client.advance(healthyRunDuration)
+
+	require.Equal(t, datasource.StatusUp, client.Health().Status)
+	require.Equal(t, datasource.StatusUp, client.Health().Status)
+	require.EqualValues(t, 1, logger.infos.Load(), "health turning up without a partition must log the recovery too")
+
+	client.logStopped(errProcessorStopped)
+	require.EqualValues(t, 2, logger.warns.Load(), "the next outage must be logged again")
+}
+
+// signalLogger tells the test when the stopped state has been logged.
+type signalLogger struct {
+	countingLogger
+	warned chan struct{}
+}
+
+func (l *signalLogger) Warnf(string, ...any) {
+	if l.warns.Add(1) == 1 {
+		close(l.warned)
+	}
+}
+
+// waitingClient has a stopped processor that the supervisor replaces only when release is closed.
+func waitingClient(t *testing.T, partition *fakePartition, release chan struct{}) (*supervisedClient, *signalLogger) {
+	t.Helper()
+
+	var calls atomic.Int32
+
+	logger := &signalLogger{warned: make(chan struct{})}
+	second := &fakeProcessor{next: func(context.Context) partitionReceiver { return partition }}
+
+	metrics := NewMockMetrics(gomock.NewController(t))
+	metrics.EXPECT().IncrementCounter(gomock.Any(), "app_pubsub_subscribe_total_count", "topic", "t", "subscription_name", "0").AnyTimes()
+
+	client := newSupervisedClient(t, scriptedFactory(&calls, second))
+	client.UseLogger(logger)
+	client.UseMetrics(metrics)
+	client.producer = &azeventhubs.ProducerClient{}
+	client.wait = func(ctx context.Context, _ time.Duration) bool {
+		select {
+		case <-release:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+
+	client.startProcessor(&fakeProcessor{run: func(context.Context) error { return errListOwnership }})
+
+	return client, logger
+}
+
+func TestSubscribe_WaitsForTheRestartedProcessor(t *testing.T) {
+	release := make(chan struct{})
+	partition := &fakePartition{id: "0"}
+	client, logger := waitingClient(t, partition, release)
+	t.Cleanup(func() { _ = client.Close() })
+
+	const subscribers = 3
+
+	results := make(chan error, subscribers)
+
+	for range subscribers {
+		go func() {
+			_, err := client.Subscribe(t.Context(), "t")
+			results <- err
+		}()
+	}
+
+	<-logger.warned
+
+	select {
+	case err := <-results:
+		t.Fatalf("Subscribe must wait while a restart is coming, returned %v", err)
+	default:
+	}
+
+	close(release)
+
+	for range subscribers {
+		require.NoError(t, <-results, "Subscribe must carry on with the new processor")
+	}
+
+	partition.mu.Lock()
+	defer partition.mu.Unlock()
+
+	require.Equal(t, subscribers, partition.closed, "every subscriber must read from the new processor")
+	require.EqualValues(t, 1, logger.warns.Load(), "the stopped state is logged once")
+}
+
+func TestSubscribe_WaitEndsWithContext(t *testing.T) {
+	client, logger := waitingClient(t, &fakePartition{id: "0"}, make(chan struct{}))
+	t.Cleanup(func() { _ = client.Close() })
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	type result struct {
+		msg *pubsub.Message
+		err error
+	}
+
+	results := make(chan result, 1)
+
+	go func() {
+		msg, err := client.Subscribe(ctx, "t")
+		results <- result{msg, err}
+	}()
+
+	<-logger.warned
+	cancel()
+
+	r := <-results
+	require.NoError(t, r.err)
+	require.Nil(t, r.msg)
+}
+
+func TestSubscribe_ReturnsErrorWhenNoRestartWillCome(t *testing.T) {
+	client, logger := waitingClient(t, &fakePartition{id: "0"}, make(chan struct{}))
+
+	results := make(chan error, 1)
+
+	go func() {
+		_, err := client.Subscribe(t.Context(), "t")
+		results <- err
+	}()
+
+	<-logger.warned
+
+	require.NoError(t, client.Close())
+	require.ErrorIs(t, <-results, errProcessorStopped, "after Close no restart comes, so Subscribe must return the error")
+
+	_, err := client.Subscribe(t.Context(), "t")
+	require.ErrorIs(t, err, errProcessorStopped)
 }

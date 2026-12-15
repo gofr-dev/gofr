@@ -87,6 +87,13 @@ type Client struct {
 	// runStarted is when the current Run began; zero while the processor is stopped.
 	runStarted  time.Time
 	processorMu sync.RWMutex
+	// swapped is closed, and replaced, each time the supervisor installs a new processor, so a
+	// Subscribe waiting on a stopped one wakes up. It is closed for good when the supervisor ends.
+	swapped chan struct{}
+	// supervised is set once a supervisor runs; supervisorEnded when it has returned. Both are
+	// guarded by processorMu. A restart is coming only while supervised and not ended.
+	supervised      bool
+	supervisorEnded bool
 	// stoppedLogged is set while the stopped state has been logged and not yet the recovery.
 	stoppedLogged atomic.Bool
 	// newProcessor builds a fresh processor: a stopped SDK Processor cannot be run again.
@@ -266,23 +273,40 @@ func (c *Client) Connect() {
 	c.logger.Debug("Event Hub client initialization complete")
 }
 
-// Subscribe returns the next event the processor hands out. While the processor is stopped it
-// returns errProcessorStopped rather than reading around the checkpoint store: the supervisor is
-// re-creating the processor, and reading from the latest position instead would skip events.
+// Subscribe returns the next event the processor hands out. While the processor is stopped it never
+// reads around the checkpoint store: reading from the latest position instead would skip events.
+// It waits for the supervisor's new processor, so the subscriber loop does not log an error on every
+// retry, and returns errProcessorStopped only when no restart will come.
 func (c *Client) Subscribe(ctx context.Context, topic string) (*pubsub.Message, error) {
-	proc := c.currentProcessor()
+	var partitionClient partitionReceiver
 
-	if c.producer == nil || c.consumer == nil || proc == nil {
-		return nil, errClientNotConnected
-	}
+	for partitionClient == nil {
+		proc, swapped := c.processorAndSignal()
 
-	partitionClient := proc.NextPartitionClient(ctx)
-	if partitionClient == nil {
+		if c.producer == nil || c.consumer == nil || proc == nil {
+			return nil, errClientNotConnected
+		}
+
+		partitionClient = proc.NextPartitionClient(ctx)
+		if partitionClient != nil {
+			break
+		}
+
 		if ctx.Err() != nil {
 			return nil, nil
 		}
 
-		return nil, c.processorStoppedError()
+		err := c.processorStoppedError()
+
+		if !c.restartComing() {
+			return nil, err
+		}
+
+		select {
+		case <-swapped:
+		case <-ctx.Done():
+			return nil, nil
+		}
 	}
 
 	c.processorRunning()
@@ -452,6 +476,8 @@ func (c *Client) Health() datasource.Health {
 
 		return health
 	}
+
+	c.resolveRecovery()
 
 	// A stopped processor means nothing is being consumed, however reachable the namespace is.
 	if err := c.processorFailure(); err != nil {

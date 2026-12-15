@@ -113,6 +113,8 @@ func (c *Client) startProcessor(first eventProcessor) {
 
 	c.processorMu.Lock()
 	c.processor = first
+	c.swapped = make(chan struct{})
+	c.supervised = true
 	c.processorMu.Unlock()
 
 	c.processorCtx = cancel
@@ -120,6 +122,7 @@ func (c *Client) startProcessor(first eventProcessor) {
 
 	go func() {
 		defer close(done)
+		defer c.endSupervisor()
 
 		c.superviseProcessor(ctx, first)
 	}()
@@ -147,6 +150,7 @@ func (c *Client) superviseProcessor(ctx context.Context, proc eventProcessor) {
 			err = errProcessorExited
 		}
 
+		c.resolveRecovery()
 		c.setProcessorErr(err)
 		c.logger.Errorf("error occurred while running processor %v", err)
 
@@ -182,17 +186,37 @@ func (c *Client) replaceProcessor(ctx context.Context, failures *int) eventProce
 
 		c.processorMu.Lock()
 		c.processor = proc
+		close(c.swapped)
+		c.swapped = make(chan struct{})
 		c.processorMu.Unlock()
 
 		return proc
 	}
 }
 
-func (c *Client) currentProcessor() eventProcessor {
+// endSupervisor marks that no restart will come and wakes every Subscribe waiting for one.
+func (c *Client) endSupervisor() {
+	c.processorMu.Lock()
+	defer c.processorMu.Unlock()
+
+	c.supervisorEnded = true
+	close(c.swapped)
+}
+
+// processorAndSignal returns the current processor with the channel that closes when it is replaced.
+func (c *Client) processorAndSignal() (proc eventProcessor, swapped <-chan struct{}) {
 	c.processorMu.RLock()
 	defer c.processorMu.RUnlock()
 
-	return c.processor
+	return c.processor, c.swapped
+}
+
+// restartComing reports whether the supervisor is still going to replace a stopped processor.
+func (c *Client) restartComing() bool {
+	c.processorMu.RLock()
+	defer c.processorMu.RUnlock()
+
+	return c.supervised && !c.supervisorEnded
 }
 
 // setProcessorErr records why the processor stopped; the run it ended no longer counts.
@@ -228,22 +252,59 @@ func (c *Client) processorFailure() error {
 }
 
 // processorRunning is called once a partition has been handed out: the processor is consuming, so
-// a recorded failure is over. It logs the recovery once, after the stopped state was logged.
+// a recorded failure is over.
 func (c *Client) processorRunning() {
 	c.processorMu.Lock()
 	c.processorErr = nil
 	c.processorMu.Unlock()
 
+	c.logRecovered()
+}
+
+func (c *Client) logRecovered() {
 	if c.stoppedLogged.CompareAndSwap(true, false) {
 		c.logger.Logf("Event Hub processor is running again")
 	}
 }
 
-// logStopped logs the stopped state once per outage; Subscribe is called every couple of seconds.
-func (c *Client) logStopped(err error) {
-	if c.stoppedLogged.CompareAndSwap(false, true) {
-		c.logger.Warnf("%v; Subscribe returns an error until it is running again", err)
+// resolveRecovery logs the recovery when a recorded failure ended by a run of healthyRunDuration
+// rather than a partition (an instance with no partitions never gets one). Health, Subscribe and
+// the next failure call it, so the recovery is logged before the next outage and that outage is
+// logged again. A failure not yet recorded is left alone.
+func (c *Client) resolveRecovery() {
+	if !c.stoppedLogged.Load() {
+		return
 	}
+
+	c.processorMu.RLock()
+	recorded := c.processorErr != nil
+	c.processorMu.RUnlock()
+
+	if !recorded || c.processorFailure() != nil {
+		return
+	}
+
+	c.processorMu.Lock()
+	c.processorErr = nil
+	c.processorMu.Unlock()
+
+	c.logRecovered()
+}
+
+// logStopped logs the stopped state once per outage; Subscribe is called every couple of seconds.
+// Warnf is optional on the Logger interface, so a logger without it gets the line as an error.
+func (c *Client) logStopped(err error) {
+	if !c.stoppedLogged.CompareAndSwap(false, true) {
+		return
+	}
+
+	if w, ok := c.logger.(interface{ Warnf(string, ...any) }); ok {
+		w.Warnf("%v", err)
+
+		return
+	}
+
+	c.logger.Errorf("%v", err)
 }
 
 // processorStoppedError is what Subscribe returns while there is no running processor.
