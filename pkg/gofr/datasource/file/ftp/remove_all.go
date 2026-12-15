@@ -17,7 +17,8 @@ var errPathOutsideRoot = errors.New("path is outside the FTP root directory")
 
 // RemoveAll deletes the file or directory at dirPath. A directory is deleted with everything
 // under it: files with DELE and subdirectories with RMD, bottom-up. A missing path is not an
-// error. RemoveAll on the store root ("", "." or "/") empties RemoteDir but keeps it.
+// error, and neither is an empty dirPath, which deletes nothing. RemoveAll on the store root
+// ("." or "/") empties RemoteDir but keeps it.
 func (f *fileSystem) RemoveAll(dirPath string) error {
 	var msg string
 
@@ -47,8 +48,13 @@ func (f *fileSystem) RemoveAll(dirPath string) error {
 
 // removeAll deletes name and everything under it. It walks the tree by full path and never
 // changes the connection's working directory, which later relative paths depend on. The whole
-// walk runs under one cmdMu hold, so it calls conn directly instead of s.list.
+// walk runs under one cmdMu hold, so it calls the connections directly instead of s.list.
 func (s *storageAdapter) removeAll(_ context.Context, name string) error {
+	// Like the local provider, an empty name is a no-op: only "." or "/" empties the store.
+	if name == "" {
+		return nil
+	}
+
 	conn, err := s.serverConn()
 	if err != nil {
 		return err
@@ -64,41 +70,87 @@ func (s *storageAdapter) removeAll(_ context.Context, name string) error {
 	s.cmdMu.Lock()
 	defer s.cmdMu.Unlock()
 
+	w := s.newTreeRemover(conn)
+	defer w.close()
+
 	if rel == "." || rel == "/" {
-		// The root is emptied, never removed. "" and "/" both mean the login directory, as in
+		// The root is emptied, never removed. "." and "/" both mean the login directory, as in
 		// buildPath, so a RemoteDir of "/" never walks the server's real root.
 		root := s.cfg.RemoteDir
 		if root == "" || root == "/" {
 			root = "."
 		}
 
-		return removeTree(conn, root, true)
+		return w.removeTree(root, true)
 	}
 
-	return removePath(conn, full)
+	return w.removePath(full)
+}
+
+// treeRemover deletes on the shared connection and lists on lister. Some servers leave
+// dot-entries out of a plain LIST (vsftpd by default), so lister lists with LIST -a. That is
+// a dial option of the connection and changes every listing on it, so it is set on a connection
+// of its own that lives for one walk and never on the shared one.
+type treeRemover struct {
+	conn   *ftp.ServerConn
+	lister *ftp.ServerConn // conn itself, or a connection that lists hidden entries
+}
+
+// newTreeRemover returns a remover for conn. A server with MLST already lists hidden entries
+// with MLSD, and a failed dial leaves the plain listing of conn, as before.
+func (s *storageAdapter) newTreeRemover(conn *ftp.ServerConn) *treeRemover {
+	w := &treeRemover{conn: conn, lister: conn}
+
+	if conn.IsTimePreciseInList() {
+		return w
+	}
+
+	if hidden, err := s.dialWith(ftp.DialWithForceListHidden(true)); err == nil {
+		w.lister = hidden
+	}
+
+	return w
+}
+
+func (w *treeRemover) close() {
+	if w.lister != w.conn {
+		_ = w.lister.Quit()
+	}
+}
+
+// list lists dir with hidden entries. When the server answers LIST -a with an error, the plain
+// listing on the shared connection decides: a refused -a looks like a 550 "not found", so any
+// reply error is retried, and a setup that lists today still lists.
+func (w *treeRemover) list(dir string) ([]*ftp.Entry, error) {
+	entries, err := w.lister.List(dir)
+	if err != nil && w.lister != w.conn && isReplyError(err) {
+		return w.conn.List(dir)
+	}
+
+	return entries, err
 }
 
 // removePath deletes a file, or a directory with its contents, at the full path.
-func removePath(conn *ftp.ServerConn, full string) error {
+func (w *treeRemover) removePath(full string) error {
 	// A file is the cheap common case; a reply error means a directory or a missing path.
-	if delErr := conn.Delete(full); delErr == nil {
+	if delErr := w.conn.Delete(full); delErr == nil {
 		return nil
 	} else if !isReplyError(delErr) {
 		return fmt.Errorf("%w %q: %w", errFailedToDeleteObject, full, delErr)
 	}
 
-	if treeErr := removeTree(conn, full, true); treeErr != nil {
+	if treeErr := w.removeTree(full, true); treeErr != nil {
 		return treeErr
 	}
 
-	rmErr := conn.RemoveDir(full)
+	rmErr := w.conn.RemoveDir(full)
 	if rmErr == nil {
 		return nil
 	}
 
 	// 550 is also the generic RMD failure (not empty, permission denied), so a failed RMD is
 	// only fine when the path is confirmed gone: it was missing, or removed concurrently.
-	if isReplyError(rmErr) && !entryExists(conn, full) {
+	if isReplyError(rmErr) && !w.entryExists(full) {
 		return nil
 	}
 
@@ -107,8 +159,8 @@ func removePath(conn *ftp.ServerConn, full string) error {
 
 // entryExists reports whether the parent directory of full lists the base name. A listing that
 // fails counts as existing, so an unverifiable removal is reported as an error.
-func entryExists(conn *ftp.ServerConn, full string) bool {
-	entries, err := conn.List(path.Dir(full))
+func (w *treeRemover) entryExists(full string) bool {
+	entries, err := w.list(path.Dir(full))
 	if err != nil {
 		return !isFTPNotFoundError(err)
 	}
@@ -123,9 +175,10 @@ func entryExists(conn *ftp.ServerConn, full string) bool {
 }
 
 // removeTree deletes everything under dir, leaving dir itself. When top is true a missing
-// dir is not an error.
-func removeTree(conn *ftp.ServerConn, dir string, top bool) error {
-	entries, err := conn.List(dir)
+// dir is not an error. A failure on one entry does not stop the walk: the siblings are still
+// deleted and every failure is returned.
+func (w *treeRemover) removeTree(dir string, top bool) error {
+	entries, err := w.list(dir)
 	if err != nil {
 		if top && isFTPNotFoundError(err) {
 			return nil
@@ -134,31 +187,34 @@ func removeTree(conn *ftp.ServerConn, dir string, top bool) error {
 		return fmt.Errorf("%w %q: %w", errFailedToListObjects, dir, err)
 	}
 
+	var errs []error
+
 	for _, entry := range entries {
 		if entry.Name == "." || entry.Name == ".." {
 			continue
 		}
 
-		if rmErr := removeEntry(conn, path.Join(dir, entry.Name), entry.Type == ftp.EntryTypeFolder); rmErr != nil {
-			return rmErr
+		if rmErr := w.removeEntry(path.Join(dir, entry.Name), entry.Type == ftp.EntryTypeFolder); rmErr != nil {
+			errs = append(errs, rmErr)
 		}
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
 // removeEntry deletes one child: a folder with its contents, anything else with DELE.
-func removeEntry(conn *ftp.ServerConn, child string, isFolder bool) error {
+func (w *treeRemover) removeEntry(child string, isFolder bool) error {
 	var err error
 
 	if isFolder {
-		if subErr := removeTree(conn, child, false); subErr != nil {
+		// A folder that still holds an entry that failed cannot be removed.
+		if subErr := w.removeTree(child, false); subErr != nil {
 			return subErr
 		}
 
-		err = conn.RemoveDir(child)
+		err = w.conn.RemoveDir(child)
 	} else {
-		err = conn.Delete(child)
+		err = w.conn.Delete(child)
 	}
 
 	// Any failure on an entry that was just listed is an error: 550 also means permission denied

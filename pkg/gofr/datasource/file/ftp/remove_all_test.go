@@ -1,12 +1,18 @@
 package ftp
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"os"
+	"path"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -75,7 +81,7 @@ func TestRemoveAll_File(t *testing.T) {
 }
 
 func TestRemoveAll_RootEmptiesButKeeps(t *testing.T) {
-	for _, root := range []string{"", ".", "/"} {
+	for _, root := range []string{".", "/"} {
 		t.Run("root "+root, func(t *testing.T) {
 			fs, _, dir := newRemoveAllFS(t)
 
@@ -223,7 +229,7 @@ func TestRemoveAll_RemoteDirSlash(t *testing.T) {
 	_, err := os.Stat(filepath.Join(dir, "d"))
 	assert.True(t, os.IsNotExist(err), "d must be gone, got %v", err)
 
-	require.NoError(t, fs.RemoveAll(""))
+	require.NoError(t, fs.RemoveAll("."))
 
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
@@ -246,7 +252,7 @@ func TestRemoveAll_RemoteDirSlashStaysInLoginDir(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, conn.ChangeDir("login"))
 
-	require.NoError(t, fs.RemoveAll(""))
+	require.NoError(t, fs.RemoveAll("."))
 
 	_, err = os.Stat(filepath.Join(dir, "outside.txt"))
 	require.NoError(t, err, "a file outside the login directory must stay")
@@ -257,7 +263,7 @@ func TestRemoveAll_RemoteDirSlashStaysInLoginDir(t *testing.T) {
 }
 
 // The root walk has no final RMD to re-report a failure, so removeEntry's own error is what
-// makes RemoveAll("") fail when a nested entry cannot be deleted.
+// makes RemoveAll(".") fail when a nested entry cannot be deleted.
 func TestRemoveAll_RootNestedDeleteFailureIsReported(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
@@ -271,7 +277,7 @@ func TestRemoveAll_RootNestedDeleteFailureIsReported(t *testing.T) {
 
 	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "top", "ro"), 0o755) })
 
-	require.ErrorIs(t, fs.RemoveAll(""), errFailedToDeleteObject)
+	require.ErrorIs(t, fs.RemoveAll("."), errFailedToDeleteObject)
 
 	_, err := os.Stat(filepath.Join(dir, "top", "ro", "f.txt"))
 	require.NoError(t, err, "the file must still be there")
@@ -336,8 +342,11 @@ func TestRemoveAll_ConnectionLost(t *testing.T) {
 	require.NoError(t, conn.Quit())
 
 	require.ErrorIs(t, fs.RemoveAll("f.txt"), errFailedToDeleteObject)
-	require.ErrorIs(t, fs.RemoveAll(""), errFailedToListObjects)
-	assert.True(t, entryExists(conn, "f.txt"), "an unverifiable listing counts as existing")
+	// The walk lists on a connection of its own, so the lost shared one fails the delete.
+	require.ErrorIs(t, fs.RemoveAll("."), errFailedToDeleteObject)
+
+	lost := &treeRemover{conn: conn, lister: conn}
+	assert.True(t, lost.entryExists("f.txt"), "an unverifiable listing counts as existing")
 
 	_, err = os.Stat(filepath.Join(dir, "f.txt"))
 	require.NoError(t, err, "the file must still be there")
@@ -366,7 +375,7 @@ func TestRemoveAll_RemoveDirFailureIsReported(t *testing.T) {
 // With a real RemoteDir, only that directory is touched: its contents go, it stays, and
 // files outside it stay.
 func TestRemoveAll_RemoteDir(t *testing.T) {
-	for _, target := range []string{"", ".", "logs"} {
+	for _, target := range []string{".", "/", "logs"} {
 		t.Run("target "+target, func(t *testing.T) {
 			fs, adapter, dir := newRemoveAllFS(t)
 			adapter.cfg.RemoteDir = "/store"
@@ -388,4 +397,315 @@ func TestRemoveAll_RemoteDir(t *testing.T) {
 			require.NoError(t, err, "RemoteDir itself must stay")
 		})
 	}
+}
+
+// RemoveAll("") deletes nothing, as the local provider does; only "." or "/" empties the store.
+func TestRemoveAll_EmptyNameIsNoop(t *testing.T) {
+	fs, _, dir := newRemoveAllFS(t)
+
+	mkHostDir(t, dir, "d")
+	createTestFile(t, dir, "a.txt", []byte("a"))
+	createTestFile(t, dir, "d/b.txt", []byte("b"))
+
+	require.NoError(t, fs.RemoveAll("."))
+
+	_, err := os.Stat(filepath.Join(dir, "a.txt"))
+	require.NoError(t, err, "a top-level file must stay")
+
+	_, err = os.Stat(filepath.Join(dir, "d", "b.txt"))
+	require.NoError(t, err, "a nested file must stay")
+}
+
+// fakeTreeServer is an FTP server without MLST over an in-memory tree. Like vsftpd it hides
+// dot-entries from LIST unless the request is LIST -a, and it fails DELE and RMD for the paths
+// in refuse. A server started with noHiddenList answers LIST -a with a 550 reply.
+type fakeTreeServer struct {
+	mu           sync.Mutex
+	tree         map[string]bool // path -> is a directory
+	refuse       map[string]bool
+	lists        []string // the argument of every LIST, in order
+	noHiddenList atomic.Bool
+}
+
+func startFakeTreeServer(t *testing.T, tree map[string]bool, refuse ...string) (srv *fakeTreeServer, port int) {
+	t.Helper()
+
+	srv = &fakeTreeServer{tree: tree, refuse: map[string]bool{}}
+	for _, p := range refuse {
+		srv.refuse[p] = true
+	}
+
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+
+			go srv.serve(t, conn)
+		}
+	}()
+
+	addr, ok := ln.Addr().(*net.TCPAddr)
+	require.True(t, ok)
+
+	return srv, addr.Port
+}
+
+func (s *fakeTreeServer) serve(t *testing.T, conn net.Conn) {
+	t.Helper()
+
+	defer conn.Close()
+
+	_, _ = io.WriteString(conn, "220 ready\r\n")
+
+	var data net.Listener
+
+	lines := bufio.NewScanner(conn)
+	for lines.Scan() {
+		verb, arg, _ := strings.Cut(lines.Text(), " ")
+
+		switch verb {
+		case "QUIT":
+			_, _ = io.WriteString(conn, "221 bye\r\n")
+
+			return
+		case "USER":
+			_, _ = io.WriteString(conn, "230 logged in\r\n")
+		case "TYPE":
+			_, _ = io.WriteString(conn, "200 binary\r\n")
+		case "EPSV":
+			data = openTreeDataListener(t, conn)
+		case "LIST":
+			s.serveList(conn, data, arg)
+
+			data = nil
+		case "DELE":
+			s.remove(conn, arg, false)
+		case "RMD":
+			s.remove(conn, arg, true)
+		default:
+			_, _ = io.WriteString(conn, "502 not implemented\r\n")
+		}
+	}
+}
+
+func (s *fakeTreeServer) serveList(conn net.Conn, data net.Listener, arg string) {
+	s.mu.Lock()
+	s.lists = append(s.lists, arg)
+	s.mu.Unlock()
+
+	hidden := arg == "-a" || strings.HasPrefix(arg, "-a ")
+	dir := strings.TrimSpace(strings.TrimPrefix(arg, "-a"))
+
+	if dir == "" {
+		dir = "."
+	}
+
+	s.mu.Lock()
+	listing, found := s.listing(dir, hidden)
+	s.mu.Unlock()
+
+	if data == nil {
+		_, _ = io.WriteString(conn, "425 no data connection\r\n")
+
+		return
+	}
+
+	defer data.Close()
+
+	dc, err := data.Accept()
+	if err != nil {
+		_, _ = io.WriteString(conn, "425 no data connection\r\n")
+
+		return
+	}
+
+	if !found || (hidden && s.noHiddenList.Load()) {
+		_ = dc.Close()
+		_, _ = io.WriteString(conn, "550 No such file or directory\r\n")
+
+		return
+	}
+
+	_, _ = io.WriteString(conn, "150 listing\r\n")
+	_, _ = io.WriteString(dc, listing)
+	_ = dc.Close()
+	_, _ = io.WriteString(conn, "226 done\r\n")
+}
+
+// openTreeDataListener answers EPSV with a listener for the next data transfer.
+func openTreeDataListener(t *testing.T, conn net.Conn) net.Listener {
+	t.Helper()
+
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		_, _ = io.WriteString(conn, "425 no data connection\r\n")
+
+		return nil
+	}
+
+	addr, ok := l.Addr().(*net.TCPAddr)
+	if !ok {
+		_ = l.Close()
+		_, _ = io.WriteString(conn, "425 no data connection\r\n")
+
+		return nil
+	}
+
+	_, _ = fmt.Fprintf(conn, "229 Entering Extended Passive Mode (|||%d|)\r\n", addr.Port)
+
+	return l
+}
+
+// listing returns the LIST lines of dir. The caller holds mu.
+func (s *fakeTreeServer) listing(dir string, hidden bool) (string, bool) {
+	if dir != "." && !s.tree[dir] {
+		return "", false
+	}
+
+	var b strings.Builder
+
+	if hidden {
+		b.WriteString("drwxr-xr-x   2 u g 4096 Jan  2 03:04 .\r\ndrwxr-xr-x   2 u g 4096 Jan  2 03:04 ..\r\n")
+	}
+
+	for p, isDir := range s.tree {
+		name := path.Base(p)
+		if path.Dir(p) != dir || (strings.HasPrefix(name, ".") && !hidden) {
+			continue
+		}
+
+		mode := "-rw-r--r--"
+		if isDir {
+			mode = "drwxr-xr-x"
+		}
+
+		fmt.Fprintf(&b, "%s   1 u g   12 Jan  2 03:04 %s\r\n", mode, name)
+	}
+
+	return b.String(), true
+}
+
+func (s *fakeTreeServer) remove(conn net.Conn, p string, isDir bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	reply := "250 done\r\n"
+
+	switch dir, ok := s.tree[p]; {
+	case !ok, dir != isDir, s.refuse[p], isDir && s.hasChildren(p):
+		reply = "550 Delete operation failed.\r\n"
+	default:
+		delete(s.tree, p)
+	}
+
+	_, _ = io.WriteString(conn, reply)
+}
+
+func (s *fakeTreeServer) hasChildren(dir string) bool {
+	for p := range s.tree {
+		if path.Dir(p) == dir {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (s *fakeTreeServer) listArgs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return append([]string(nil), s.lists...)
+}
+
+func (s *fakeTreeServer) paths() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	out := make([]string, 0, len(s.tree))
+	for p := range s.tree {
+		out = append(out, p)
+	}
+
+	sort.Strings(out)
+
+	return out
+}
+
+func newFakeTreeFS(t *testing.T, port int) *fileSystem {
+	t.Helper()
+
+	adapter := &storageAdapter{cfg: getTestConfig(port)}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	return &fileSystem{CommonFileSystem: &file.CommonFileSystem{
+		Provider: adapter, Location: "test", ProviderName: "FTP",
+	}}
+}
+
+// vsftpd leaves dot-entries out of LIST, so the walk lists with LIST -a and skips "." and "..".
+// Without that, RMD of logs fails with 550 and part of the tree is left behind.
+func TestRemoveAll_DeletesHiddenEntries(t *testing.T) {
+	srv, port := startFakeTreeServer(t, map[string]bool{
+		"logs": true, "logs/a.txt": false, "logs/.env": false,
+		"logs/.git": true, "logs/.git/HEAD": false, "logs/sub": true, "logs/sub/.keep": false,
+		"other.txt": false,
+	})
+
+	fs := newFakeTreeFS(t, port)
+
+	require.NoError(t, fs.RemoveAll("logs"))
+
+	assert.Equal(t, []string{"other.txt"}, srv.paths())
+}
+
+// A failed delete does not stop the walk: the siblings are deleted too and the error is still
+// returned.
+func TestRemoveAll_CarriesOnAfterFailure(t *testing.T) {
+	srv, port := startFakeTreeServer(t, map[string]bool{
+		"logs": true, "logs/a.txt": false, "logs/b.txt": false, "logs/.env": false,
+		"logs/bad": true, "logs/bad/f.txt": false, "logs/bad/g.txt": false,
+		"logs/z": true, "logs/z/c.txt": false,
+	}, "logs/a.txt", "logs/bad/f.txt")
+
+	fs := newFakeTreeFS(t, port)
+
+	require.ErrorIs(t, fs.RemoveAll("logs"), errFailedToDeleteObject)
+
+	// Everything that could be deleted is gone; what is left is the refused files and the
+	// directories that still hold them.
+	assert.Equal(t, []string{"logs", "logs/a.txt", "logs/bad", "logs/bad/f.txt"}, srv.paths())
+}
+
+// LIST -a is only for the walk: it is not set on the shared connection, so listings of the
+// file system do not start to show dotfiles, and a server that refuses LIST -a still gets its
+// tree deleted through the plain listing.
+func TestRemoveAll_HiddenListingStaysOnTheWalk(t *testing.T) {
+	srv, port := startFakeTreeServer(t, map[string]bool{
+		"logs": true, "logs/a.txt": false, "logs/.env": false,
+	})
+
+	fs := newFakeTreeFS(t, port)
+	adapter, ok := fs.Provider.(*storageAdapter)
+	require.True(t, ok)
+
+	_, _, err := adapter.ListDir(t.Context(), "logs")
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{"logs"}, srv.listArgs(), "ListDir must use the plain LIST")
+
+	srv.noHiddenList.Store(true)
+
+	require.Error(t, fs.RemoveAll("logs"), "the dotfile cannot be seen without LIST -a, so RMD fails")
+
+	assert.Equal(t, []string{"logs", "logs/.env"}, srv.paths())
+	assert.Contains(t, srv.listArgs(), "-a logs")
+	assert.Contains(t, srv.listArgs(), "logs", "a refused LIST -a falls back to the plain listing")
 }
