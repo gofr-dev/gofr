@@ -36,8 +36,7 @@ func redactEntry(entry string) string {
 		return redactUnparsed(entry)
 	}
 
-	// A '#' in a password ends the URL early, so the rest of the secret lands in the fragment.
-	if strings.Contains(u.Fragment, "@") {
+	if cutShort(u) {
 		return redactUnparsed(entry)
 	}
 
@@ -53,6 +52,12 @@ func redactEntry(entry string) string {
 	u.RawFragment = ""
 
 	return u.String()
+}
+
+// cutShort reports an '@' after the authority: a '/', '?' or '#' in the password ended the userinfo early and the
+// rest of the secret sits in the path, query or fragment. Such an entry is treated as unparsed, hiding a harmless '@' too.
+func cutShort(u *url.URL) bool {
+	return strings.Contains(u.Path+"?"+u.RawQuery+"#"+u.Fragment, "@")
 }
 
 // redactUser keeps the user name and hides the password; a user without a password is a token and is hidden whole.
@@ -112,6 +117,16 @@ func redactServerError(err error, servers string) string {
 	return msg
 }
 
+// redactCutHost hides what url.Parse read as the host of a cut-short password; the library echoes it in its errors.
+func redactCutHost(msg, entry string) string {
+	u, err := url.Parse(entry)
+	if err != nil || !cutShort(u) || len(u.Host) < 2 {
+		return msg
+	}
+
+	return strings.ReplaceAll(msg, u.Host, redactUserinfo(u.Host))
+}
+
 func redactInMessage(msg, entry string) string {
 	redactedEntry := redactEntry(entry)
 	if entry == "" || redactedEntry == entry {
@@ -124,6 +139,8 @@ func redactInMessage(msg, entry string) string {
 	}
 
 	msg = strings.ReplaceAll(msg, entry, redactedEntry)
+
+	msg = redactCutHost(msg, entry)
 
 	if at := strings.LastIndex(entry, "@"); at > 0 {
 		start := 0

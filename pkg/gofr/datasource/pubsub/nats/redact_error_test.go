@@ -53,9 +53,62 @@ func Test_redactServerError(t *testing.T) {
 }
 
 var errNoCredentials = errors.New("no credentials in this error")
+var errDial = errors.New("dial failed")
 
 func Test_redactServerError_NoCredentialsUnchanged(t *testing.T) {
 	err := errNoCredentials
 
 	assert.Equal(t, err.Error(), redactServerError(err, "nats://localhost:4222"))
+}
+
+// assertNoFragment fails when any run of two or more characters of secret is in got.
+func assertNoFragment(t *testing.T, got, secret string) {
+	t.Helper()
+
+	for i := 0; i+2 <= len(secret); i++ {
+		for j := i + 2; j <= len(secret); j++ {
+			assert.NotContains(t, got, secret[i:j])
+		}
+	}
+}
+
+// A '/', '?', '#' or '@' in the password ends the userinfo early; url.Parse may still succeed with the rest of the
+// password in the host, path, query or fragment.
+func Test_redactServerURL_CutShortPassword(t *testing.T) {
+	for _, pw := range []string{"pa@s/s", "12?ss", "12#ss", "12/ss", "pa/ss", "pa%zz"} {
+		t.Run(pw, func(t *testing.T) {
+			got := redactServerURL("nats://app:" + pw + "@nats:4222")
+
+			assert.Equal(t, "nats://app:REDACTED@nats:4222", got)
+			assertNoFragment(t, got, pw)
+
+			list := redactServerURL("nats://ok:4223/jobs, nats://app:" + pw + "@nats:4222")
+
+			assert.Equal(t, "nats://ok:4223/jobs,nats://app:REDACTED@nats:4222", list)
+			assertNoFragment(t, list, pw)
+		})
+	}
+}
+
+func Test_redactServerURL_NoCredentialsWithPathUnchanged(t *testing.T) {
+	assert.Equal(t, "nats://localhost:4222/jobs", redactServerURL("nats://localhost:4222/jobs"))
+	assert.Equal(t, "nats://n1:4222/a,nats://n2:4222/b", redactServerURL("nats://n1:4222/a,nats://n2:4222/b"))
+}
+
+// The library echoes what it read as the host (the first part of a cut-short password) in its own errors.
+func Test_redactServerError_CutShortPassword(t *testing.T) {
+	for _, pw := range []string{"pa@s/s", "12?ss", "12#ss", "12/ss"} {
+		t.Run(pw, func(t *testing.T) {
+			server := "nats://ok:4222, nats://app:" + pw + "@nats:4222"
+			entry := strings.TrimSpace(strings.Split(server, ",")[1])
+
+			u, err := url.Parse(entry)
+			require.NoError(t, err)
+
+			got := redactServerError(fmt.Errorf("%w: %s (host %s)", errDial, entry, u.Host), server)
+
+			assert.Contains(t, got, "app:REDACTED")
+			assertNoFragment(t, got, pw)
+		})
+	}
 }
