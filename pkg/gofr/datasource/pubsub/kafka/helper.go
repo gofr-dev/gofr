@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 	"time"
 
@@ -171,19 +172,7 @@ func (k *kafkaClient) ensureConnected(ctx context.Context) bool {
 // caller MUST hold connMu for writing. It deliberately does not touch the
 // writer or reader map — those keep their own connections.
 func (k *kafkaClient) reconnectAdminLocked(ctx context.Context) error {
-	var (
-		conn *multiConn
-		err  error
-	)
-
-	// A dialer that already connected is reused as it is, so a client that
-	// reached the broker securely never falls back to plaintext here.
-	if k.dialer == nil {
-		conn, err = k.dial(ctx)
-	} else {
-		conn, err = k.dialWith(ctx, k.dialer)
-	}
-
+	conn, err := k.connect(ctx, k.dialer)
 	if err != nil {
 		return err
 	}
@@ -200,6 +189,17 @@ func (k *kafkaClient) reconnectAdminLocked(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// connect reuses known, the dialer that connected before, or chooses one if
+// there is none. A client that reached the broker securely therefore never
+// falls back to plaintext later.
+func (k *kafkaClient) connect(ctx context.Context, known *kafka.Dialer) (*multiConn, error) {
+	if known != nil {
+		return k.dialWith(ctx, known)
+	}
+
+	return k.dial(ctx)
 }
 
 // dial connects to the brokers with the configured security protocol.
@@ -261,12 +261,54 @@ func (k *kafkaClient) dialPlaintext(ctx context.Context) (*multiConn, error) {
 }
 
 func (k *kafkaClient) dialWith(ctx context.Context, dialer *kafka.Dialer) (*multiConn, error) {
-	conns, err := connectToBrokers(ctx, k.config.Brokers, dialer, k.logger)
+	dialing := dialer
+
+	// Before SASL was applied to these values the client did not wait for the
+	// broker to answer, so a silent broker must not block it forever now.
+	if dialer.SASLMechanism != nil && allowsPlaintextFallback(k.config.SecurityProtocol) {
+		bounded, stop := boundSASL(dialer)
+		defer stop()
+
+		dialing = bounded
+	}
+
+	conns, err := connectToBrokers(ctx, k.config.Brokers, dialing, k.logger)
 	if err != nil {
 		return nil, err
 	}
 
 	return &multiConn{conns: conns, dialer: dialer}, nil
+}
+
+// boundSASL returns a copy of dialer that closes a connection whose SASL
+// exchange takes longer than the dial timeout. kafka-go applies that timeout to
+// TCP and TLS only, and waits for the SASL answers without a limit. The caller
+// must call stop once dialing is done. The copy is for one dial at a time.
+func boundSASL(dialer *kafka.Dialer) (bounded *kafka.Dialer, stop func()) {
+	var watchdog *time.Timer
+
+	stop = func() {
+		if watchdog != nil {
+			watchdog.Stop()
+		}
+	}
+
+	clone := *dialer
+	clone.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		// Brokers are dialed one after the other, so the previous one is done.
+		stop()
+
+		conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+
+		watchdog = time.AfterFunc(dialer.Timeout, func() { _ = conn.Close() })
+
+		return conn, nil
+	}
+
+	return &clone, stop
 }
 
 // allowsPlaintextFallback reports whether protocol asks for SASL or TLS in a casing that used to be ignored.

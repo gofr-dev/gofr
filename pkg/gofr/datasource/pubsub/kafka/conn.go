@@ -24,7 +24,12 @@ type Conn struct {
 // k.conn / k.dialer writes must be serialized against the readers that
 // take connMu (Health, Controller, ensureConnected, getNewReader, ...).
 func (k *kafkaClient) initialize(ctx context.Context) error {
-	multi, err := k.dial(ctx)
+	// Subscribe and Query can connect before the retry goroutine gets here.
+	k.connMu.RLock()
+	known := k.dialer
+	k.connMu.RUnlock()
+
+	multi, err := k.connect(ctx, known)
 	if err != nil {
 		return err
 	}

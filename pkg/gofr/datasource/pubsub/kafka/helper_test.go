@@ -534,3 +534,91 @@ func TestKafkaClient_reconnectAdminLocked_Fallback(t *testing.T) {
 		})
 	}
 }
+
+// newSilentListener accepts connections and never answers on them.
+func newSilentListener(t *testing.T) string {
+	t.Helper()
+
+	lc := net.ListenConfig{}
+
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+
+			t.Cleanup(func() { _ = conn.Close() })
+		}
+	}()
+
+	return ln.Addr().String()
+}
+
+// kafka-go waits for SASL answers without a limit, so a lowercase value would hang the app at startup.
+func TestKafkaClient_dialWith_SilentBrokerDoesNotBlock(t *testing.T) {
+	conf := secureConfig("sasl_plaintext")
+	conf.Brokers = []string{newSilentListener(t)}
+
+	dialer, err := setupDialer(&conf)
+	require.NoError(t, err)
+
+	dialer.Timeout = 100 * time.Millisecond
+
+	k := &kafkaClient{config: conf, logger: logging.NewMockLogger(logging.DEBUG)}
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := k.dialWith(t.Context(), dialer)
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, errFailedToConnectBrokers)
+	case <-time.After(10 * time.Second):
+		t.Fatal("dialWith is still waiting for a broker that never answers")
+	}
+}
+
+func TestBoundSASL_StopKeepsTheConnection(t *testing.T) {
+	const timeout = 50 * time.Millisecond
+
+	dialer := &kafka.Dialer{Timeout: timeout}
+	bounded, stop := boundSASL(dialer)
+
+	conn, err := bounded.DialFunc(t.Context(), "tcp", newSilentListener(t))
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = conn.Close() })
+
+	stop()
+	time.Sleep(4 * timeout)
+
+	_, err = conn.Write([]byte("x"))
+
+	require.NoError(t, err, "the connection must stay open after stop")
+	assert.Nil(t, dialer.DialFunc, "the client's own dialer must not change")
+}
+
+// Subscribe can connect before the retry goroutine runs initialize, which must then keep that dialer.
+func TestKafkaClient_initialize_KeepsTheConnectedDialer(t *testing.T) {
+	dialers := stubDialByProtocol(t, nil, answeringConn(gomock.NewController(t)))
+	logger := &warnRecorder{Logger: logging.NewMockLogger(logging.DEBUG)}
+
+	conf := secureConfig("ssl")
+	secureDialer, err := setupDialer(&conf)
+	require.NoError(t, err)
+
+	k := &kafkaClient{config: conf, dialer: secureDialer, logger: logger}
+
+	require.ErrorIs(t, k.initialize(t.Context()), errFailedToConnectBrokers)
+	assert.Len(t, *dialers, 1)
+	assert.Same(t, secureDialer, k.dialer)
+	assert.Empty(t, logger.warns)
+}
