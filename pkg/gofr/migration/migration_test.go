@@ -982,7 +982,7 @@ func Test_acquireLockAndRun_RollbackGetsLockOwner(t *testing.T) {
 			return nil
 		})
 	mockMigrator.EXPECT().getAppliedMigrations(mockContainer).Return(map[int64]struct{}{}, nil)
-	mockMigrator.EXPECT().beginTransaction(mockContainer).Return(transactionData{})
+	mockMigrator.EXPECT().beginTransaction(mockContainer).Return(transactionData{}, nil)
 	mockMigrator.EXPECT().rollback(mockContainer, gomock.Any()).
 		Do(func(_ *container.Container, data *transactionData) { rollbackOwner = data.OwnerID })
 	mockMigrator.EXPECT().unlock(mockContainer, gomock.Any()).Return(nil)
@@ -1006,7 +1006,7 @@ func Test_acquireLockAndRun_PanicReleasesLock(t *testing.T) {
 
 	mockMigrator.EXPECT().lock(gomock.Any(), gomock.Any(), mockContainer, gomock.Any()).Return(nil)
 	mockMigrator.EXPECT().getAppliedMigrations(mockContainer).Return(map[int64]struct{}{}, nil)
-	mockMigrator.EXPECT().beginTransaction(mockContainer).Return(transactionData{})
+	mockMigrator.EXPECT().beginTransaction(mockContainer).Return(transactionData{}, nil)
 	mockMigrator.EXPECT().unlock(mockContainer, gomock.Any()).Return(nil).Times(1)
 
 	assert.PanicsWithValue(t, "boom", func() {
