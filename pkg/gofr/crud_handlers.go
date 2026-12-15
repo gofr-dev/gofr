@@ -260,12 +260,8 @@ func (e *entity) GetAll(c *Context) (any, error) {
 }
 
 func (e *entity) Get(c *Context) (any, error) {
-	return e.findByID(c, c.PathParam(e.primaryKey))
-}
-
-// findByID loads the row with the given primary key, or returns ErrorEntityNotFound when it does not exist.
-func (e *entity) findByID(c *Context, id string) (any, error) {
 	newEntity := reflect.New(e.entityType).Interface()
+	id := c.PathParam(e.primaryKey)
 
 	query := sql.SelectByQuery(c.SQL.Dialect(), e.tableName, e.primaryKey)
 
@@ -324,35 +320,25 @@ func (e *entity) Update(c *Context) (any, error) {
 	// MySQL reports changed rows rather than matched rows, so 0 also means "values already current".
 	// Look the row up to tell a missing id (404) from an unchanged one.
 	if rowsAffected == 0 {
-		if err := e.ensureExists(c, id); err != nil {
+		query := sql.SelectByQuery(c.SQL.Dialect(), e.tableName, e.primaryKey)
+
+		rows, err := c.SQL.QueryContext(c, query, id)
+		if err != nil {
 			return nil, err
+		}
+
+		defer rows.Close()
+
+		if !rows.Next() {
+			if err := rows.Err(); err != nil {
+				return nil, err
+			}
+
+			return nil, gofrHTTP.ErrorEntityNotFound{Name: e.primaryKey, Value: id}
 		}
 	}
 
 	return fmt.Sprintf("%s successfully updated with id: %s", e.name, id), nil
-}
-
-// ensureExists returns ErrorEntityNotFound when no row has the given id. It reads no column of the row, so it
-// stays cheap on wide tables and a table with columns the entity struct lacks does not fail the check.
-func (e *entity) ensureExists(c *Context, id string) error {
-	query := sql.ExistsByQuery(c.SQL.Dialect(), e.tableName, e.primaryKey)
-
-	rows, err := c.SQL.QueryContext(c, query, id)
-	if err != nil {
-		return err
-	}
-
-	defer rows.Close()
-
-	if !rows.Next() {
-		if err := rows.Err(); err != nil {
-			return err
-		}
-
-		return gofrHTTP.ErrorEntityNotFound{Name: e.primaryKey, Value: id}
-	}
-
-	return nil
 }
 
 func (e *entity) Delete(c *Context) (any, error) {

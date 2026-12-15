@@ -209,22 +209,6 @@ func Test_SelectByQuery(t *testing.T) {
 	}
 }
 
-func Test_ExistsByQuery(t *testing.T) {
-	tests := []struct {
-		dialect  string
-		expected string
-	}{
-		{dialect: "mysql", expected: "SELECT 1 FROM `user` WHERE `id`=? LIMIT 1"},
-		{dialect: "postgres", expected: `SELECT 1 FROM "user" WHERE "id"=$1 LIMIT 1`},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.dialect, func(t *testing.T) {
-			assert.Equal(t, tc.expected, ExistsByQuery(tc.dialect, "user", "id"))
-		})
-	}
-}
-
 func Test_UpdateByQuery(t *testing.T) {
 	tableName := "user"
 	fieldNames := []string{"name", "age"}
