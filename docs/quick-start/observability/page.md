@@ -202,7 +202,7 @@ GoFr publishes metrics to port: _2121_ on _/metrics_ endpoint in Prometheus form
 
 - app_file_stats
 - histogram
-- Response time of file-store operations in microseconds, labeled by `type` (the operation), `provider` and `status` (`SUCCESS`, `ERROR`, or `NOT_FOUND` when the object does not exist)
+- Response time of file-store operations in microseconds, labeled by `type` (the operation), `provider` (the store, such as `GCS`, `Azure` or `FTP`, also for reads and writes on an open file) and `status` (`SUCCESS`, `ERROR`, or `NOT_FOUND` when the object does not exist)
 
 ---
 
