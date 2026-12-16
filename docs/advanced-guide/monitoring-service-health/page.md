@@ -51,8 +51,8 @@ the service is not ready to serve traffic.
 
 To avoid leaking infrastructure details on an unauthenticated port, this endpoint intentionally does
 **not** expose per-dependency information (hosts, ports, database/keyspace/bucket names, connection
-pool stats, usernames, or raw error strings). No HTTP route serves the detailed map after this
-change — `Container.Health` still computes it for in-process ops tooling.
+pool stats, usernames, or raw error strings). The detailed map is served instead at `GET /health`
+on the metrics server — see below.
 
 > **Changed response shape:** this endpoint previously returned the full per-dependency map. It now
 > returns `{name, status}` only. The HTTP status code is unchanged (`200`), so existing readiness
@@ -260,9 +260,48 @@ report as down any downstream slower than the health-check timeout — while it 
 normally. Readiness is a signal for the orchestrator routing traffic to this pod, not for
 application-level dependency checks.
 
-> **Note:** The detailed per-dependency health map is being moved to the metrics server
-> (`METRICS_PORT`), behind the same network boundary as `/metrics` and `/debug/pprof`. Track that
-> work in #3806.
+### 3. Detailed health map - /health on the metrics server
+
+Ops tooling that needs the full per-dependency map can scrape `GET /health` (or `HEAD`) on `METRICS_PORT`
+(default `2121`), next to `/metrics` and `/debug/pprof`:
+
+```json
+{
+  "name": "sample-service",
+  "version": "v1.0.0",
+  "status": "UP",
+  "sql": { "...": "..." }
+}
+```
+
+> **Migrating from the old public map:** `/.well-known/health` used to wrap the map as
+> `{"data": {...}}`. This endpoint returns it bare, so tooling that read `data.<backend>` must
+> read `<backend>` at the top level.
+
+It always answers `200`, whatever the aggregate `status` — read the `status` field itself to act
+on degradation. Readiness checks registered with `AddReadinessCheck` do not apply here: they gate
+the public endpoint only, so this one is a report, not a probe target. Setting `METRICS_PORT=0`
+disables the metrics server entirely, this endpoint with it.
+
+The path is `/health`, not `/.well-known/health`, on purpose. `/.well-known/` is the public, standard
+location that probes and load balancers look for on the application port. The metrics port is internal
+and uses its own short paths (`/metrics`, `/debug/pprof`). The two never share a port, and the framework
+registers no `/health` route on `HTTP_PORT`, so the detailed map is not reachable from the application port.
+
+A round of checks runs the health check of every configured datasource and service, so it costs a
+round trip per dependency — unlike `/metrics` next to it, which only reads counters. Concurrent
+requests share one round. While `HEALTH_CACHE_TTL` is unset, this endpoint also serves each result
+for `5s`, so the scrape rate does not set the check rate; inside that window a backend that has
+just failed still reads `UP`, and a recovered one still reads `DOWN`. The public
+`/.well-known/health` endpoint has no such default and keeps checking on every request.
+
+Set `HEALTH_CACHE_TTL` to choose the window for both endpoints, or to `0` to turn caching off on
+both. Set `HEALTH_CHECK_TIMEOUT` to bound a round against a backend that does not answer; it is
+unset by default.
+
+> **Note:** "private" here means *not exposed through ingress*, identical to `/debug/pprof`'s
+> current guarantee — the metrics server binds all interfaces, so the boundary is network
+> policy, not loopback. Keep this port out of public ingress exactly as you would `/metrics`.
 
 ## Related production guides
 

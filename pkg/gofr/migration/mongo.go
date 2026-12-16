@@ -93,7 +93,7 @@ func (mg mongoMigrator) getAppliedMigrations(c *container.Container) (map[int64]
 	return applied, nil
 }
 
-func (mg mongoMigrator) beginTransaction(c *container.Container) transactionData {
+func (mg mongoMigrator) beginTransaction(c *container.Container) (transactionData, error) {
 	return mg.migrator.beginTransaction(c)
 }
 

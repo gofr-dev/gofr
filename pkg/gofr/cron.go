@@ -189,7 +189,8 @@ func (j *job) run(parent context.Context, cntnr *container.Container) {
 		Start(parent, j.name)
 	defer span.End()
 
-	// The request carries the span context so the logger gets this run's trace ID.
+	// The request carries the span context so the logger gets this run's trace ID. newContext
+	// boxes it, so a job calling Trace from its own goroutines does not race.
 	c := newContext(nil, noopRequest{ctx: ctx}, cntnr)
 
 	c.Infof("Starting cron job: %s", j.name)
@@ -281,6 +282,35 @@ func (e errParsing) Error() string {
 	}
 
 	return fmt.Sprintf("unable to parse %s", e.invalidPart)
+}
+
+// errReversedRange denotes a range in schedule whose start is greater than its end, which would never match.
+type errReversedRange struct {
+	start, end int
+	input      string
+}
+
+func (e errReversedRange) Error() string {
+	return fmt.Sprintf("range start %d is greater than end %d in %s", e.start, e.end, e.input)
+}
+
+// errInvalidStep denotes a step in schedule that is not greater than zero, which would never advance.
+type errInvalidStep struct {
+	input string
+}
+
+func (e errInvalidStep) Error() string {
+	return fmt.Sprintf("step must be greater than 0 in %s", e.input)
+}
+
+// errEmptyListValue denotes an empty value in a comma separated list in schedule, left by a leading, trailing or
+// doubled comma.
+type errEmptyListValue struct {
+	input string
+}
+
+func (e errEmptyListValue) Error() string {
+	return fmt.Sprintf("empty value in list in %s", e.input)
 }
 
 // noopRequest is a non-operating implementation of Request interface

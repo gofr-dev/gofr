@@ -94,6 +94,18 @@ func TestReplicaConfig_EmptyOverrideDoesNotFallBackToPrimary(t *testing.T) {
 	}
 }
 
+func TestReplicaConfig_InheritsPoolTimeLimits(t *testing.T) {
+	mockConfig := config.NewMockConfig(map[string]string{
+		"DB_CONN_MAX_LIFETIME":  "30m",
+		"DB_CONN_MAX_IDLE_TIME": "5m",
+	})
+
+	replicaCfg := newReplicaConfig(mockConfig, "localhost", "3307", "replica_user", "replica_pass")
+
+	assert.Equal(t, "30m", replicaCfg.Get("DB_CONN_MAX_LIFETIME"))
+	assert.Equal(t, "5m", replicaCfg.Get("DB_CONN_MAX_IDLE_TIME"))
+}
+
 func TestReplicaConfig_GetOrDefault(t *testing.T) {
 	mockConfig := config.NewMockConfig(map[string]string{})
 
@@ -244,6 +256,24 @@ func TestCreateReplicaConnection(t *testing.T) {
 			configs: map[string]string{
 				"DB_NAME":    filepath.Join(t.TempDir(), "replica.db"),
 				"DB_DIALECT": "sqlite",
+			},
+		},
+		{
+			// A primary on IAM auth (its connection comes from app.AddSQLDB) can have
+			// replicas with their own user and password; DB_AUTH must not skip them.
+			name: "initialized when the primary uses DB_AUTH=iam",
+			configs: map[string]string{
+				"DB_NAME":    filepath.Join(t.TempDir(), "replica-iam.db"),
+				"DB_DIALECT": "sqlite",
+				"DB_AUTH":    "iam",
+			},
+		},
+		{
+			name: "initialized when the primary uses DB_IAM_AUTH=true",
+			configs: map[string]string{
+				"DB_NAME":     filepath.Join(t.TempDir(), "replica-legacy.db"),
+				"DB_DIALECT":  "sqlite",
+				"DB_IAM_AUTH": "true",
 			},
 		},
 	}

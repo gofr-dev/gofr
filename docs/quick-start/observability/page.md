@@ -200,6 +200,48 @@ GoFr publishes metrics to port: _2121_ on _/metrics_ endpoint in Prometheus form
 
 ---
 
+- app_file_stats
+- histogram
+- Response time of file-store operations in microseconds, labeled by `type` (the operation), `provider` and `status` (`SUCCESS`, `ERROR`, or `NOT_FOUND` when the object does not exist)
+
+---
+
+- app_redis_pool_hits
+- gauge
+- Cumulative number of times a free connection was found in the Redis pool. Label: `hostname`.
+
+---
+
+- app_redis_pool_misses
+- gauge
+- Cumulative number of times no free connection was found in the Redis pool, so a new one was dialed. Label: `hostname`.
+
+---
+
+- app_redis_pool_timeouts
+- gauge
+- Cumulative number of times waiting for a Redis pool connection timed out. Label: `hostname`.
+
+---
+
+- app_redis_pool_stale_conns
+- gauge
+- Cumulative number of stale connections removed from the Redis pool. Label: `hostname`.
+
+---
+
+- app_redis_open_connections
+- gauge
+- Number of connections in the Redis pool. Label: `hostname`.
+
+---
+
+- app_redis_idle_connections
+- gauge
+- Number of idle connections in the Redis pool. Label: `hostname`.
+
+---
+
 - app_pubsub_publish_total_count
 - counter
 - Number of total publish operations
@@ -290,6 +332,8 @@ GoFr publishes metrics to port: _2121_ on _/metrics_ endpoint in Prometheus form
 
 {% /table %}
 
+The Redis pool metrics (`app_redis_pool_*`, `app_redis_open_connections`, `app_redis_idle_connections`) come from the primary Redis client only and are sampled every 10 seconds. The Redis Pub/Sub client (`PUBSUB_BACKEND=REDIS`) has its own connection pool, which is not covered. The hits, misses, timeouts and stale connections gauges hold cumulative totals since the client started, so graph them with `rate()` or `increase()`.
+
 For example: When running the application locally, we can access the /metrics endpoint on port 2121 from: {% new-tab-link title="http://localhost:2121/metrics" href="http://localhost:2121/metrics" /%}
 
 GoFr also supports creating {% new-tab-link newtab=false title="custom metrics" href="/docs/advanced-guide/publishing-custom-metrics" /%}.
@@ -324,7 +368,8 @@ first one, while registered routes keep their own series:
 METRICS_UNMATCHED_LIMIT=0
 ```
 
-At `0`, a route registered at `/` and static files are also recorded as `__unmatched__`.
+At `0`, static files are also recorded as `__unmatched__`. A route registered at `/` is a registered route and
+keeps its own series, with an empty `path` label.
 
 ### Example Dashboard
 
@@ -354,6 +399,14 @@ the intricate interactions between components.
 GoFr automatically exports traces for all requests and responses. GoFr uses
 {% new-tab-link title="OpenTelemetry" href="https://opentelemetry.io/docs/concepts/what-is-opentelemetry/" /%} , a popular tracing framework, to
 automatically add traces to all requests and responses.
+
+**HTTP Span Names:**
+
+Each HTTP request span is named after its method and the route template it matched, for example
+`GET /users/{id}`, and carries the same template in the `http.route` attribute. A request that matches no
+route, which GoFr answers with 404, is named after its method and `<unmatched>`, for example
+`GET <unmatched>`, with `http.route` set to `<unmatched>`, the same label the RBAC span uses. A route
+registered at `/` keeps `GET /`.
 
 **Automatic Correlation ID Propagation:**
 
