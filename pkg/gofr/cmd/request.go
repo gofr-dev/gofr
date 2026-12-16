@@ -17,11 +17,7 @@ type Request struct {
 	params map[string]string
 }
 
-const (
-	trueString    = "true"
-	helpFlagShort = "-h"
-	helpFlagLong  = "--help"
-)
+const trueString = "true"
 
 // TODO - use statement to parse the request to populate the flags and params.
 
@@ -79,7 +75,7 @@ func NewRequestWithOptions(args []string, valueOptions ...string) *Request {
 		case argsLen1:
 			// Support -t -a etc.
 			r.params[values[0]] = trueString
-			pending = valueOption(arg, values[0], valueOptions)
+			pending = valueOption(values[0], valueOptions)
 		case argsLen2:
 			// Support -a=b
 			r.params[values[0]] = values[1]
@@ -89,8 +85,8 @@ func NewRequestWithOptions(args []string, valueOptions ...string) *Request {
 	return &r
 }
 
-func valueOption(arg, name string, valueOptions []string) string {
-	if arg == helpFlagShort || arg == helpFlagLong || !slices.Contains(valueOptions, name) {
+func valueOption(name string, valueOptions []string) string {
+	if !slices.Contains(valueOptions, name) {
 		return ""
 	}
 

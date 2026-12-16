@@ -187,8 +187,6 @@ func TestRequest_ValueOptions(t *testing.T) {
 			[]string{"name"}, map[string]string{"name": "true", "5": "true"}},
 		{"value starting with a dash works with equals", []string{"greet", "--name=-5"},
 			[]string{"name"}, map[string]string{"name": "-5"}},
-		{"help flag never takes a value", []string{"greet", "-h", "Alice"},
-			[]string{"h"}, map[string]string{"h": "true"}},
 	}
 
 	for _, tc := range testCases {
