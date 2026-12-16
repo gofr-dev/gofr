@@ -74,7 +74,7 @@ func defineWrapperDelegationCases(t *testing.T) []wrapperDelegationCase {
 		{
 			name: "Publish forwards to the connection manager",
 			setupMocks: func(m *wrapperMocks) {
-				m.connManager.EXPECT().IsConnected().Return(true)
+				m.connManager.EXPECT().isConnected().Return(true)
 				m.connManager.EXPECT().Publish(gomock.Any(), "subject", []byte("payload"), gomock.Any()).Return(errPublishError)
 			},
 			call: func(w *PubSubWrapper) (any, error) {
@@ -86,9 +86,9 @@ func defineWrapperDelegationCases(t *testing.T) []wrapperDelegationCase {
 		{
 			name: "Subscribe forwards to the subscription manager",
 			setupMocks: func(m *wrapperMocks) {
-				m.connManager.EXPECT().IsConnected().Return(true)
-				m.connManager.EXPECT().JetStream().Return(m.jetStream, nil)
-				m.subManager.EXPECT().Subscribe(gomock.Any(), "topic", m.jetStream, gomock.Any(), gomock.Any(), gomock.Any()).
+				m.connManager.EXPECT().isConnected().Return(true)
+				m.connManager.EXPECT().jetStream().Return(m.jetStream, nil)
+				m.subManager.EXPECT().Subscribe(gomock.Any(), "topic", m.jetStream, gomock.Any(), gomock.Any()).
 					Return(msg, nil)
 			},
 			call: func(w *PubSubWrapper) (any, error) {
@@ -100,7 +100,7 @@ func defineWrapperDelegationCases(t *testing.T) []wrapperDelegationCase {
 		{
 			name: "Query forwards to the client",
 			setupMocks: func(m *wrapperMocks) {
-				m.connManager.EXPECT().IsConnected().Return(true)
+				m.connManager.EXPECT().isConnected().Return(true)
 			},
 			call: func(w *PubSubWrapper) (any, error) {
 				return w.Query(t.Context(), "")
@@ -111,7 +111,7 @@ func defineWrapperDelegationCases(t *testing.T) []wrapperDelegationCase {
 		{
 			name: "CreateTopic forwards to the stream manager",
 			setupMocks: func(m *wrapperMocks) {
-				m.connManager.EXPECT().IsConnected().Return(true)
+				m.connManager.EXPECT().isConnected().Return(true)
 				m.streamManager.EXPECT().CreateStream(gomock.Any(), &StreamConfig{Stream: "topic", Subjects: []string{"topic"}}).
 					Return(errCreateStream)
 			},
@@ -124,7 +124,7 @@ func defineWrapperDelegationCases(t *testing.T) []wrapperDelegationCase {
 		{
 			name: "DeleteTopic forwards to the stream manager",
 			setupMocks: func(m *wrapperMocks) {
-				m.connManager.EXPECT().IsConnected().Return(true)
+				m.connManager.EXPECT().isConnected().Return(true)
 				m.streamManager.EXPECT().DeleteStream(gomock.Any(), "topic").Return(errDeleteStream)
 			},
 			call: func(w *PubSubWrapper) (any, error) {
@@ -149,7 +149,7 @@ func defineWrapperDelegationCases(t *testing.T) []wrapperDelegationCase {
 			name: "Health forwards to the client",
 			setupMocks: func(m *wrapperMocks) {
 				m.connManager.EXPECT().Health().Return(datasource.Health{Status: datasource.StatusDown, Details: map[string]any{}})
-				m.connManager.EXPECT().JetStream().Return(nil, errJetStreamNotConfigured)
+				m.connManager.EXPECT().jetStream().Return(nil, errJetStreamNotConfigured)
 			},
 			call: func(w *PubSubWrapper) (any, error) {
 				return w.Health(), nil
@@ -226,7 +226,7 @@ func TestPubSubWrapper_Connect(t *testing.T) {
 				connManager.EXPECT().Health().Return(datasource.Health{Status: datasource.StatusDown})
 				client.connManager = connManager
 
-				connector := NewMockNATSConnector(ctrl)
+				connector := NewMockConnector(ctrl)
 				jsCreator := NewMockJetStreamCreator(ctrl)
 				conn := NewMockConnInterface(ctrl)
 
