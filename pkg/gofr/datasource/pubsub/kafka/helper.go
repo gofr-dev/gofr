@@ -292,12 +292,19 @@ func (*kafkaClient) parseQueryArgs(args ...any) (offSet int64, limit int) {
 }
 
 func (k *kafkaClient) createReader(topic string, offset int64) (*kafka.Reader, error) {
+	// Snapshot the dialer: a reconnect swaps it under connMu. It carries the SASL and
+	// TLS settings, without which the reader falls back to kafka.DefaultDialer.
+	k.connMu.RLock()
+	dialer := k.dialer
+	k.connMu.RUnlock()
+
 	reader := kafka.NewReader(kafka.ReaderConfig{
 		Brokers:     k.config.Brokers,
 		Topic:       topic,
 		Partition:   k.config.Partition,
 		MinBytes:    1,
 		MaxBytes:    defaultMaxBytes,
+		Dialer:      dialer,
 		StartOffset: kafka.FirstOffset,
 	})
 
