@@ -283,6 +283,11 @@ func (fw *failWriter) Close() error {
 	return fw.err
 }
 
+// Err returns the error, so that file.CommonFileSystem returns it from Create at once.
+func (fw *failWriter) Err() error {
+	return fw.err
+}
+
 // azureWriter implements io.WriteCloser for Azure File Storage.
 type azureWriter struct {
 	ctx        context.Context

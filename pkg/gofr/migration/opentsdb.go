@@ -140,7 +140,7 @@ func (om *openTSDBMigrator) getAppliedMigrations(c *container.Container) (map[in
 }
 
 // beginTransaction delegates to base migrator.
-func (om *openTSDBMigrator) beginTransaction(c *container.Container) transactionData {
+func (om *openTSDBMigrator) beginTransaction(c *container.Container) (transactionData, error) {
 	return om.migrator.beginTransaction(c)
 }
 
