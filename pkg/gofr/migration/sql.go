@@ -161,21 +161,27 @@ func insertMigrationRecord(tx *gofrSql.Tx, query string, version int64, startTim
 	return err
 }
 
-func (d sqlMigrator) beginTransaction(c *container.Container) transactionData {
+func (d sqlMigrator) beginTransaction(c *container.Container) (transactionData, error) {
 	sqlTx, err := c.SQL.Begin()
 	if err != nil {
-		c.Errorf("unable to begin transaction: %v", err)
-
-		return transactionData{}
+		return transactionData{}, fmt.Errorf("begin SQL transaction: %w", err)
 	}
 
-	cmt := d.migrator.beginTransaction(c)
+	cmt, err := d.migrator.beginTransaction(c)
+	if err != nil {
+		// A migrator further in the chain failed after this transaction was opened: release it.
+		if rbErr := sqlTx.Rollback(); rbErr != nil {
+			c.Errorf("unable to rollback SQL transaction: %v", rbErr)
+		}
+
+		return transactionData{}, err
+	}
 
 	cmt.SQLTx = sqlTx
 
 	c.Debug("SQL Transaction begin successful")
 
-	return cmt
+	return cmt, nil
 }
 
 func (d sqlMigrator) rollback(c *container.Container, data *transactionData) {

@@ -24,6 +24,9 @@ type authMethod int
 
 const userRole authMethod = 4
 
+// unknownRouteLabel is the route the RBAC span reports for a request no route matched, or that
+// GoFr's 404 catch-all served. The HTTP tracer span uses the same label for the catch-all
+// (middleware.unmatchedRouteLabel); a test in each package pins the literal.
 const unknownRouteLabel = "<unmatched>"
 
 // matchedRouteLabel returns the route template the router matched for r, which is what http.route
