@@ -27,8 +27,17 @@ func (a *App) OverrideWebsocketUpgrader(wsUpgrader websocket.Upgrader) {
 // WebSocket registers a handler function for a WebSocket route. This method allows you to define a route handler for
 // WebSocket connections. It internally handles the WebSocket handshake and provides a `websocket.Connection` object
 // within the handler context. User can access the underlying WebSocket connection using `ctx.GetWebsocketConnection()`.
+//
+// The route is marked as a WebSocket route during server setup, and only such a route is ever
+// upgraded to a WebSocket connection: an Upgrade header sent to any other route is ignored and
+// the request is served as plain HTTP. Upgrading every route leaked the hijacked connection —
+// no handler ever closed it — so repeated upgrade requests to an ordinary route exhausted file
+// descriptors (gofr#4635).
 func (a *App) WebSocket(route string, handler Handler) {
-	a.GET(route, func(ctx *Context) (any, error) {
+	a.registeringWebSocket = true
+	defer func() { a.registeringWebSocket = false }()
+
+	a.add("GET", route, func(ctx *Context) (any, error) {
 		connID, ok := ctx.Request.Context().Value(websocket.WSConnectionKey).(string)
 		if !ok {
 			// The request never went through the WebSocket upgrade middleware
@@ -44,14 +53,13 @@ func (a *App) WebSocket(route string, handler Handler) {
 
 		ctx.Request = conn
 
-		// The parent must be ctx.Context (the embedded context.Context), not ctx
-		// itself: ctx is a *Context, so passing ctx here would make the value
-		// context's parent be ctx, whose .Context field is the very value context
-		// being constructed. Any walk of the parent chain other than the lucky
+		// The parent must be ctx.currentContext(), not ctx nor ctx.Context: both
+		// forward to the context being set here, so the value context's parent
+		// would be itself. Any walk of the parent chain other than the lucky
 		// first lookup (e.g. .Done(), or a .Value() for any other key) would then
 		// recurse into itself forever -- an unrecoverable stack overflow, since
 		// recover() cannot catch a fatal error.
-		ctx.Context = context.WithValue(ctx.Context, websocket.WSConnectionKey, conn)
+		ctx.setContext(context.WithValue(ctx.currentContext(), websocket.WSConnectionKey, conn))
 
 		defer a.httpServer.ws.CloseConnection(connID)
 
