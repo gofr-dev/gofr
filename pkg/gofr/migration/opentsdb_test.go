@@ -245,7 +245,7 @@ func getFilePermissionTestCases() []struct {
 				err = os.Chmod(dir, 0555) // Read and execute only
 				require.NoError(t, err)
 			},
-			expectedErr:     "failed to create migration file",
+			expectedErr:     "failed to create temporary file",
 			shouldFileExist: false,
 			cleanupFunc: func(_ *testing.T, filePath string) {
 				// Restore permissions for cleanup
