@@ -50,6 +50,7 @@ type fakeProvider struct {
 	signedURLError             error
 	lastOpts                   *file.FileOptions
 	returnNilWriter            bool
+	writerErr                  error
 }
 
 func (*fakeProvider) Connect(_ context.Context) error {
@@ -86,8 +87,20 @@ func (f *fakeProvider) NewWriterWithOptions(_ context.Context, _ string, opts *f
 		return nil
 	}
 
+	if f.writerErr != nil {
+		return &errWriteCloser{err: f.writerErr}
+	}
+
 	return &nopWriteCloser{}
 }
+
+// errWriteCloser is a writer that could not start, like a provider's failWriter: Write,
+// Close and Err return err.
+type errWriteCloser struct{ err error }
+
+func (w *errWriteCloser) Write([]byte) (int, error) { return 0, w.err }
+func (w *errWriteCloser) Close() error              { return w.err }
+func (w *errWriteCloser) Err() error                { return w.err }
 
 func (f *fakeProvider) SignedURL(_ context.Context, _ string, _ time.Duration, _ *file.FileOptions) (string, error) {
 	f.calledSignedURL = true
@@ -170,5 +183,25 @@ func TestCreateWithOptions_NilWriterReturnsError(t *testing.T) {
 	_, err := cfs.CreateWithOptions(context.Background(), "obj", nil)
 	if err == nil {
 		t.Fatal("expected error when NewWriterWithOptions returns nil, got nil")
+	}
+}
+
+// A metadata writer that cannot start makes CreateWithOptions return its error, together
+// with a file whose Write returns it too (#3146).
+func TestCreateWithOptions_WriterStartErrorReturnsError(t *testing.T) {
+	fp := &fakeProvider{writerErr: errNotImplemented}
+	cfs := &file.CommonFileSystem{Provider: fp, Location: "b", ProviderName: "FAKE"}
+
+	f, err := cfs.CreateWithOptions(context.Background(), "obj", &file.FileOptions{ContentType: "text/plain"})
+	if !errors.Is(err, errNotImplemented) {
+		t.Fatalf("expected %v, got %v", errNotImplemented, err)
+	}
+
+	if f == nil {
+		t.Fatal("expected a non-nil file alongside the error")
+	}
+
+	if _, writeErr := f.Write([]byte("x")); !errors.Is(writeErr, errNotImplemented) {
+		t.Fatalf("expected Write to return %v, got %v", errNotImplemented, writeErr)
 	}
 }

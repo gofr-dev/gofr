@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"strings"
@@ -344,13 +345,21 @@ func (c *CommonFileSystem) Stat(name string) (FileInfo, error) {
 		prefix += "/"
 	}
 
-	objects, _, listErr := c.Provider.ListDir(ctx, prefix)
+	objects, prefixes, listErr := c.Provider.ListDir(ctx, prefix)
 	if listErr != nil {
+		st = missingStatus(listErr)
 		msg = fmt.Sprintf("failed to stat %q: %v", name, listErr)
+
 		return nil, listErr
 	}
 
-	if len(objects) > 0 {
+	// A prefix holding only subfolders lists no objects, just their prefixes.
+	if len(objects) > 0 || len(prefixes) > 0 {
+		var lastModified time.Time
+		if len(objects) > 0 {
+			lastModified = objects[0].LastModified
+		}
+
 		st = StatusSuccess
 		msg = fmt.Sprintf("Stat %q successful (directory)", name)
 
@@ -358,14 +367,28 @@ func (c *CommonFileSystem) Stat(name string) (FileInfo, error) {
 			name:         name,
 			size:         0,
 			contentType:  dirContentType,
-			lastModified: objects[0].LastModified,
+			lastModified: lastModified,
 			isDir:        true,
 		}, nil
 	}
 
-	msg = fmt.Sprintf("file or directory %q not found", name)
+	st = missingStatus(err)
+	msg = fmt.Sprintf("file or directory %q not found: %v", name, err)
 
 	return nil, ErrFileNotFound
+}
+
+// statusNotFound marks an operation on an object that does not exist, so a miss is not counted as a failure.
+const statusNotFound = "NOT_FOUND"
+
+// missingStatus labels a failed lookup NOT_FOUND when the provider reported the object missing,
+// so dashboards don't count misses as failures; any other error stays ERROR.
+func missingStatus(err error) string {
+	if errors.Is(err, os.ErrNotExist) {
+		return statusNotFound
+	}
+
+	return StatusError
 }
 
 // ChDir is not supported for cloud storage (no concept of "current directory").
@@ -394,6 +417,10 @@ func (c *CommonFileSystem) Getwd() (string, error) {
 // ============= File Operations (NEW) =============
 
 // Create creates a new file for writing.
+//
+// If the provider cannot start the write, Create returns the error together with a
+// non-nil File whose Write and Close return it too, so code that ignores the error does
+// not dereference a nil File.
 func (c *CommonFileSystem) Create(name string) (File, error) {
 	var msg string
 
@@ -402,22 +429,38 @@ func (c *CommonFileSystem) Create(name string) (File, error) {
 
 	defer c.Observe(OpCreate, startTime, &st, &msg)
 
-	ctx := context.Background()
+	writer := c.Provider.NewWriter(context.Background(), name)
+	if writer == nil {
+		msg = "failed to create writer"
+		return nil, errWriterNil
+	}
 
-	// Create writer
-	writer := c.Provider.NewWriter(ctx, name)
+	f := NewCommonFileWriter(c.Provider, name, writer, c.Logger, c.Metrics, c.Location)
+
+	if err := writerStartError(writer); err != nil {
+		msg = fmt.Sprintf("failed to create %q: %v", name, err)
+		return f, err
+	}
 
 	st = StatusSuccess
 	msg = fmt.Sprintf("Created %q for writing", name)
 
-	return NewCommonFileWriter(
-		c.Provider,
-		name,
-		writer,
-		c.Logger,
-		c.Metrics,
-		c.Location,
-	), nil
+	return f, nil
+}
+
+// writerStartError returns the error that a writer from StorageProvider.NewWriter or
+// MetadataWriter.NewWriterWithOptions reports through an Err method, or nil.
+//
+// NewWriter returns no error, so a provider that cannot start a write (an empty object
+// name, a failed connection, no permission) returns a writer whose Write and Close fail.
+// Such a writer can also implement Err() error, so that Create and the other write opens
+// return the error at once.
+func writerStartError(w io.Writer) error {
+	if ew, ok := w.(interface{ Err() error }); ok {
+		return ew.Err()
+	}
+
+	return nil
 }
 
 // Open opens a file for reading.
@@ -434,7 +477,17 @@ func (c *CommonFileSystem) Open(name string) (File, error) {
 	// Get metadata first (efficient HEAD request)
 	info, err := c.Provider.StatObject(ctx, name)
 	if err != nil {
+		st = missingStatus(err)
+
+		// Only a missing object is ErrFileNotFound; any other error (a store that has not
+		// connected, a denied request) is returned as is so it is not mistaken for one.
+		if st != statusNotFound {
+			msg = fmt.Sprintf("failed to open %q: %v", name, err)
+			return nil, err
+		}
+
 		msg = fmt.Sprintf("file %q not found: %v", name, err)
+
 		return nil, ErrFileNotFound
 	}
 
@@ -472,7 +525,10 @@ func (c *CommonFileSystem) OpenFile(name string, flag int, perm os.FileMode) (Fi
 	file, err := c.tryOpenStrategies(name, flag, perm)
 	if err != nil {
 		msg = fmt.Sprintf("failed to open %q: %v", name, err)
-		return nil, err
+
+		// A write open that could not start returns a non-nil file along with the
+		// error, as Create does. Every other failure returns a nil file.
+		return file, err
 	}
 
 	st = StatusSuccess
@@ -670,10 +726,17 @@ func (c *CommonFileSystem) CreateWithOptions(ctx context.Context, name string, o
 			return nil, errWriterNil
 		}
 
+		f := NewCommonFileWriter(c.Provider, name, writer, c.Logger, c.Metrics, c.Location)
+
+		if err := writerStartError(writer); err != nil {
+			msg = fmt.Sprintf("failed to create %q: %v", name, err)
+			return f, err
+		}
+
 		st = StatusSuccess
 		msg = fmt.Sprintf("Created %q with metadata", name)
 
-		return NewCommonFileWriter(c.Provider, name, writer, c.Logger, c.Metrics, c.Location), nil
+		return f, nil
 	}
 
 	// Fallback: provider doesn't support metadata. Warn because the caller explicitly
@@ -688,11 +751,18 @@ func (c *CommonFileSystem) CreateWithOptions(ctx context.Context, name string, o
 		return nil, errWriterNil
 	}
 
+	f := NewCommonFileWriter(c.Provider, name, writer, c.Logger, c.Metrics, c.Location)
+
+	if err := writerStartError(writer); err != nil {
+		msg = fmt.Sprintf("failed to create %q: %v", name, err)
+		return f, err
+	}
+
 	st = StatusSuccess
 
 	msg = fmt.Sprintf("Created %q (metadata not supported)", name)
 
-	return NewCommonFileWriter(c.Provider, name, writer, c.Logger, c.Metrics, c.Location), nil
+	return f, nil
 }
 
 // GenerateSignedURL produces a time-limited pre-signed URL for the named object.

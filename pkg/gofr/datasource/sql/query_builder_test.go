@@ -117,6 +117,49 @@ func Test_InsertQuery_Error(t *testing.T) {
 	}
 }
 
+// Test_QueryBuilders_AllDialects pins #4577: the builders AddRESTHandlers uses must emit
+// PostgreSQL syntax for every dialect on the postgres driver, not only "postgres".
+func Test_QueryBuilders_AllDialects(t *testing.T) {
+	const (
+		pgInsert   = `INSERT INTO "user" ("id", "name") VALUES ($1, $2)`
+		pgSelect   = `SELECT * FROM "user"`
+		pgSelectBy = `SELECT * FROM "user" WHERE "id"=$1`
+		pgUpdate   = `UPDATE "user" SET "name"=$1 WHERE "id"=$2`
+		pgDelete   = `DELETE FROM "user" WHERE "id"=$1`
+
+		myInsert   = "INSERT INTO `user` (`id`, `name`) VALUES (?, ?)"
+		mySelect   = "SELECT * FROM `user`"
+		mySelectBy = "SELECT * FROM `user` WHERE `id`=?"
+		myUpdate   = "UPDATE `user` SET `name`=? WHERE `id`=?"
+		myDelete   = "DELETE FROM `user` WHERE `id`=?"
+	)
+
+	tests := []struct {
+		dialect                                       string
+		insert, selectAll, selectBy, update, deleteBy string
+	}{
+		{dialectPostgres, pgInsert, pgSelect, pgSelectBy, pgUpdate, pgDelete},
+		{supabaseDialect, pgInsert, pgSelect, pgSelectBy, pgUpdate, pgDelete},
+		{cockroachDB, pgInsert, pgSelect, pgSelectBy, pgUpdate, pgDelete},
+		{dialectMysql, myInsert, mySelect, mySelectBy, myUpdate, myDelete},
+		{sqlite, myInsert, mySelect, mySelectBy, myUpdate, myDelete},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.dialect, func(t *testing.T) {
+			insert, err := InsertQuery(tc.dialect, "user", []string{"id", "name"}, []any{1, "a"},
+				map[string]FieldConstraints{})
+			require.NoError(t, err)
+
+			assert.Equal(t, tc.insert, insert)
+			assert.Equal(t, tc.selectAll, SelectQuery(tc.dialect, "user"))
+			assert.Equal(t, tc.selectBy, SelectByQuery(tc.dialect, "user", "id"))
+			assert.Equal(t, tc.update, UpdateByQuery(tc.dialect, "user", []string{"name"}, "id"))
+			assert.Equal(t, tc.deleteBy, DeleteByQuery(tc.dialect, "user", "id"))
+		})
+	}
+}
+
 func Test_SelectQuery(t *testing.T) {
 	tableName := "user"
 	tests := []struct {
