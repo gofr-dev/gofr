@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/gorilla/mux"
 )
@@ -126,6 +127,17 @@ var (
 type Request struct {
 	req        *http.Request
 	pathParams map[string]string
+	logger     warnLogger
+}
+
+// warnLogger is the part of the GoFr logger that Request uses.
+type warnLogger interface {
+	Warnf(format string, args ...any)
+}
+
+// SetLogger sets the logger Bind reports deprecation warnings to. Without one, no warning is logged.
+func (r *Request) SetLogger(l warnLogger) {
+	r.logger = l
 }
 
 // NewRequest creates a new GoFr Request instance from the given http.Request.
@@ -313,9 +325,8 @@ func (r *Request) bindForm(ptr any, isMultipart bool) error {
 			return err
 		}
 
-		// PostForm holds only the body fields. Form would add the URL query parameters,
-		// which the multipart and JSON binders do not read.
-		fd = formData{fields: r.req.PostForm}
+		// Form holds the body fields followed by the URL query parameters. Binding the latter is deprecated.
+		fd = formData{fields: r.req.Form, onBind: r.warnIfBoundFromQuery}
 	}
 
 	ok, err := fd.mapStruct(ptrVal, nil)
@@ -332,6 +343,38 @@ func (r *Request) bindForm(ptr any, isMultipart bool) error {
 	}
 
 	return nil
+}
+
+// warnedQueryFields records the route and field pairs already warned about. It is bounded by the
+// registered routes and the fields of the structs they bind.
+//
+//nolint:gochecknoglobals // "once per process" state for the deprecation warning.
+var warnedQueryFields sync.Map
+
+type queryField struct {
+	method, route, field string
+}
+
+// warnIfBoundFromQuery logs, once per route and field, that a urlencoded form field was bound from the
+// URL query because the body does not carry it.
+func (r *Request) warnIfBoundFromQuery(field string) {
+	if _, inBody := r.req.PostForm[field]; inBody || r.logger == nil {
+		return
+	}
+
+	// The route template, not the URL path, so that path parameters do not each count as a new route.
+	var route string
+
+	if current := mux.CurrentRoute(r.req); current != nil {
+		route, _ = current.GetPathTemplate()
+	}
+
+	if _, warned := warnedQueryFields.LoadOrStore(queryField{r.req.Method, route, field}, struct{}{}); warned {
+		return
+	}
+
+	r.logger.Warnf("form field %q was bound from the URL query on %s %s; this is deprecated and will stop "+
+		"in a future major release; send it in the request body", field, r.req.Method, route)
 }
 
 // bindBinary handles binding for binary/octet-stream content type.

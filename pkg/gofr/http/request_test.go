@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -894,7 +895,7 @@ func TestRequest_Char_BindFormURLEncoded(t *testing.T) {
 }
 
 // TestRequest_Char_BindFormURLEncodedErrors pins the form-urlencoded failure
-// modes, and that query parameters are not bound.
+// modes and the query-string leak.
 func TestRequest_Char_BindFormURLEncodedErrors(t *testing.T) {
 	type target struct {
 		Name string
@@ -924,16 +925,17 @@ func TestRequest_Char_BindFormURLEncodedErrors(t *testing.T) {
 		assert.Equal(t, `invalid URL escape "%zz"`, err.Error())
 	})
 
-	// ParseForm merges the URL query into r.Form, so binding reads r.PostForm: a
-	// client cannot set a body-bound field through the URL.
-	t.Run("query-string-is-not-bound", func(t *testing.T) {
+	// SHARP EDGE (pinned as-is): ParseForm merges the URL query into r.Form, so
+	// a query parameter can populate a body-bound field. A client can therefore
+	// set form fields via the URL even when the body does not mention them.
+	t.Run("query-string-leaks-into-form-binding", func(t *testing.T) {
 		req := newCharRequest(t, "/x?Age=99",
 			"application/x-www-form-urlencoded", "Name=alice")
 
 		var got target
 
 		require.NoError(t, req.Bind(&got))
-		assert.Equal(t, target{Name: "alice"}, got)
+		assert.Equal(t, target{Name: "alice", Age: 99}, got)
 	})
 
 	// The raw strconv error is surfaced verbatim to the handler: it names no
@@ -1269,18 +1271,42 @@ func TestRequest_Bind_TypedNilPointer(t *testing.T) {
 	}
 }
 
-func TestBind_FormURLEncodedIgnoresQueryParameters(t *testing.T) {
+type warnRecorder struct {
+	messages []string
+}
+
+func (w *warnRecorder) Warnf(format string, args ...any) {
+	w.messages = append(w.messages, fmt.Sprintf(format, args...))
+}
+
+func TestBind_FormURLEncodedWarnsOnQueryBoundFields(t *testing.T) {
 	type user struct {
 		Name  string `form:"name"`
 		Admin bool   `form:"admin"`
 	}
 
-	r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/users?admin=true&name=eve",
-		strings.NewReader("name=bob"))
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	warnedQueryFields.Clear()
 
-	var got user
+	logs := &warnRecorder{}
+	router := mux.NewRouter()
+	router.HandleFunc("/users/{id}", func(_ http.ResponseWriter, r *http.Request) {
+		req := NewRequest(r)
+		req.SetLogger(logs)
 
-	require.NoError(t, NewRequest(r).Bind(&got))
-	assert.Equal(t, user{Name: "bob"}, got)
+		var got user
+
+		assert.NoError(t, req.Bind(&got))
+		assert.Equal(t, user{Name: "bob", Admin: true}, got)
+	})
+
+	// name is in both places, so the body wins and only admin comes from the query.
+	for _, path := range []string{"/users/1?admin=true&name=eve", "/users/2?admin=true"} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader("name=bob"))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+		router.ServeHTTP(httptest.NewRecorder(), r)
+	}
+
+	assert.Equal(t, []string{`form field "admin" was bound from the URL query on POST /users/{id}; ` +
+		`this is deprecated and will stop in a future major release; send it in the request body`}, logs.messages)
 }
