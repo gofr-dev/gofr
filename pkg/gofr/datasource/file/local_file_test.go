@@ -60,7 +60,7 @@ func TestLocalFile_ObservesEachOperation(t *testing.T) {
 
 	metrics.EXPECT().NewHistogram(AppFileStats, gomock.Any(), gomock.Any()).AnyTimes()
 	metrics.EXPECT().RecordHistogram(gomock.Any(), AppFileStats, gomock.Any(),
-		"type", OpRead, "status", "SUCCESS", "provider", "FILE").Times(2)
+		"type", OpRead, "status", "SUCCESS", "provider", "FILE", "bucket", "local").Times(2)
 	metrics.EXPECT().RecordHistogram(gomock.Any(), AppFileStats, gomock.Any(), gomock.Any()).AnyTimes()
 
 	fs := NewLocalFileSystem(logger)

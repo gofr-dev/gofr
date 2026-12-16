@@ -301,6 +301,7 @@ func TestAzureFileSystem_Observe_ProviderName(t *testing.T) {
 		"type", gomock.Any(), // operation type
 		"status", gomock.Any(), // status
 		"provider", "Azure", // provider name should be "Azure"
+		"bucket", "testshare",
 	)
 
 	// Expect Debug to be called with OperationLog containing "Azure" as provider
