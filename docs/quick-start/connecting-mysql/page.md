@@ -107,6 +107,8 @@ DB_TLS_CLIENT_KEY=/path/to/client-key.pem
 
 ## PostgreSQL
 
+GoFr connects to PostgreSQL through the `lib/pq` driver. To use the `jackc/pgx` driver instead, with the same configuration, see [pgx](/docs/datasources/pgx).
+
 ### Setup
 
 Users can run PostgreSQL and create a database locally using the following Docker command:
@@ -313,6 +315,8 @@ This feature automatically routes requests to the **primary database** or **read
     -   Write operations (`POST`, `PUT`, `PATCH`, `DELETE`) → Primary
     -   Read operations (`GET`, `HEAD`, `OPTIONS`) → Replicas
 - **Route Configuration**: Force specific routes to always use the primary database for strong consistency
+- **Transactions**: `Begin` and `BeginTxContext` always run on the primary, including read-only transactions
+  (`&sql.TxOptions{ReadOnly: true}`), so a transaction always sees the latest writes
 
 ### Installation
 

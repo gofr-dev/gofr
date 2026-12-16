@@ -21,11 +21,23 @@ const (
 	DOLLAR
 )
 
-func bindType(dialect string) BindVarType {
+// isPostgresFamily reports whether dialect runs on the postgres driver against a
+// PostgreSQL-protocol server, and so takes PostgreSQL syntax: double-quoted
+// identifiers and $N placeholders.
+func isPostgresFamily(dialect string) bool {
 	switch dialect {
-	case dialectMysql:
+	case dialectPostgres, supabaseDialect, cockroachDB:
+		return true
+	default:
+		return false
+	}
+}
+
+func bindType(dialect string) BindVarType {
+	switch {
+	case dialect == dialectMysql:
 		return QUESTION
-	case dialectPostgres:
+	case isPostgresFamily(dialect):
 		return DOLLAR
 	default:
 		return UNKNOWN
@@ -40,7 +52,7 @@ func bindVar(dialect string, position int) string {
 	return "?"
 }
 func quote(dialect string) string {
-	if dialectPostgres == dialect {
+	if isPostgresFamily(dialect) {
 		return quoteDouble
 	}
 

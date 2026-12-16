@@ -22,6 +22,7 @@ import (
 	"github.com/jlaffaye/ftp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gofr.dev/pkg/gofr/datasource/file"
 )
 
 var (
@@ -348,6 +349,17 @@ func TestFailWriter_Close(t *testing.T) {
 	err := fw.Close()
 
 	require.ErrorIs(t, err, errTestGeneric)
+}
+
+// A write that cannot start is reported by Create itself, not only by the returned file's
+// Write and Close (#3146).
+func TestCreate_WriterStartErrorReturnsError(t *testing.T) {
+	fs := &file.CommonFileSystem{Provider: &storageAdapter{}}
+
+	f, err := fs.Create("")
+	require.ErrorIs(t, err, errEmptyObjectName)
+	require.NotNil(t, f)
+	require.ErrorIs(t, f.Close(), errEmptyObjectName)
 }
 
 // DeleteObject Tests
