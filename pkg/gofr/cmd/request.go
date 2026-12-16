@@ -27,8 +27,14 @@ const (
 
 // NewRequest creates a Request from a list of arguments. This way we can simulate running a command without actually
 // doing it. It makes the code more testable this way.
-// Options named in valueOptions take the next argument as their value, so "--name Alice" sets name to "Alice".
-func NewRequest(args []string, valueOptions ...string) *Request {
+func NewRequest(args []string) *Request {
+	return NewRequestWithOptions(args)
+}
+
+// NewRequestWithOptions creates a Request like NewRequest, except that options named in valueOptions take the
+// next argument as their value, so "--name Alice" sets name to "Alice". A value that starts with "-" must use
+// the "--name=-5" form, because "--name -5" reads "-5" as another option.
+func NewRequestWithOptions(args []string, valueOptions ...string) *Request {
 	r := Request{
 		flags:  make(map[string]bool),
 		params: make(map[string]string),

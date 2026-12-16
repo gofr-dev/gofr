@@ -56,7 +56,7 @@ func (cmd *cmd) Run(c *container.Container) bool {
 	}
 
 	responder := &cmd2.Responder{}
-	ctx := newCMDContext(responder, cmd2.NewRequest(args, valueOptions...), c, cmd.out)
+	ctx := newCMDContext(responder, cmd2.NewRequestWithOptions(args, valueOptions...), c, cmd.out)
 
 	commandForError := getCommandForError(subCommand, firstArg)
 
