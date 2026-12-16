@@ -30,7 +30,10 @@ const (
 	defaultTimeoutSec  = 30
 )
 
-var errReplicaFailedNoFallback = errors.New("replica query failed and fallback disabled")
+var (
+	errReplicaFailedNoFallback   = errors.New("replica query failed and fallback disabled")
+	errBeginTxContextUnsupported = errors.New("primary datasource does not support BeginTxContext; it needs gofr.dev v1.65.0 or later")
+)
 
 type contextKey string
 
@@ -477,6 +480,26 @@ func (r *Resolver) Begin() (*gofrSQL.Tx, error) {
 	r.stats.totalQueries.Add(1)
 
 	return r.primary.Begin()
+}
+
+// txContextBeginner is the BeginTxContext method of *gofrSQL.DB (gofr.dev v1.65.0 and later).
+// container.DB does not declare it yet, so the primary is checked against this interface.
+type txContextBeginner interface {
+	BeginTxContext(ctx context.Context, opts *sql.TxOptions) (*gofrSQL.Tx, error)
+}
+
+// BeginTxContext always routes to primary, read-only transactions included, so a transaction
+// always sees the latest writes. ctx and opts reach the primary unchanged: if ctx is canceled
+// before Commit, database/sql rolls the transaction back.
+func (r *Resolver) BeginTxContext(ctx context.Context, opts *sql.TxOptions) (*gofrSQL.Tx, error) {
+	primary, ok := r.primary.(txContextBeginner)
+	if !ok {
+		return nil, fmt.Errorf("%w: primary is %T", errBeginTxContextUnsupported, r.primary)
+	}
+
+	r.stats.totalQueries.Add(1)
+
+	return primary.BeginTxContext(ctx, opts)
 }
 
 // Dialect returns the database dialect.
