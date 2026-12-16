@@ -182,7 +182,8 @@ func Test_SurrealCommitMigration(t *testing.T) {
 func Test_SurrealBeginTransaction(t *testing.T) {
 	logs := testutil.StdoutOutputForFunc(func() {
 		migratorWithSurreal, _, mockContainer := surrealSetup(t)
-		migratorWithSurreal.beginTransaction(mockContainer)
+		_, err := migratorWithSurreal.beginTransaction(mockContainer)
+		require.NoError(t, err)
 	})
 
 	assert.Contains(t, logs, "surrealDB migrator begin successfully")

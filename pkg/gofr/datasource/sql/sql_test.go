@@ -157,6 +157,44 @@ func TestNewSQL_DialectLogs(t *testing.T) {
 	}
 }
 
+// NewSQL opens whatever connection its config describes and ignores DB_AUTH: the
+// container decides whether to call it. dbresolver calls NewSQL for each replica with
+// the app's config, so a replica with its own user and password must still open when
+// the primary uses DB_AUTH=iam.
+func TestNewSQL_IgnoresDBAuth(t *testing.T) {
+	testCases := []struct {
+		desc      string
+		auth      string
+		legacyIAM string
+	}{
+		{desc: "iam", auth: "iam"},
+		{desc: "legacy flag", legacyIAM: "true"},
+		{desc: "unknown value", auth: "token"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			conf := map[string]string{
+				"DB_DIALECT":  sqlite,
+				"DB_NAME":     filepath.Join(t.TempDir(), "t.db"),
+				"DB_AUTH":     tc.auth,
+				"DB_IAM_AUTH": tc.legacyIAM,
+			}
+
+			var db *DB
+
+			testutil.StderrOutputForFunc(func() {
+				testutil.StdoutOutputForFunc(func() {
+					db = NewSQL(config.NewMockConfig(conf), logging.NewLogger(logging.DEBUG), newConnectorMetrics(t))
+				})
+			})
+
+			require.NotNil(t, db)
+			require.NoError(t, db.Close())
+		})
+	}
+}
+
 func TestNewSQL_GetDBDialect(t *testing.T) {
 	ctrl := gomock.NewController(t)
 
@@ -267,6 +305,40 @@ func TestSQL_ConfigCases(t *testing.T) {
 		configs := getDBConfig(mockConfig)
 
 		assert.Equal(t, expectedConfig, configs)
+	}
+}
+
+func TestGetConnDuration(t *testing.T) {
+	testCases := []struct {
+		desc     string
+		value    string
+		want     time.Duration
+		wantWarn bool
+	}{
+		{desc: "unset means no limit", value: "", want: 0},
+		{desc: "zero means no limit", value: "0", want: 0},
+		{desc: "minutes", value: "30m", want: 30 * time.Minute},
+		{desc: "padded value", value: " 1h30m ", want: 90 * time.Minute},
+		{desc: "negative is ignored", value: "-5m", want: 0, wantWarn: true},
+		{desc: "missing unit is ignored", value: "30", want: 0, wantWarn: true},
+		{desc: "garbage is ignored", value: "soon", want: 0, wantWarn: true},
+		{desc: "under one second is applied with a warning", value: "1ns", want: time.Nanosecond, wantWarn: true},
+		{desc: "one second has no warning", value: "1s", want: time.Second},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			var got time.Duration
+
+			out := testutil.StdoutOutputForFunc(func() {
+				got = getConnDuration("DB_CONN_MAX_LIFETIME",
+					config.NewMockConfig(map[string]string{"DB_CONN_MAX_LIFETIME": tc.value}),
+					logging.NewMockLogger(logging.WARN))
+			})
+
+			assert.Equal(t, tc.want, got)
+			assert.Equal(t, tc.wantWarn, strings.Contains(out, "DB_CONN_MAX_LIFETIME"))
+		})
 	}
 }
 
@@ -1469,12 +1541,13 @@ func TestNewSQL_TLSRegistrationFailure(t *testing.T) {
 			expLogs: []string{"failed to register MySQL TLS config"},
 		},
 		{
-			desc: "empty host name is logged before tls failure",
+			desc: "empty host name is warned about before tls failure",
 			configs: map[string]string{
 				"DB_DIALECT":  dialectMysql,
 				"DB_SSL_MODE": sslModeVerifyFull,
 			},
-			expLogs: []string{"connection to mysql failed: host name is empty.", "failed to register MySQL TLS config"},
+			expLogs: []string{"DB_HOST is not set, connecting to the mysql database on the local machine",
+				"failed to register MySQL TLS config"},
 		},
 	}
 
@@ -1484,15 +1557,112 @@ func TestNewSQL_TLSRegistrationFailure(t *testing.T) {
 
 			var db *DB
 
-			logs := testutil.StderrOutputForFunc(func() {
-				db = NewSQL(config.NewMockConfig(tc.configs), logging.NewMockLogger(logging.DEBUG), NewMockMetrics(gomock.NewController(t)))
+			var errLogs string
+
+			infoLogs := testutil.StdoutOutputForFunc(func() {
+				errLogs = testutil.StderrOutputForFunc(func() {
+					db = NewSQL(config.NewMockConfig(tc.configs), logging.NewMockLogger(logging.DEBUG),
+						NewMockMetrics(gomock.NewController(t)))
+				})
 			})
+
+			logs := infoLogs + errLogs
 
 			assert.Nil(t, db)
 
 			for _, l := range tc.expLogs {
 				assert.Contains(t, logs, l)
 			}
+		})
+	}
+}
+
+// TestNewSQL_EmptyHostConnectsLocally pins the v1.65.0 behavior restored after #4679: a
+// networked dialect with no DB_HOST still builds its DSN and opens a pool against the local
+// machine, and the only startup signal is a WARN. DB_PORT points at a closed port so the
+// test never reaches a real local database.
+func TestNewSQL_EmptyHostConnectsLocally(t *testing.T) {
+	for _, dialect := range []string{dialectMysql, dialectPostgres, cockroachDB, supabaseDialect} {
+		t.Run(dialect, func(t *testing.T) {
+			configs := map[string]string{"DB_DIALECT": dialect, "DB_USER": "gofr", "DB_NAME": "gofr", "DB_PORT": "1"}
+
+			// The returned pool pushes its stats in the background until Close.
+			mockMetrics := NewMockMetrics(gomock.NewController(t))
+			mockMetrics.EXPECT().SetGauge(gomock.Any(), gomock.Any()).AnyTimes()
+
+			var db *DB
+
+			var errLogs string
+
+			infoLogs := testutil.StdoutOutputForFunc(func() {
+				errLogs = testutil.StderrOutputForFunc(func() {
+					db = NewSQL(config.NewMockConfig(configs), logging.NewMockLogger(logging.DEBUG), mockMetrics)
+				})
+			})
+
+			require.NotNil(t, db)
+			t.Cleanup(func() { _ = db.Close() })
+
+			assert.Empty(t, db.config.HostName, "an empty DB_HOST must not be rewritten")
+			assert.Contains(t, infoLogs, "DB_HOST is not set, connecting to the "+dialect+" database on the local machine")
+			assert.NotContains(t, errLogs, "connection to "+dialect+" failed")
+			assert.Contains(t, infoLogs, "generating database connection string")
+		})
+	}
+}
+
+// TestGetDBConnectionString_EmptyHost pins the DSN for an empty host to the bytes v1.65.0
+// built (taken from tag v1.65.0). Writing "localhost" instead would change how the drivers
+// resolve the address, for example trying IPv6 first.
+func TestGetDBConnectionString_EmptyHost(t *testing.T) {
+	tests := []struct {
+		desc string
+		cfg  DBConfig
+		want string
+	}{
+		{
+			desc: "mysql",
+			cfg:  DBConfig{Dialect: dialectMysql, User: "root", Password: "pw", Port: "3306", Database: "test"},
+			want: "root:pw@tcp(:3306)/test?charset=utf8&parseTime=True&loc=Local&interpolateParams=true",
+		},
+		{
+			desc: "mysql with connect timeout",
+			cfg: DBConfig{Dialect: dialectMysql, User: "root", Password: "pw", Port: "3306", Database: "test",
+				connectTimeout: 5},
+			want: "root:pw@tcp(:3306)/test?charset=utf8&parseTime=True&loc=Local&interpolateParams=true&timeout=5s",
+		},
+		{
+			desc: "postgres",
+			cfg: DBConfig{Dialect: dialectPostgres, User: "postgres", Password: "pw", Port: "5432", Database: "test",
+				SSLMode: "disable"},
+			want: "host='' port=5432 user=postgres password=pw dbname=test sslmode=disable",
+		},
+		{
+			desc: "postgres with connect timeout",
+			cfg: DBConfig{Dialect: dialectPostgres, User: "postgres", Password: "pw", Port: "5432", Database: "test",
+				SSLMode: "disable", connectTimeout: 5},
+			want: "host='' port=5432 user=postgres password=pw dbname=test sslmode=disable connect_timeout=5",
+		},
+		{
+			desc: "cockroachdb",
+			cfg: DBConfig{Dialect: cockroachDB, User: "root", Port: "26257", Database: "defaultdb",
+				SSLMode: "disable"},
+			want: "host='' port=26257 user=root password='' dbname=defaultdb sslmode=disable",
+		},
+		{
+			desc: "supabase without project ref",
+			cfg: DBConfig{Dialect: supabaseDialect, User: "postgres", Password: "pw", Port: "5432", Database: "postgres",
+				SSLMode: "require"},
+			want: "host='' port=5432 user=postgres password=pw dbname=postgres sslmode=require",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			got, err := getDBConnectionString(&tc.cfg)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
 		})
 	}
 }
@@ -1646,5 +1816,41 @@ func TestRetryConnection_StopsWhileWaiting(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("retryConnection did not return after stop signal")
+	}
+}
+
+func TestFinalizeConnection_LogsPoolLimits(t *testing.T) {
+	tests := []struct {
+		desc     string
+		lifetime time.Duration
+		idleTime time.Duration
+		expLog   string
+	}{
+		{"both set", 30 * time.Minute, 5 * time.Minute,
+			"connection max lifetime 30m0s, connection max idle time 5m0s"},
+		{"neither set", 0, 0,
+			"connection max lifetime not set, connection max idle time not set"},
+		{"only idle time set", 0, time.Minute,
+			"connection max lifetime not set, connection max idle time 1m0s"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			database, mock := newPingMockDB(t)
+			mock.ExpectPing()
+
+			database.metrics = newConnectorMetrics(t)
+			database.config.connMaxLifetime = tc.lifetime
+			database.config.connMaxIdleTime = tc.idleTime
+
+			logs := testutil.StdoutOutputForFunc(func() {
+				database.logger = logging.NewMockLogger(logging.DEBUG)
+				database = finalizeConnection(database)
+			})
+
+			t.Cleanup(func() { _ = database.Close() })
+
+			assert.Contains(t, logs, tc.expLog)
+		})
 	}
 }
