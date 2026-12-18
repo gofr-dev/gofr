@@ -46,9 +46,10 @@ Two further caveats worth setting expectations against:
   route count grows.
 - **The trie also allocates less**, where it used to allocate more. On a 100-route table, per
   matched request: a static route costs 536 B / 8 allocations against the default matcher's
-  960 B / 12, and a parameterised route 1208 B / 11 against 1264 B / 13. The middleware chain is
-  composed once per route instead of per request, and an empty path-parameter map is no longer
-  stored. This applies to routes registered through the framework (`app.GET`, `app.POST`, ...).
+  960 B / 12, and a parameterised route 1208 B / 11 against 1264 B / 13 (measured before the default
+  matcher also started caching each route's middleware chain, which narrows the gap). An empty
+  path-parameter map is no longer stored. This applies to routes registered through the framework
+  (`app.GET`, `app.POST`, ...).
 
 ## What stays the same
 
@@ -65,9 +66,9 @@ that declares no path parameters the trie leaves it `nil` where `mux` returns an
 Every read behaves the same -- indexing gives the zero value, `len` is 0, and ranging does nothing --
 but an explicit `mux.Vars(r) != nil` check answers differently.
 
-Middleware registration becomes order-sensitive. Each route's middleware chain is composed once,
-on its first request, and reused, so a middleware registered *after* a route has served does not
-run for that route. Registering everything before starting the server — which is what `app.Run`
+Middleware registration is order-sensitive under either matcher. Each route's middleware chain is
+composed once, on its first request, and reused, so a middleware registered *after* a route has
+served does not run for that route. Registering everything before starting the server — which is what `app.Run`
 does, and what an application normally does — keeps this invisible. An application that reaches the
 router itself and registers late gets an error in the log saying so rather than a middleware that
 silently never runs.
