@@ -13,12 +13,15 @@ import (
 	"gofr.dev/pkg/gofr/datasource/file"
 )
 
-var errPathOutsideRoot = errors.New("path is outside the FTP root directory")
+var (
+	errPathOutsideRoot = errors.New("path is outside the FTP root directory")
+	errRemoveRoot      = errors.New("cannot remove the FTP root directory")
+)
 
 // RemoveAll deletes the file or directory at dirPath. A directory is deleted with everything
 // under it: files with DELE and subdirectories with RMD, bottom-up. A missing path is not an
-// error, and neither is an empty dirPath, which deletes nothing. RemoveAll on the store root
-// ("." or "/") empties RemoteDir but keeps it.
+// error. An empty dirPath and the store root ("." or "/", in any spelling that cleans to one)
+// are refused with an error, and nothing is deleted.
 func (f *fileSystem) RemoveAll(dirPath string) error {
 	var msg string
 
@@ -50,19 +53,23 @@ func (f *fileSystem) RemoveAll(dirPath string) error {
 // changes the connection's working directory, which later relative paths depend on. The whole
 // walk runs under one cmdMu hold, so it calls the connections directly instead of s.list.
 func (s *storageAdapter) removeAll(_ context.Context, name string) error {
-	// Like the local provider, an empty name is a no-op: only "." or "/" empties the store.
+	// Decide on the cleaned path, before any network call.
 	if name == "" {
-		return nil
+		return errEmptyObjectName
+	}
+
+	rel := path.Clean(name)
+	if rel == "." || rel == "/" {
+		return fmt.Errorf("%w: %q", errRemoveRoot, name)
+	}
+
+	if rel == ".." || strings.HasPrefix(rel, "../") {
+		return fmt.Errorf("%w: %q", errPathOutsideRoot, name)
 	}
 
 	conn, err := s.serverConn()
 	if err != nil {
 		return err
-	}
-
-	rel := path.Clean(name)
-	if rel == ".." || strings.HasPrefix(rel, "../") {
-		return fmt.Errorf("%w: %q", errPathOutsideRoot, name)
 	}
 
 	full := s.buildPath(rel)
@@ -72,17 +79,6 @@ func (s *storageAdapter) removeAll(_ context.Context, name string) error {
 
 	w := s.newTreeRemover(conn)
 	defer w.close()
-
-	if rel == "." || rel == "/" {
-		// The root is emptied, never removed. "." and "/" both mean the login directory, as in
-		// buildPath, so a RemoteDir of "/" never walks the server's real root.
-		root := s.cfg.RemoteDir
-		if root == "" || root == "/" {
-			root = "."
-		}
-
-		return w.removeTree(root, true)
-	}
 
 	return w.removePath(full)
 }

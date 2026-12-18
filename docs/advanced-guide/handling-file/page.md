@@ -544,7 +544,7 @@ The `RemoveAll` command deletes all subdirectories as well. If you delete the cu
 > Note: In S3, RemoveAll only supports deleting directories and will return an error if a file path (as indicated by a file extension) is provided for S3.
 > GCS, Azure File Storage and FTP handle both files and directories.
 >
-> On FTP, `RemoveAll` deletes the files and subdirectories under the path and then the directory itself, without changing the connection's working directory. `RemoveAll("")` deletes nothing and returns nil, as on the local file system. Only the store root (`"."` or `"/"`) empties `RemoteDir`, and keeps it. A path that leads outside `RemoteDir` (`..`) returns an error.
+> On FTP, `RemoveAll` deletes the files and subdirectories under the path and then the directory itself, without changing the connection's working directory. `RemoveAll` returns an error and deletes nothing for an empty path and for the store root (`"."`, `"/"` or any spelling that cleans to one), so it never empties `RemoteDir`. A path that leads outside `RemoteDir` (`..`) returns an error too.
 >
 > If one entry cannot be deleted, `RemoveAll` goes on with the other entries and returns the errors at the end. On a server without `MLST` (for example vsftpd), the walk lists with `LIST -a` on one extra connection that it opens for the call and closes, so hidden files such as `.env` or `.git` are deleted too; listings by `ReadDir` are not changed. If the server refuses `LIST -a`, the walk uses the plain listing, and `RemoveAll` returns an error for a directory that still holds hidden files.
 

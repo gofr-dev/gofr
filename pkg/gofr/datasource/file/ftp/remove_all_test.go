@@ -80,8 +80,9 @@ func TestRemoveAll_File(t *testing.T) {
 	assert.True(t, os.IsNotExist(err), "f.txt must be gone, got %v", err)
 }
 
-func TestRemoveAll_RootEmptiesButKeeps(t *testing.T) {
-	for _, root := range []string{".", "/"} {
+// The store root is refused, whatever its spelling, and nothing is deleted.
+func TestRemoveAll_RootRefused(t *testing.T) {
+	for _, root := range []string{".", "/", "./", "//", "a/..", "/a/..", "a/b/../.."} {
 		t.Run("root "+root, func(t *testing.T) {
 			fs, _, dir := newRemoveAllFS(t)
 
@@ -89,13 +90,36 @@ func TestRemoveAll_RootEmptiesButKeeps(t *testing.T) {
 			createTestFile(t, dir, "a.txt", []byte("a"))
 			createTestFile(t, dir, "d/b.txt", []byte("b"))
 
-			require.NoError(t, fs.RemoveAll(root))
+			require.ErrorIs(t, fs.RemoveAll(root), errRemoveRoot)
 
-			entries, err := os.ReadDir(dir)
-			require.NoError(t, err, "the server directory must still exist")
-			assert.Empty(t, entries)
+			_, err := os.Stat(filepath.Join(dir, "a.txt"))
+			require.NoError(t, err, "a top-level file must stay")
+
+			_, err = os.Stat(filepath.Join(dir, "d", "b.txt"))
+			require.NoError(t, err, "a nested file must stay")
 		})
 	}
+}
+
+func TestRemoveAll_EmptyNameRefused(t *testing.T) {
+	fs, _, dir := newRemoveAllFS(t)
+
+	createTestFile(t, dir, "a.txt", []byte("a"))
+
+	require.ErrorIs(t, fs.RemoveAll(""), errEmptyObjectName)
+
+	_, err := os.Stat(filepath.Join(dir, "a.txt"))
+	require.NoError(t, err, "a top-level file must stay")
+}
+
+// A root or empty name is refused before the connection is used.
+func TestRemoveAll_RefusedBeforeConnecting(t *testing.T) {
+	fs := &fileSystem{CommonFileSystem: &file.CommonFileSystem{
+		Provider: &storageAdapter{cfg: &Config{}}, Location: "test", ProviderName: "FTP",
+	}}
+
+	require.ErrorIs(t, fs.RemoveAll("."), errRemoveRoot)
+	require.ErrorIs(t, fs.RemoveAll(""), errEmptyObjectName)
 }
 
 func TestRemoveAll_KeepsWorkingDir(t *testing.T) {
@@ -229,15 +253,15 @@ func TestRemoveAll_RemoteDirSlash(t *testing.T) {
 	_, err := os.Stat(filepath.Join(dir, "d"))
 	assert.True(t, os.IsNotExist(err), "d must be gone, got %v", err)
 
-	require.NoError(t, fs.RemoveAll("."))
+	require.NoError(t, fs.RemoveAll("a.txt"))
 
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	assert.Empty(t, entries)
 }
 
-// With RemoteDir "/", the root case must walk the login directory ("."), not the server's real
-// root "/", which holds files outside the login directory on a server that does not jail its users.
+// With RemoteDir "/", a named path must be listed relative to the login directory, not the
+// server's real root "/", which holds files outside it on a server that does not jail its users.
 func TestRemoveAll_RemoteDirSlashStaysInLoginDir(t *testing.T) {
 	srv, port := startFakeTreeServer(t, map[string]bool{"a.txt": false, "d": true, "d/b.txt": false})
 
@@ -247,31 +271,10 @@ func TestRemoveAll_RemoteDirSlashStaysInLoginDir(t *testing.T) {
 
 	adapter.cfg.RemoteDir = "/"
 
-	require.NoError(t, fs.RemoveAll("."))
+	require.NoError(t, fs.RemoveAll("d"))
 
-	assert.Empty(t, srv.paths())
-	assert.Equal(t, []string{"-a .", "-a d"}, srv.listArgs(), "every listing must be relative to the login directory")
-}
-
-// The root walk has no final RMD to re-report a failure, so removeEntry's own error is what
-// makes RemoveAll(".") fail when a nested entry cannot be deleted.
-func TestRemoveAll_RootNestedDeleteFailureIsReported(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores directory permissions")
-	}
-
-	fs, _, dir := newRemoveAllFS(t)
-
-	mkHostDir(t, dir, "top/ro")
-	createTestFile(t, dir, "top/ro/f.txt", []byte("x"))
-	require.NoError(t, os.Chmod(filepath.Join(dir, "top", "ro"), 0o555))
-
-	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "top", "ro"), 0o755) })
-
-	require.ErrorIs(t, fs.RemoveAll("."), errFailedToDeleteObject)
-
-	_, err := os.Stat(filepath.Join(dir, "top", "ro", "f.txt"))
-	require.NoError(t, err, "the file must still be there")
+	assert.Equal(t, []string{"a.txt"}, srv.paths())
+	assert.Equal(t, []string{"-a d"}, srv.listArgs(), "every listing must be relative to the login directory")
 }
 
 // RemoveAll and Stat share one control connection, so they must not interleave commands.
@@ -321,7 +324,7 @@ func TestRemoveAll_InvalidProvider(t *testing.T) {
 }
 
 // A dropped connection is a network error, not a server reply, so it must surface as an error
-// from the DELE attempt, the listing at the root and the existence check.
+// from the DELE attempt and the existence check.
 func TestRemoveAll_ConnectionLost(t *testing.T) {
 	fs, adapter, dir := newRemoveAllFS(t)
 
@@ -333,8 +336,6 @@ func TestRemoveAll_ConnectionLost(t *testing.T) {
 	require.NoError(t, conn.Quit())
 
 	require.ErrorIs(t, fs.RemoveAll("f.txt"), errFailedToDeleteObject)
-	// The walk lists on a connection of its own, so the lost shared one fails the delete.
-	require.ErrorIs(t, fs.RemoveAll("."), errFailedToDeleteObject)
 
 	lost := &treeRemover{conn: conn, tried: true}
 	assert.True(t, lost.entryExists("f.txt"), "an unverifiable listing counts as existing")
@@ -363,48 +364,28 @@ func TestRemoveAll_RemoveDirFailureIsReported(t *testing.T) {
 	require.NoError(t, err, "the directory must still be there")
 }
 
-// With a real RemoteDir, only that directory is touched: its contents go, it stays, and
-// files outside it stay.
+// With a real RemoteDir, a named path under it is deleted; the root is refused, and files
+// outside RemoteDir stay.
 func TestRemoveAll_RemoteDir(t *testing.T) {
-	for _, target := range []string{".", "/", "logs"} {
-		t.Run("target "+target, func(t *testing.T) {
-			fs, adapter, dir := newRemoveAllFS(t)
-			adapter.cfg.RemoteDir = "/store"
+	fs, adapter, dir := newRemoveAllFS(t)
+	adapter.cfg.RemoteDir = "/store"
 
-			mkHostDir(t, dir, "store/logs/old")
-			createTestFile(t, dir, "store/logs/old/c.txt", []byte("c"))
-			createTestFile(t, dir, "store/a.txt", []byte("a"))
-			createTestFile(t, dir, "outside.txt", []byte("o"))
+	mkHostDir(t, dir, "store/logs/old")
+	createTestFile(t, dir, "store/logs/old/c.txt", []byte("c"))
+	createTestFile(t, dir, "store/a.txt", []byte("a"))
+	createTestFile(t, dir, "outside.txt", []byte("o"))
 
-			require.NoError(t, fs.RemoveAll(target))
+	require.ErrorIs(t, fs.RemoveAll("."), errRemoveRoot)
+	require.NoError(t, fs.RemoveAll("logs"))
 
-			_, err := os.Stat(filepath.Join(dir, "outside.txt"))
-			require.NoError(t, err, "a file outside RemoteDir must stay")
+	_, err := os.Stat(filepath.Join(dir, "outside.txt"))
+	require.NoError(t, err, "a file outside RemoteDir must stay")
 
-			_, err = os.Stat(filepath.Join(dir, "store", "logs"))
-			assert.True(t, os.IsNotExist(err), "logs must be gone, got %v", err)
+	_, err = os.Stat(filepath.Join(dir, "store", "a.txt"))
+	require.NoError(t, err, "a file in RemoteDir must stay")
 
-			_, err = os.Stat(filepath.Join(dir, "store"))
-			require.NoError(t, err, "RemoteDir itself must stay")
-		})
-	}
-}
-
-// RemoveAll("") deletes nothing, as the local provider does; only "." or "/" empties the store.
-func TestRemoveAll_EmptyNameIsNoop(t *testing.T) {
-	fs, _, dir := newRemoveAllFS(t)
-
-	mkHostDir(t, dir, "d")
-	createTestFile(t, dir, "a.txt", []byte("a"))
-	createTestFile(t, dir, "d/b.txt", []byte("b"))
-
-	require.NoError(t, fs.RemoveAll(""))
-
-	_, err := os.Stat(filepath.Join(dir, "a.txt"))
-	require.NoError(t, err, "a top-level file must stay")
-
-	_, err = os.Stat(filepath.Join(dir, "d", "b.txt"))
-	require.NoError(t, err, "a nested file must stay")
+	_, err = os.Stat(filepath.Join(dir, "store", "logs"))
+	assert.True(t, os.IsNotExist(err), "logs must be gone, got %v", err)
 }
 
 // fakeTreeServer is an FTP server without MLST over an in-memory tree. Like vsftpd it hides
