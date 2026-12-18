@@ -367,8 +367,7 @@ To create subdirectories as well
 err := ctx.File.MkdirAll("my_dir/sub_dir", os.ModePerm)
 ```
 
-> Note: On FTP, `Mkdir` and `MkdirAll` create real directories on the server (`MKD`). `MkdirAll` creates the missing parents and accepts ones that already exist. `Mkdir` on an existing directory returns nil, and on an existing file returns an error. The permission argument is ignored because FTP has no mode on `MKD`. On a server that hides dotfiles from listings and has no `MLST` (vsftpd by default), `Mkdir` and `MkdirAll` on an already existing dot-directory return nil when it holds files, and an error when it is empty.
-
+> Note: On FTP, `Mkdir` and `MkdirAll` create real directories on the server (`MKD`). `MkdirAll` creates the missing parents and accepts ones that already exist. `Mkdir` on an existing directory returns nil, and on an existing file returns an error. The permission argument is ignored because FTP has no mode on `MKD`.
 ### Get current Directory
 
 ```go
@@ -509,7 +508,7 @@ if entry.IsDir() {
 fmt.Printf("%v: %v Size: %v Last Modified Time : %v\n", entryType, entry.Name(), entry.Size(), entry.ModTime())
 ```
 
-> Note: On FTP, `Stat` on a directory returns `IsDir() == true` with the directory's own entry, including for an empty directory. Servers that support `MLST` answer it in one command. On other servers GoFr asks for the file's `SIZE` (and `MDTM`) first, which finds a file anywhere, a dotfile in a subdirectory included. Only when the server refuses `SIZE` (for a directory or a missing path) does GoFr list the parent directory, so `Stat` on a directory or a missing path costs one listing of the parent. Some servers answer `SIZE` for a directory too; GoFr checks this once per connection and then always lists the parent. A dotfile or dot-directory the server leaves out of that listing (vsftpd does by default) costs one more listing of the name itself. An empty dot-directory hidden that way is reported as not found, and a non-empty one is reported as a directory with size 0.
+> Note: On FTP, `Stat` on a directory returns `IsDir() == true`, including for an empty directory. Servers that support `MLST` answer it in one command. On other servers GoFr asks for the file's `SIZE` (and `MDTM`) first, which finds a file anywhere, a dotfile in a subdirectory included. When the server refuses `SIZE`, GoFr looks at the path itself and does not list its parent: it enters the path with `CWD` and returns to the previous directory, which finds a directory (size 0, and a modification time only if the server answers `MDTM` for directories), and otherwise lists the path on its own, where an empty answer or a not-found reply means it does not exist. The parent directory is listed only when none of this can tell, for example on a server that answers `SIZE` for directories too or has no `SIZE`. If GoFr cannot return to the previous directory, `Stat` returns an error and drops the FTP connection, so later calls fail until it is connected again. `Stat(".")` and `Stat("/")` report the modification time of the first entry of the root listing.
 
 > Note: In S3 and GCS:
 >

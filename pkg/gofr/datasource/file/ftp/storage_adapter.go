@@ -37,6 +37,8 @@ var (
 	errFTPConfigInvalid        = errors.New("invalid FTP configuration: host and port are required")
 	errNotADirectory           = errors.New("path exists and is not a directory")
 	errFailedToMakeDir         = errors.New("failed to create directory")
+	errFailedToRestoreDir      = errors.New("failed to return to the working directory")
+	errNotDecided              = errors.New("listing of the path does not tell what it is")
 )
 
 // notFoundError is the type of errObjectNotFound. It also matches os.ErrNotExist, so the
@@ -431,7 +433,15 @@ func (s *storageAdapter) StatObject(_ context.Context, name string) (*file.Objec
 	objectPath := s.buildPath(trimmed)
 
 	s.cmdMu.Lock()
-	entry, err := s.statEntry(conn, objectPath)
+
+	var entry *ftp.Entry
+	if trimmed == "" || trimmed == "." {
+		// "." and "/" name the working or remote directory, whatever RemoteDir is.
+		entry, err = statRoot(conn, objectPath)
+	} else {
+		entry, err = s.statEntry(conn, objectPath)
+	}
+
 	s.cmdMu.Unlock()
 
 	if err != nil {
@@ -452,8 +462,9 @@ func (s *storageAdapter) StatObject(_ context.Context, name string) (*file.Objec
 }
 
 // statEntry returns the entry for objectPath itself, never one of its children. It asks the
-// server with MLST and, when the server has no MLST, lists the parent directory and picks the
-// entry by base name. The caller must hold cmdMu.
+// server with MLST. Without MLST it tries SIZE for a file, then looks at the path itself (CWD
+// for a folder, LIST for a missing path), and lists the parent directory only when those cannot
+// tell. The caller must hold cmdMu.
 func (s *storageAdapter) statEntry(conn *ftp.ServerConn, objectPath string) (*ftp.Entry, error) {
 	clean := path.Clean(objectPath)
 
@@ -474,34 +485,39 @@ func (s *storageAdapter) statEntry(conn *ftp.ServerConn, objectPath string) (*ft
 
 	// SIZE (+MDTM) costs one short reply, where a listing of a big parent costs the whole
 	// directory. It also finds a dotfile in a subdirectory, which LIST hides. A directory and
-	// a missing path both fail it, so the parent listing tells them apart.
-	if entry := s.statFromSize(conn, clean); entry != nil {
+	// a missing path both fail it.
+	entry, sizeRefused := s.statFromSize(conn, clean)
+	if entry != nil {
 		return entry, nil
 	}
 
-	return statFromParent(conn, clean)
+	return s.statByPath(conn, clean, sizeRefused)
 }
 
 // statFromSize returns a file entry built from SIZE and MDTM, or nil when the server refuses
-// SIZE or answers it for directories too. A missing MDTM only leaves the time zero. The caller
-// must hold cmdMu.
-func (s *storageAdapter) statFromSize(conn *ftp.ServerConn, clean string) *ftp.Entry {
+// SIZE or answers it for directories too. A missing MDTM only leaves the time zero. refused is
+// true when the server answered SIZE with a not-found reply. The caller must hold cmdMu.
+func (s *storageAdapter) statFromSize(conn *ftp.ServerConn, clean string) (entry *ftp.Entry, refused bool) {
 	if s.sizeProbed == conn && !s.sizeOnlyFiles {
-		return nil
+		return nil, false
 	}
 
 	size, err := conn.FileSize(clean)
-	if err != nil || size < 0 || !s.sizeTellsFiles(conn) {
-		return nil
+	if err != nil {
+		return nil, isFTPNotFoundError(err)
 	}
 
-	entry := &ftp.Entry{Name: path.Base(clean), Type: ftp.EntryTypeFile, Size: uint64(size)}
+	if size < 0 || !s.sizeTellsFiles(conn) {
+		return nil, false
+	}
+
+	entry = &ftp.Entry{Name: path.Base(clean), Type: ftp.EntryTypeFile, Size: uint64(size)}
 
 	if mtime, err := conn.GetTime(clean); err == nil {
 		entry.Time = mtime
 	}
 
-	return entry
+	return entry, false
 }
 
 // sizeTellsFiles reports whether the server refuses SIZE for a directory, so that an answer means
@@ -524,21 +540,149 @@ func (s *storageAdapter) sizeTellsFiles(conn *ftp.ServerConn) bool {
 	return s.sizeOnlyFiles
 }
 
-// statRoot returns a directory entry for the root when the server lists it.
+// statByPath finds a folder or a missing path with commands about the path itself, so the
+// cost does not grow with the size of the parent. A folder is one that CWD enters. A path CWD
+// refuses is listed on its own: an empty answer or a not-found reply means it is missing, one
+// entry that is not a folder is the file. An empty answer or a not-found reply proves the path
+// missing only when SIZE refused it and SIZE is known to refuse directories only (sizeRefused):
+// a server may answer an empty listing for a file, or have no SIZE at all. The parent is listed
+// only when none of this tells. The caller must hold cmdMu.
+func (s *storageAdapter) statByPath(conn *ftp.ServerConn, clean string, sizeRefused bool) (*ftp.Entry, error) {
+	isDir, err := s.probeDir(conn, clean)
+
+	switch {
+	case errors.Is(err, errFailedToRestoreDir):
+		return nil, err
+	case isDir:
+		return folderEntry(conn, clean), nil
+	case err != nil:
+		// The server could not say whether it is a folder, so an empty listing proves nothing.
+		return statFromParent(conn, clean)
+	}
+
+	entry, err := statFromList(conn, clean)
+	if errors.Is(err, errObjectNotFound) && (!sizeRefused || !s.sizeTellsFiles(conn)) {
+		err = errNotDecided
+	}
+
+	if !errors.Is(err, errNotDecided) {
+		return entry, err
+	}
+
+	return statFromParent(conn, clean)
+}
+
+// probeDir reports whether clean is a directory by changing into it and back. A not-found reply
+// to CWD means it is not, with a nil error. Any other error means the server could not tell.
+// When the way back fails, even after one retry, the directory of the connection is no longer
+// known, so the connection is dropped and the error wraps errFailedToRestoreDir. The caller must
+// hold cmdMu.
+func (s *storageAdapter) probeDir(conn *ftp.ServerConn, clean string) (bool, error) {
+	home, err := conn.CurrentDir()
+	if err != nil {
+		return false, err
+	}
+
+	if cwdErr := conn.ChangeDir(clean); cwdErr != nil {
+		if isFTPNotFoundError(cwdErr) {
+			return false, nil
+		}
+
+		return false, cwdErr
+	}
+
+	err = conn.ChangeDir(home)
+	if err != nil {
+		err = conn.ChangeDir(home)
+	}
+
+	if err != nil {
+		s.dropConn(conn)
+
+		return false, fmt.Errorf("%w %q: %w", errFailedToRestoreDir, home, err)
+	}
+
+	return true, nil
+}
+
+// dropConn closes conn and forgets it, so that later calls fail with errFTPClientNotInitialized
+// until Connect dials again, instead of running in a directory they did not ask for.
+func (s *storageAdapter) dropConn(conn *ftp.ServerConn) {
+	s.mu.Lock()
+
+	if s.conn == conn {
+		s.conn = nil
+	}
+
+	s.mu.Unlock()
+
+	_ = conn.Quit()
+}
+
+// folderEntry returns a folder entry for clean. CWD gives no size or time, so the time comes
+// from MDTM when the server answers it for a folder, and stays zero otherwise.
+func folderEntry(conn *ftp.ServerConn, clean string) *ftp.Entry {
+	entry := &ftp.Entry{Name: path.Base(clean), Type: ftp.EntryTypeFolder}
+
+	if mtime, err := conn.GetTime(clean); err == nil {
+		entry.Time = mtime
+	}
+
+	return entry
+}
+
+// statFromList lists clean itself, for a path CWD refused. It returns errObjectNotFound for an
+// empty answer or a not-found reply, and the entry for a single entry that is not a folder and
+// has clean's base name. Any other answer returns errNotDecided: LIST of a directory lists its
+// children, so the answer cannot be taken for the path itself.
+func statFromList(conn *ftp.ServerConn, clean string) (*ftp.Entry, error) {
+	entries, err := conn.List(clean)
+	if err != nil {
+		if isFTPNotFoundError(err) {
+			return nil, errObjectNotFound
+		}
+
+		return nil, errNotDecided
+	}
+
+	if len(entries) == 0 {
+		return nil, errObjectNotFound
+	}
+
+	base := path.Base(clean)
+
+	if e := entries[0]; len(entries) == 1 && e.Type != ftp.EntryTypeFolder && path.Base(e.Name) == base {
+		e.Name = base
+
+		return e, nil
+	}
+
+	return nil, errNotDecided
+}
+
+// statRoot returns a directory entry for the root when the server lists it. Its time is the
+// time of the first entry of the listing, as StatObject has always reported it.
 func statRoot(conn *ftp.ServerConn, root string) (*ftp.Entry, error) {
 	listPath := root
 	if root == "." {
 		listPath = ""
 	}
 
-	if _, err := conn.List(listPath); err != nil {
+	entries, err := conn.List(listPath)
+	if err != nil {
 		return nil, err
 	}
 
-	return &ftp.Entry{Name: root, Type: ftp.EntryTypeFolder}, nil
+	entry := &ftp.Entry{Name: root, Type: ftp.EntryTypeFolder}
+	if len(entries) > 0 {
+		entry.Time = entries[0].Time
+	}
+
+	return entry, nil
 }
 
-// statFromParent lists the parent directory and returns the entry named like clean's base.
+// statFromParent lists the parent directory and returns the entry named like clean's base. It
+// is the last resort, because it reads the whole parent.
 func statFromParent(conn *ftp.ServerConn, clean string) (*ftp.Entry, error) {
 	parent := path.Dir(clean)
 	if parent == "." {
@@ -558,48 +702,7 @@ func statFromParent(conn *ftp.ServerConn, clean string) (*ftp.Entry, error) {
 		}
 	}
 
-	if strings.HasPrefix(base, ".") {
-		return statHiddenFile(conn, clean, base)
-	}
-
 	return nil, errObjectNotFound
-}
-
-// statHiddenFile lists clean itself. Some servers without MLST, vsftpd by default among them,
-// leave dot-entries out of a directory listing but answer a LIST that names the file. Only a
-// single non-folder entry with base's name counts, because listing a directory returns its
-// children.
-func statHiddenFile(conn *ftp.ServerConn, clean, base string) (*ftp.Entry, error) {
-	entries, err := conn.List(clean)
-	if err != nil && !isFTPNotFoundError(err) {
-		return nil, err
-	}
-
-	if err != nil || len(entries) != 1 {
-		return nil, errObjectNotFound
-	}
-
-	e := entries[0]
-	if e.Type == ftp.EntryTypeFolder || path.Base(e.Name) != base {
-		return nil, errObjectNotFound
-	}
-
-	e.Name = base
-
-	return e, nil
-}
-
-// hasHiddenChildren reports whether dirPath is a dot-directory that lists at least one entry.
-// The caller must hold cmdMu.
-func hasHiddenChildren(conn *ftp.ServerConn, dirPath string) bool {
-	base := path.Base(dirPath)
-	if !strings.HasPrefix(base, ".") || base == "." || base == ".." {
-		return false
-	}
-
-	entries, err := conn.List(dirPath)
-
-	return err == nil && len(entries) > 0
 }
 
 // makeDir creates the directory with MKD. A directory that already exists is not an error,
@@ -622,13 +725,11 @@ func (s *storageAdapter) makeDir(_ context.Context, name string) error {
 
 	// MKD is refused for an existing path too, so ask the server what is there.
 	entry, err := s.statEntry(conn, dirPath)
-	if err != nil {
-		// A non-empty dot-directory is hidden from the parent listing and answers a listing of
-		// itself with its children, which statEntry cannot tell from a missing path.
-		if hasHiddenChildren(conn, dirPath) {
-			return nil
-		}
+	if errors.Is(err, errFailedToRestoreDir) {
+		return err
+	}
 
+	if err != nil {
 		return fmt.Errorf("%w %q: %w", errFailedToMakeDir, name, mkdErr)
 	}
 
