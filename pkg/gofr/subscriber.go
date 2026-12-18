@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"gofr.dev/pkg/gofr/container"
+	"gofr.dev/pkg/gofr/datasource/pubsub"
 	"gofr.dev/pkg/gofr/logging"
 )
 
@@ -80,11 +81,16 @@ func (s *SubscriptionManager) handleSubscription(ctx context.Context, topic stri
 		return handler(ctx)
 	}(msgCtx)
 	if errors.Is(err, errSubscriberHandlerPanic) {
+		nackMessage(msg)
+
 		return nil
 	}
 
 	if err != nil {
+		nackMessage(msg)
+
 		s.container.Logger.Errorf("error in handler for topic %s: %v", topic, err)
+
 		return err
 	}
 
@@ -94,6 +100,16 @@ func (s *SubscriptionManager) handleSubscription(ctx context.Context, topic stri
 	}
 
 	return nil
+}
+
+type messageNacker interface {
+	Nack()
+}
+
+func nackMessage(msg *pubsub.Message) {
+	if nacker, ok := msg.Committer.(messageNacker); ok {
+		nacker.Nack()
+	}
 }
 
 type panicLog struct {
