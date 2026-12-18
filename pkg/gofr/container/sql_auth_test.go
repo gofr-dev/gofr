@@ -98,7 +98,7 @@ func TestDBAuth_ConflictMessage(t *testing.T) {
 	_, err := dbAuth(config.NewMockConfig(map[string]string{"DB_AUTH": "password", "DB_IAM_AUTH": "true"}))
 
 	require.ErrorIs(t, err, errConflictingDBAuth)
-	assert.Equal(t, "DB_AUTH=password conflicts with DB_IAM_AUTH=true, so SQL is not initialized; "+
+	assert.Equal(t, "DB_AUTH=password conflicts with DB_IAM_AUTH=true, so no SQL connection is opened from the DB_* config; "+
 		"set DB_AUTH=iam or remove DB_IAM_AUTH", err.Error())
 	assert.NotContains(t, err.Error(), "deprecated")
 }

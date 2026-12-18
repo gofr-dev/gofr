@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -237,6 +238,41 @@ func TestApp_AddSQLDB_LogsWhenNoConnectionAtAll(t *testing.T) {
 
 	assert.True(t, isNilDatasource(app.container.SQL), "no connection was opened")
 	assert.Contains(t, logs, "the SQL connector supplied no connection and none was opened from the DB_* config")
+	assert.Contains(t, logs, "set DB_AUTH=iam, and update the module")
+}
+
+// TestApp_AddSQLDB_OneErrorForUnsupportedDBAuth verifies that a DB_AUTH typo is one ERROR line: the
+// container's. What the connector says about it is a warning, which goes to stdout. Without
+// DB_DIALECT the container does not check DB_AUTH, so the connector's line stays an error.
+func TestApp_AddSQLDB_OneErrorForUnsupportedDBAuth(t *testing.T) {
+	testCases := []struct {
+		desc          string
+		dialect       string
+		auth          string
+		connector     fakeSQLConnector
+		containerErrs int
+		connectorErrs int
+	}{
+		{"typo, connector fails", "postgres", "ima", fakeSQLConnector{err: errNoTestConn}, 1, 0},
+		{"typo, connector defers", "postgres", "ima", fakeSQLConnector{}, 1, 0},
+		{"typo without dialect", "", "ima", fakeSQLConnector{err: errNoTestConn}, 0, 1},
+		{"iam, connector fails", "postgres", " IAM ", fakeSQLConnector{err: errNoTestConn}, 0, 1},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			logs := testutil.StderrOutputForFunc(func() {
+				testutil.NewServerConfigs(t)
+				t.Setenv("DB_DIALECT", tc.dialect)
+				t.Setenv("DB_AUTH", tc.auth)
+
+				New().AddSQLDB(tc.connector)
+			})
+
+			assert.Equal(t, tc.containerErrs, strings.Count(logs, "unsupported DB_AUTH"), logs)
+			assert.Equal(t, tc.connectorErrs, strings.Count(logs, "SQL connector"), logs)
+		})
+	}
 }
 
 // TestApp_AddSQLDB_DefersQuietlyWithEnvConnection verifies that the error above is not
