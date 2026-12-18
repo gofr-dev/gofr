@@ -211,6 +211,8 @@ func newHTTPContextWith(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		resp: gofrHTTP.ResponderFor(w, r.Method),
 	}
 
+	a.req.SetLogger(c.Logger)
+
 	a.ctx = Context{
 		Context:       a.box.init(ctx),
 		Request:       &a.req,
