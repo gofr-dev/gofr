@@ -67,6 +67,9 @@ type storageAdapter struct {
 	// goroutines use the adapter, so conn is published under mu and read through serverConn.
 	mu   sync.RWMutex
 	conn *ftp.ServerConn
+	// dropped is set when the adapter closed conn itself, see reconnect. Only then does
+	// serverConn dial again; an adapter that never connected stays not initialized.
+	dropped bool
 
 	// cmdMu serializes commands on conn. An ftp.ServerConn is not safe for concurrent use
 	// and supports only one data transfer at a time, so every use of conn, including the
@@ -138,6 +141,8 @@ func (s *storageAdapter) publishConn(conn *ftp.ServerConn) {
 		s.conn = conn
 	}
 
+	s.dropped = false
+
 	s.mu.Unlock()
 
 	if published {
@@ -148,6 +153,30 @@ func (s *storageAdapter) publishConn(conn *ftp.ServerConn) {
 // serverConn returns the connected FTP connection, or errFTPClientNotInitialized while
 // the adapter is not connected.
 func (s *storageAdapter) serverConn() (*ftp.ServerConn, error) {
+	s.mu.RLock()
+	conn, dropped := s.conn, s.dropped
+	s.mu.RUnlock()
+
+	if conn != nil {
+		return conn, nil
+	}
+
+	if !dropped {
+		return nil, errFTPClientNotInitialized
+	}
+
+	return s.redial()
+}
+
+// redial dials again after reconnect could not, and publishes the new connection.
+func (s *storageAdapter) redial() (*ftp.ServerConn, error) {
+	conn, err := s.dial()
+	if err != nil {
+		return nil, err
+	}
+
+	s.publishConn(conn)
+
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -436,8 +465,9 @@ func (s *storageAdapter) StatObject(_ context.Context, name string) (*file.Objec
 
 	var entry *ftp.Entry
 	if trimmed == "" || trimmed == "." {
-		// "." and "/" name the working or remote directory, whatever RemoteDir is.
-		entry, err = statRoot(conn, objectPath)
+		// "." and "/" name the working or remote directory, whatever RemoteDir is. The path is
+		// built from name as given, so the listing is the one development sends.
+		entry, err = statRoot(conn, s.buildPath(name))
 	} else {
 		entry, err = s.statEntry(conn, objectPath)
 	}
@@ -575,13 +605,16 @@ func (s *storageAdapter) statByPath(conn *ftp.ServerConn, clean string, sizeRefu
 // probeDir reports whether clean is a directory by changing into it and back. A not-found reply
 // to CWD means it is not, with a nil error. Any other error means the server could not tell.
 // When the way back fails, even after one retry, the directory of the connection is no longer
-// known, so the connection is dropped and the error wraps errFailedToRestoreDir. The caller must
+// known, so the connection is replaced by a new one and the error wraps errFailedToRestoreDir. The caller must
 // hold cmdMu.
 func (s *storageAdapter) probeDir(conn *ftp.ServerConn, clean string) (bool, error) {
 	home, err := conn.CurrentDir()
 	if err != nil {
 		return false, err
 	}
+
+	// PWD doubles a quote inside the name, and the client does not undo it.
+	home = strings.ReplaceAll(home, `""`, `"`)
 
 	if cwdErr := conn.ChangeDir(clean); cwdErr != nil {
 		if isFTPNotFoundError(cwdErr) {
@@ -597,26 +630,35 @@ func (s *storageAdapter) probeDir(conn *ftp.ServerConn, clean string) (bool, err
 	}
 
 	if err != nil {
-		s.dropConn(conn)
+		s.reconnect(conn)
 
-		return false, fmt.Errorf("%w %q: %w", errFailedToRestoreDir, home, err)
+		// The cause is not wrapped: a 550 here must not read as "not found" to the callers.
+		return false, fmt.Errorf("%w %q: %s", errFailedToRestoreDir, home, err.Error())
 	}
 
 	return true, nil
 }
 
-// dropConn closes conn and forgets it, so that later calls fail with errFTPClientNotInitialized
-// until Connect dials again, instead of running in a directory they did not ask for.
-func (s *storageAdapter) dropConn(conn *ftp.ServerConn) {
+// reconnect closes conn, which is no longer in the directory later calls expect, and dials a new
+// one at once. If that fails, dropped makes serverConn dial again on the next call. The caller must
+// hold cmdMu, which guards the SIZE probe of the old connection.
+func (s *storageAdapter) reconnect(conn *ftp.ServerConn) {
 	s.mu.Lock()
 
 	if s.conn == conn {
 		s.conn = nil
+		s.dropped = true
 	}
 
 	s.mu.Unlock()
 
 	_ = conn.Quit()
+
+	s.sizeProbed, s.sizeOnlyFiles = nil, false
+
+	if fresh, err := s.dial(); err == nil {
+		s.publishConn(fresh)
+	}
 }
 
 // folderEntry returns a folder entry for clean. CWD gives no size or time, so the time comes
@@ -663,12 +705,7 @@ func statFromList(conn *ftp.ServerConn, clean string) (*ftp.Entry, error) {
 // statRoot returns a directory entry for the root when the server lists it. Its time is the
 // time of the first entry of the listing, as StatObject has always reported it.
 func statRoot(conn *ftp.ServerConn, root string) (*ftp.Entry, error) {
-	listPath := root
-	if root == "." {
-		listPath = ""
-	}
-
-	entries, err := conn.List(listPath)
+	entries, err := conn.List(root)
 	if err != nil {
 		return nil, err
 	}

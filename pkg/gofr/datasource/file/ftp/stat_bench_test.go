@@ -41,8 +41,9 @@ func BenchmarkStatObject(b *testing.B) {
 }
 
 // startBenchFTPServer starts a server that lists "big" with benchFiles files and a folder, lists
-// "big/folder" with one file, answers 550 to SIZE, to CWD of anything but "big/folder", and to LIST
-// of any other path.
+// "big/folder" with one file, and answers like vsftpd: MDTM is advertised and refused with 550 for
+// a folder, SIZE gets 550, CWD gets 550 for anything but "big/folder", and LIST of any other path
+// is an empty listing.
 func startBenchFTPServer(b *testing.B) int {
 	b.Helper()
 
@@ -116,8 +117,12 @@ func benchReply(verb, arg string) string {
 		return "230 logged in\r\n"
 	case "TYPE":
 		return "200 binary\r\n"
+	case "FEAT":
+		return "211-Features:\r\n MDTM\r\n211 End\r\n"
 	case "SIZE":
 		return "550 Could not get file size.\r\n"
+	case "MDTM":
+		return "550 Could not get file modification time.\r\n"
 	case "PWD":
 		return "257 \"/\" is the current directory\r\n"
 	case "CWD":
@@ -152,7 +157,8 @@ func benchPassive(conn net.Conn) net.Listener {
 	return l
 }
 
-// benchList sends listing over the data connection, or a 550 when the path has none.
+// benchList sends listing over the data connection. A path with no listing gets an empty one,
+// as vsftpd answers for a missing path.
 func benchList(conn net.Conn, data net.Listener, listing string) {
 	if data == nil {
 		_, _ = io.WriteString(conn, "425 no data connection\r\n")
@@ -165,13 +171,6 @@ func benchList(conn net.Conn, data net.Listener, listing string) {
 	dc, err := data.Accept()
 	if err != nil {
 		_, _ = io.WriteString(conn, "425 no data connection\r\n")
-
-		return
-	}
-
-	if listing == "" {
-		_ = dc.Close()
-		_, _ = io.WriteString(conn, "550 No such file or directory\r\n")
 
 		return
 	}
