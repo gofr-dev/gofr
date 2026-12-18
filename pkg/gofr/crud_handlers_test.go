@@ -855,3 +855,38 @@ func Test_registerCRUDHandlers_CustomHandlers(t *testing.T) {
 		})
 	}
 }
+
+func Test_UpdateHandler_NotNull(t *testing.T) {
+	e := entity{
+		name:       "userEntity",
+		entityType: reflect.TypeOf(userEntity{}),
+		primaryKey: "id",
+		tableName:  "user_entity",
+		constraints: map[string]gofrSql.FieldConstraints{
+			"id":   {NotNull: true},
+			"name": {NotNull: true},
+		},
+	}
+
+	t.Run("empty not_null field is rejected without running a query", func(t *testing.T) {
+		c, _ := container.NewMockContainer(t)
+
+		resp, err := e.Update(createTestContext(http.MethodPut, "/users", "1", []byte(`{}`), c))
+
+		require.ErrorContains(t, err, "field cannot be empty: name")
+		assert.Nil(t, resp)
+	})
+
+	t.Run("primary key may be left out of the body", func(t *testing.T) {
+		c, mocks := container.NewMockContainer(t)
+
+		mocks.SQL.ExpectDialect().WillReturnString("mysql")
+		mocks.SQL.ExpectExec("UPDATE `user_entity` SET `name`=?, `is_employed`=? WHERE `id`=?").
+			WithArgs("goFr", false, "1").WillReturnResult(mocks.SQL.NewResult(0, 1))
+
+		resp, err := e.Update(createTestContext(http.MethodPut, "/users", "1", []byte(`{"name":"goFr"}`), c))
+
+		require.NoError(t, err)
+		assert.Equal(t, "userEntity successfully updated with id: 1", resp)
+	})
+}
