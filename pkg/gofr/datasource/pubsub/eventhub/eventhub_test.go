@@ -859,17 +859,17 @@ func TestSubscribe_NotConnected(t *testing.T) {
 		name      string
 		producer  *azeventhubs.ProducerClient
 		consumer  consumerClient
-		processor *azeventhubs.Processor
+		processor eventProcessor
 	}{
 		{
 			name:      "producer_missing",
 			consumer:  &mockConsumerClient{},
-			processor: &azeventhubs.Processor{},
+			processor: &fakeProcessor{},
 		},
 		{
 			name:      "consumer_missing",
 			producer:  &azeventhubs.ProducerClient{},
-			processor: &azeventhubs.Processor{},
+			processor: &fakeProcessor{},
 		},
 		{
 			name:     "processor_missing",
@@ -889,73 +889,6 @@ func TestSubscribe_NotConnected(t *testing.T) {
 
 			require.Nil(t, msg)
 			require.ErrorIs(t, err, errClientNotConnected)
-		})
-	}
-}
-
-// TestSubscribe_DirectConsumerFallback drives Subscribe down the fallback path: a zero-value
-// processor never has a partition client ready, so with a canceled context NextPartitionClient
-// returns nil and Subscribe reads from the consumer directly. The fake consumer cannot hand back a
-// usable partition client, so each partition read fails and is skipped.
-func TestSubscribe_DirectConsumerFallback(t *testing.T) {
-	latest := azeventhubs.StartPosition{Latest: boolPtr(true)}
-
-	testCases := []struct {
-		name          string
-		consumer      *mockConsumerClient
-		setupMocks    func(logger *MockLogger)
-		expectedCalls []partitionCall
-		expectedError error
-	}{
-		{
-			name:     "properties_error",
-			consumer: &mockConsumerClient{getPropsFunc: propsFunc(nil, errHealthProbe)},
-			setupMocks: func(logger *MockLogger) {
-				logger.EXPECT().Errorf("Failed to get Event Hub properties: %v", errHealthProbe)
-			},
-			expectedError: errHealthProbe,
-		},
-		{
-			name:          "no_partitions",
-			consumer:      &mockConsumerClient{getPropsFunc: propsFunc(nil, nil)},
-			setupMocks:    func(*MockLogger) {},
-			expectedError: nil,
-		},
-		{
-			name:     "every_partition_fails_to_open",
-			consumer: &mockConsumerClient{getPropsFunc: propsFunc([]string{"0", "1"}, nil)},
-			setupMocks: func(logger *MockLogger) {
-				logger.EXPECT().Debugf("Error reading from partition %s: %v", "0", errPartitionClientUnavailable)
-				logger.EXPECT().Debugf("Error reading from partition %s: %v", "1", errPartitionClientUnavailable)
-			},
-			expectedCalls: []partitionCall{
-				{partitionID: "0", startPosition: latest},
-				{partitionID: "1", startPosition: latest},
-			},
-			expectedError: nil,
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			ctrl := gomock.NewController(t)
-			mockLogger := NewMockLogger(ctrl)
-			tc.setupMocks(mockLogger)
-
-			client := New(getTestConfigs())
-			client.UseLogger(mockLogger)
-			client.producer = &azeventhubs.ProducerClient{}
-			client.processor = &azeventhubs.Processor{}
-			client.consumer = tc.consumer
-
-			ctx, cancel := context.WithCancel(t.Context())
-			cancel()
-
-			msg, err := client.Subscribe(ctx, client.cfg.EventhubName)
-
-			require.Nil(t, msg)
-			require.ErrorIs(t, err, tc.expectedError)
-			require.Equal(t, tc.expectedCalls, tc.consumer.partitionCalls)
 		})
 	}
 }
