@@ -60,7 +60,14 @@ type CommonFile struct {
 	logger   datasource.Logger
 	metrics  StorageMetrics
 	location string
+
+	// providerName is the store that opened the file, such as "GCS". It is empty for a file
+	// not opened through a named store.
+	providerName string
 }
+
+// defaultFileProvider is the provider recorded for a file with no providerName.
+const defaultFileProvider = "FILE"
 
 // NewCommonFile creates a new file instance for reading.
 func NewCommonFile(
@@ -423,13 +430,18 @@ func (*CommonFile) Sys() any {
 
 // observe records metrics and logs for file operations.
 func (f *CommonFile) observe(operation string, startTime time.Time, status, message *string) {
+	provider := f.providerName
+	if provider == "" {
+		provider = defaultFileProvider
+	}
+
 	ObserveOperation(&OperationObservability{
 		Context:   context.Background(),
 		Logger:    f.logger,
 		Metrics:   f.metrics,
 		Operation: operation,
 		Location:  f.location,
-		Provider:  "FILE",
+		Provider:  provider,
 		StartTime: startTime,
 		Status:    status,
 		Message:   message,
