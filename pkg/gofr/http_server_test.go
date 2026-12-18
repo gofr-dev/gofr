@@ -636,6 +636,66 @@ func TestHTTPServer_run_DoesNotServe(t *testing.T) {
 	}
 }
 
+// With only one of CERT_FILE and KEY_FILE set the server keeps serving plain HTTP, and says so.
+func TestHTTPServer_run_IncompleteTLSServesHTTP(t *testing.T) {
+	const warning = "%s is set but %s is empty, serving plain HTTP; set both or neither"
+
+	tests := []struct {
+		desc, certFile, keyFile string
+		expectWarning           func(l *container.MockLogger)
+	}{
+		{
+			desc: "only CERT_FILE", certFile: "cert.pem",
+			expectWarning: func(l *container.MockLogger) { l.EXPECT().Warnf(warning, "CERT_FILE", "KEY_FILE") },
+		},
+		{
+			desc: "only KEY_FILE", keyFile: "key.pem",
+			expectWarning: func(l *container.MockLogger) { l.EXPECT().Warnf(warning, "KEY_FILE", "CERT_FILE") },
+		},
+		{desc: "neither, no warning", expectWarning: func(*container.MockLogger) {}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			s := &httpServer{router: gofrHTTP.NewRouter(), port: testutil.GetFreePort(t), ws: websocket.New(),
+				certFile: tc.certFile, keyFile: tc.keyFile}
+			s.router.HandleFunc("/ping", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+
+			logger := container.NewMockLogger(gomock.NewController(t))
+			logger.EXPECT().Logf("Starting server on port: %d", s.port)
+			tc.expectWarning(logger)
+
+			done := make(chan struct{})
+
+			go func() {
+				defer close(done)
+
+				s.run(&container.Container{Logger: logger})
+			}()
+
+			require.Eventually(t, func() bool {
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
+					fmt.Sprintf("http://localhost:%d/ping", s.port), http.NoBody)
+				if err != nil {
+					return false
+				}
+
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					return false
+				}
+
+				defer resp.Body.Close()
+
+				return resp.StatusCode == http.StatusOK
+			}, 5*time.Second, 20*time.Millisecond)
+
+			require.NoError(t, s.Shutdown(t.Context()))
+			<-done
+		})
+	}
+}
+
 // TestNewHTTPServer_MetricsUnmatchedLimit builds the server the way Run does and reads the
 // recorded app_http_response paths back from the Prometheus registry, so it fails if the
 // METRICS_UNMATCHED_LIMIT wiring in newHTTPServer is removed.

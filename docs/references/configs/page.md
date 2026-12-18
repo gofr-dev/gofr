@@ -262,12 +262,12 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 - CERT_FILE
-- Set the path to your PEM certificate file for the HTTPS server to establish a secure connection.
+- Set the path to your PEM certificate file for the HTTPS server to establish a secure connection. HTTPS needs both `CERT_FILE` and `KEY_FILE`. If only one is set, GoFr logs a warning at startup and serves plain HTTP.
 
 --- 
 
 - KEY_FILE
-- Set the path to your PEM key file for the HTTPS server to establish a secure connection.
+- Set the path to your PEM key file for the HTTPS server to establish a secure connection. HTTPS needs both `CERT_FILE` and `KEY_FILE`. If only one is set, GoFr logs a warning at startup and serves plain HTTP.
 
 {% /table %}
 
