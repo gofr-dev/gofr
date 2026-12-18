@@ -1605,11 +1605,13 @@ func Test_OpenTSDBMigratorDelegation(t *testing.T) {
 	om := &openTSDBMigrator{migrator: mockMigrator}
 	expData := transactionData{MigrationNumber: 8}
 
-	mockMigrator.EXPECT().beginTransaction(mockContainer).Return(expData)
+	mockMigrator.EXPECT().beginTransaction(mockContainer).Return(expData, nil)
 	mockMigrator.EXPECT().lock(gomock.Any(), gomock.Any(), mockContainer, "owner-1").Return(errRandomDB)
 	mockMigrator.EXPECT().unlock(mockContainer, "owner-1").Return(errRandomDB)
 
-	assert.Equal(t, expData, om.beginTransaction(mockContainer))
+	got, err := om.beginTransaction(mockContainer)
+	require.NoError(t, err)
+	assert.Equal(t, expData, got)
 	require.ErrorIs(t, om.lock(t.Context(), func() {}, mockContainer, "owner-1"), errRandomDB)
 	require.ErrorIs(t, om.unlock(mockContainer, "owner-1"), errRandomDB)
 	assert.Equal(t, "OpenTSDB", om.name())
