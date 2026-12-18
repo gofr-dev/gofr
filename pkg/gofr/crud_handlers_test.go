@@ -19,8 +19,10 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"gofr.dev/pkg/gofr/container"
+	"gofr.dev/pkg/gofr/datasource"
 	gofrSql "gofr.dev/pkg/gofr/datasource/sql"
 	gofrHTTP "gofr.dev/pkg/gofr/http"
+	"gofr.dev/pkg/gofr/internal/errhide"
 	"gofr.dev/pkg/gofr/testutil"
 )
 
@@ -361,6 +363,21 @@ func Test_GetAllHandler(t *testing.T) {
 				expectedResp: nil,
 				expectedErr:  errTest,
 			},
+			{
+				desc: "row stream fails part way",
+				mockResp: sqlmock.NewRows([]string{"id", "name", "is_employed"}).
+					AddRow(1, "John Doe", true).AddRow(2, "Jane Doe", false).RowError(1, errMock),
+				mockErr:      nil,
+				expectedResp: nil,
+				expectedErr:  errMock,
+			},
+			{
+				desc:         "row stream fails on the first row",
+				mockResp:     sqlmock.NewRows([]string{"id", "name", "is_employed"}).AddRow(1, "John Doe", true).RowError(0, errMock),
+				mockErr:      nil,
+				expectedResp: nil,
+				expectedErr:  errMock,
+			},
 		}
 		for i, tc := range tests {
 			t.Run(dc.dialect+" "+tc.desc, func(t *testing.T) {
@@ -386,6 +403,38 @@ func Test_GetAllHandler(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A failed read is a GoFr datasource error: HIDE_INTERNAL_ERRORS hides the driver text, and without it
+// the message says what failed instead of showing only the raw driver error.
+func Test_GetAllHandler_RowStreamErrorIsDatasourceError(t *testing.T) {
+	e := entity{
+		name:       "userEntity",
+		entityType: reflect.TypeOf(userEntity{}),
+		primaryKey: "id",
+		tableName:  "user_entity",
+	}
+
+	c := container.NewContainer(nil)
+	db, mock, _ := gofrSql.NewSQLMocksWithConfig(t, &gofrSql.DBConfig{Dialect: "mysql"})
+	c.SQL = db
+
+	defer db.Close()
+
+	mock.ExpectQuery("SELECT * FROM `user_entity`").WillReturnRows(
+		sqlmock.NewRows([]string{"id", "name", "is_employed"}).AddRow(1, "John Doe", true).RowError(0, errMock))
+
+	resp, err := e.GetAll(createTestContext(http.MethodGet, "/users", "", nil, c))
+
+	require.Error(t, err)
+	assert.Nil(t, resp)
+
+	var dbErr datasource.ErrorDB
+
+	require.ErrorAs(t, err, &dbErr)
+	assert.Equal(t, http.StatusInternalServerError, dbErr.StatusCode())
+	assert.Equal(t, "failed to read rows of user_entity: mock error", err.Error())
+	assert.True(t, errhide.Hides(err))
 }
 
 func Test_GetHandler(t *testing.T) {
