@@ -291,22 +291,20 @@ func (r *Request) body() ([]byte, error) {
 	return bodyBytes, nil
 }
 
-// maxPresize caps the buffer allocated up front from a declared Content-Length, which a client
-// controls and which is not checked against the body until it has been read. It is kept small:
-// the buffer is allocated before any body byte arrives, so a client that declares a large body
-// and sends nothing would otherwise hold that much memory per connection until the read times
-// out. 64 KiB still reads a typical JSON body in one allocation; a larger body grows as before.
+// maxPresize is the largest declared Content-Length that is used to size the buffer up front. The
+// declared length is client-controlled and the buffer is allocated before any body byte arrives, so
+// it stays small. Larger bodies use io.ReadAll.
 const maxPresize = 64 << 10
 
-// readBody reads body to EOF like io.ReadAll, sizing the buffer from the declared length when it
-// is known so a typical request body is read into one right-sized allocation.
+// readBody reads body to EOF like io.ReadAll. When the declared length is known and at most
+// maxPresize, the buffer is sized from it so a typical request body is read into one allocation.
 func readBody(body io.Reader, contentLength int64) ([]byte, error) {
-	if contentLength <= 0 {
+	if contentLength <= 0 || contentLength > maxPresize {
 		return io.ReadAll(body)
 	}
 
 	// One byte over the declared length, so the read that reports EOF does not grow the buffer.
-	buf := make([]byte, 0, min(contentLength, maxPresize)+1)
+	buf := make([]byte, 0, contentLength+1)
 
 	for {
 		n, err := body.Read(buf[len(buf):cap(buf)])
@@ -321,7 +319,13 @@ func readBody(body io.Reader, contentLength int64) ([]byte, error) {
 		}
 
 		if len(buf) == cap(buf) {
-			buf = append(buf, 0)[:len(buf)]
+			// The body is longer than declared: read the rest as io.ReadAll would.
+			rest, readErr := io.ReadAll(body)
+			if readErr != nil {
+				return nil, readErr
+			}
+
+			return append(buf, rest...), nil
 		}
 	}
 }
