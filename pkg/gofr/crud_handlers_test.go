@@ -722,17 +722,20 @@ func Test_GetDeleteHandler_NonIDPrimaryKey(t *testing.T) {
 	}
 }
 
+// createCase is one row of a table that drives entity.Create against the SQL mock.
+type createCase struct {
+	desc       string
+	object     any
+	reqBody    []byte
+	setupMocks func(m *container.Mocks)
+	expResp    any
+	expErr     string
+}
+
 func Test_CreateHandler_AutoIncrementAndErrors(t *testing.T) {
 	const insertQuery = "INSERT INTO `auto_increment_entity` (`name`) VALUES (?)"
 
-	tests := []struct {
-		desc       string
-		object     any
-		reqBody    []byte
-		setupMocks func(m *container.Mocks)
-		expResp    any
-		expErr     string
-	}{
+	tests := []createCase{
 		{
 			desc:    "auto increment id is read from the result",
 			object:  &autoIncrementEntity{},
@@ -764,6 +767,17 @@ func Test_CreateHandler_AutoIncrementAndErrors(t *testing.T) {
 			expErr: errMock.Error(),
 		},
 		{
+			desc:    "exec error without auto increment",
+			object:  &userEntity{},
+			reqBody: []byte(`{"id":1,"name":"goFr","isEmployed":true}`),
+			setupMocks: func(m *container.Mocks) {
+				m.SQL.ExpectDialect().WillReturnString("mysql")
+				m.SQL.ExpectExec("INSERT INTO `user` (`id`, `name`, `is_employed`) VALUES (?, ?, ?)").
+					WithArgs(1, "goFr", true).WillReturnError(errMock)
+			},
+			expErr: errMock.Error(),
+		},
+		{
 			desc:    "not null string left empty",
 			object:  &autoIncrementEntity{},
 			reqBody: []byte(`{"name":""}`),
@@ -780,6 +794,43 @@ func Test_CreateHandler_AutoIncrementAndErrors(t *testing.T) {
 			expErr:     fmt.Sprintf("%v: meta", errFieldCannotBeNull),
 		},
 	}
+
+	runCreateCases(t, tests)
+}
+
+func Test_CreateHandler_PostgresAutoIncrement(t *testing.T) {
+	const insertQuery = `INSERT INTO "auto_increment_entity" ("name") VALUES ($1) RETURNING "id"`
+
+	tests := []createCase{
+		{
+			desc:    "postgres reads the auto increment id with RETURNING",
+			object:  &autoIncrementEntity{},
+			reqBody: []byte(`{"name":"goFr"}`),
+			setupMocks: func(m *container.Mocks) {
+				m.SQL.ExpectDialect().WillReturnString("postgres")
+				m.SQL.ExpectQuery(insertQuery).
+					WithArgs("goFr").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7))
+			},
+			expResp: "autoIncrementEntity successfully created with id: 7",
+		},
+		{
+			desc:    "postgres insert error",
+			object:  &autoIncrementEntity{},
+			reqBody: []byte(`{"name":"goFr"}`),
+			setupMocks: func(m *container.Mocks) {
+				m.SQL.ExpectDialect().WillReturnString("postgres")
+				m.SQL.ExpectQuery(insertQuery).
+					WithArgs("goFr").WillReturnError(errMock)
+			},
+			expErr: errMock.Error(),
+		},
+	}
+
+	runCreateCases(t, tests)
+}
+
+func runCreateCases(t *testing.T, tests []createCase) {
+	t.Helper()
 
 	for _, tc := range tests {
 		t.Run(tc.desc, func(t *testing.T) {
