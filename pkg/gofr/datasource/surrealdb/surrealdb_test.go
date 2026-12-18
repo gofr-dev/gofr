@@ -1,6 +1,7 @@
 package surrealdb
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -827,6 +829,157 @@ func Test_NamespaceAndDatabaseOperations(t *testing.T) {
 
 			assert.Equal(t, tc.expErrMsg, errMsg(err))
 		})
+	}
+}
+
+// newRecordingDBWrapper is newTestDBWrapper, but it also records the statement of every query RPC.
+func newRecordingDBWrapper(t *testing.T, replies map[string]any) (wrapper *DBWrapper, recorded *[]string) {
+	t.Helper()
+
+	var (
+		mu      sync.Mutex
+		queries []string
+	)
+
+	codec := surrealcbor.New()
+	inner := surrealRPCHandler(t, replies)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/health" {
+			body, err := io.ReadAll(r.Body)
+			assert.NoError(t, err)
+
+			var req map[string]any
+			assert.NoError(t, codec.Unmarshal(body, &req))
+
+			if method, _ := req["method"].(string); method == "query" {
+				if params, ok := req["params"].([]any); ok && len(params) > 0 {
+					stmt, _ := params[0].(string)
+
+					mu.Lock()
+
+					queries = append(queries, stmt)
+					mu.Unlock()
+				}
+			}
+
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
+
+		inner.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	u, err := url.ParseRequestURI(srv.URL)
+	require.NoError(t, err)
+
+	db, err := surrealdb.FromConnection(t.Context(), surrealhttp.New(connection.NewConfig(u)))
+	require.NoError(t, err)
+	require.NoError(t, db.Use(t.Context(), testNamespace, testDatabase))
+
+	wrapper = NewDBWrapper(db)
+	recorded = &queries
+
+	return wrapper, recorded
+}
+
+type nameOperation struct {
+	desc      string
+	verb      string
+	statement string
+	run       func(c *Client, ctx context.Context, name string) error
+}
+
+func nameOperations() []nameOperation {
+	return []nameOperation{
+		{"create namespace", "creating", "DEFINE NAMESPACE", (*Client).CreateNamespace},
+		{"create database", "creating", "DEFINE DATABASE", (*Client).CreateDatabase},
+		{"drop namespace", "dropping", "REMOVE NAMESPACE", (*Client).DropNamespace},
+		{"drop database", "dropping", "REMOVE DATABASE", (*Client).DropDatabase},
+	}
+}
+
+// Test_NamespaceAndDatabaseOperations_QuoteName checks that the name is sent as one quoted identifier.
+// The old code pasted the name unquoted, so `tenant-1` was parsed as an expression and `;` ended the statement.
+func Test_NamespaceAndDatabaseOperations_QuoteName(t *testing.T) {
+	names := []string{"tenant-1", "select", "x; REMOVE DATABASE prod"}
+
+	for _, op := range nameOperations() {
+		for _, name := range names {
+			t.Run(op.desc+"/"+name, func(t *testing.T) {
+				m := newTestMocks(t)
+				expectOperationStats(m, "query", 1)
+				expectOperationStats(m, op.verb, 1)
+
+				db, queries := newRecordingDBWrapper(t, map[string]any{"query": queryReply(statusOK, nil)})
+				client := newTestClient(m, db)
+
+				require.NoError(t, op.run(client, t.Context(), name))
+				assert.Equal(t, []string{op.statement + " `" + name + "`;"}, *queries)
+			})
+		}
+	}
+}
+
+// Test_NamespaceAndDatabaseOperations_KeepTodaysName checks that a name SurrealDB already read one way before
+// quoting (surrounding spaces ignored, angle brackets and backticks as identifier quotes, leading keywords as
+// part of the statement) still targets the same namespace or database. Quoting the raw input would make all of
+// those part of the name.
+func Test_NamespaceAndDatabaseOperations_KeepTodaysName(t *testing.T) {
+	tests := []struct{ name, want string }{
+		{name: "  tenant ", want: "`tenant`"},
+		{name: "⟨tenant-1⟩", want: "`tenant-1`"},
+		{name: " ⟨tenant-1⟩\n", want: "`tenant-1`"},
+		{name: "`tenant-1`", want: "`tenant-1`"},
+	}
+
+	for _, op := range nameOperations() {
+		// Keywords the statement accepts in front of the name, which make start-up code safe to run again.
+		keywords := []string{"IF EXISTS"}
+		if op.verb == "creating" {
+			keywords = []string{"IF NOT EXISTS", "if not exists", "OVERWRITE"}
+		}
+
+		cases := tests
+		for _, k := range keywords {
+			cases = append(cases[:len(cases):len(cases)], struct{ name, want string }{k + " tenant", k + " `tenant`"})
+		}
+
+		for _, tc := range cases {
+			t.Run(op.desc+"/"+strconv.Quote(tc.name), func(t *testing.T) {
+				m := newTestMocks(t)
+				expectOperationStats(m, "query", 1)
+				expectOperationStats(m, op.verb, 1)
+
+				db, queries := newRecordingDBWrapper(t, map[string]any{"query": queryReply(statusOK, nil)})
+				client := newTestClient(m, db)
+
+				require.NoError(t, op.run(client, t.Context(), tc.name))
+				assert.Equal(t, []string{op.statement + " " + tc.want + ";"}, *queries)
+			})
+		}
+	}
+}
+
+// Test_NamespaceAndDatabaseOperations_RejectInvalidName checks that names that cannot be quoted safely
+// fail before anything is sent. The old code sent them, and the fake server accepted them.
+func Test_NamespaceAndDatabaseOperations_RejectInvalidName(t *testing.T) {
+	names := []string{"", "   ", "⟨⟩", "a`b", `a\`, "a\x00b"}
+
+	for _, op := range nameOperations() {
+		for _, name := range names {
+			t.Run(op.desc+"/"+strconv.Quote(name), func(t *testing.T) {
+				m := newTestMocks(t)
+
+				db, queries := newRecordingDBWrapper(t, map[string]any{"query": queryReply(statusOK, nil)})
+				client := newTestClient(m, db)
+
+				err := op.run(client, t.Context(), name)
+
+				require.ErrorIs(t, err, errInvalidIdentifier)
+				assert.Empty(t, *queries)
+			})
+		}
 	}
 }
 
