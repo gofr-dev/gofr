@@ -122,7 +122,7 @@ func (c *Container) runHealthChecks(ctx context.Context, timeout time.Duration) 
 	c.checkServices(ctx, collector, &wg)
 
 	// The report-only checks have their own group, so a slow one can never make the round count as
-	// incomplete (which would report DEGRADED and drop keys) while HEALTH_CHECK_STRICT is off. They
+	// incomplete (which would report DEGRADED) while HEALTH_CHECK_STRICT is off. They
 	// bound themselves by their own limit and by ctx, so waiting for them below is short.
 	var reportOnly sync.WaitGroup
 
