@@ -120,15 +120,34 @@ var (
 // Middleware creates an HTTP middleware function that enforces RBAC authorization.
 // It extracts the user's role and checks if the role is allowed for the requested route.
 //
+// A Config built in code is validated and processed once, when Middleware is called, so call it during
+// setup. A Config that LoadPermissions or EnableRBAC already built is left as it is. An invalid Config
+// refuses every application route with ErrAccessDenied and logs the cause once, through GoFr's default
+// logger when Logger is nil; GoFr's built-in routes and its 404 and 405 answers still get through.
+// defaultPolicy is a file-only setting. Middleware does not register the rbac_role_extraction_failures
+// counter; see LoadPermissions.
+//
 //nolint:gocognit,gocyclo // Middleware complexity is acceptable due to multiple authorization paths
 func Middleware(config *Config) func(handler http.Handler) http.Handler {
 	var warnings extractionWarnings
+
+	var invalidErr error
+
+	if config != nil && config.endpointMap == nil {
+		invalidErr = config.prepare()
+	}
 
 	return func(handler http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// If config is nil, allow all requests (fail open)
 			if config == nil {
 				handler.ServeHTTP(w, r)
+
+				return
+			}
+
+			if invalidErr != nil {
+				serveInvalidConfig(w, r, config, handler)
 
 				return
 			}
@@ -221,6 +240,19 @@ func Middleware(config *Config) func(handler http.Handler) http.Handler {
 			handler.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+// serveInvalidConfig answers a request when config failed to build. Such a config enforces nothing, so
+// application routes are refused instead of served unprotected. Requests GoFr answers itself still get
+// through, so health checks keep working.
+func serveInvalidConfig(w http.ResponseWriter, r *http.Request, config *Config, handler http.Handler) {
+	if answeredByGoFr(r) {
+		handler.ServeHTTP(w, r)
+
+		return
+	}
+
+	handleAuthError(w, r, config, &denial{route: unknownRouteLabel, err: ErrAccessDenied})
 }
 
 // denyUnmatched refuses a request no rule matched, under defaultPolicy deny. It reads what the

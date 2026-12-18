@@ -67,11 +67,16 @@ func (c *Config) rejectsUnmatched(r *http.Request) bool {
 		return false
 	}
 
-	if routemark.CatchAllAnswered(r) || routemark.IsBuiltIn(routemark.Matched(r)) {
+	if answeredByGoFr(r) {
 		return false
 	}
 
 	return g == nil || !g.coveredByOther(c, r)
+}
+
+// answeredByGoFr reports whether one of GoFr's own handlers answers r: the catch-all or a built-in route.
+func answeredByGoFr(r *http.Request) bool {
+	return routemark.CatchAllAnswered(r) || routemark.IsBuiltIn(routemark.Matched(r))
 }
 
 // coveredByOther reports whether a config other than self has a rule for r, public or not.
