@@ -226,6 +226,11 @@ func getExpectedData(datasourceHealth, appHealth, srvURL string) map[string]any 
 				"error": "couchbase not connected",
 			},
 		},
+		// The mock container answers these three by default, which is what lets a test written
+		// before their checks existed keep passing without a new expectation.
+		"scylladb":  datasource.Health{Status: datasource.StatusUp},
+		"surrealdb": datasource.Health{Status: datasource.StatusUp},
+		"arangodb":  datasource.Health{Status: datasource.StatusUp},
 		"pubsub": datasource.Health{
 			Status: datasourceHealth, Details: map[string]any{
 				"host":  "localhost:pubsub",

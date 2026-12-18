@@ -274,6 +274,30 @@ Ops tooling that needs the full per-dependency map can scrape `GET /health` (or 
 }
 ```
 
+Each configured backend reports under its own key: `sql`, `redis`, `pubsub`, `mongo`, `cassandra`,
+`clickHouse`, `kv-store`, `dgraph`, `opentsdb`, `elasticsearch`, `oracle`, `couchbase`, `influx`,
+`scylladb`, `surrealdb`, `arangodb`, `llm` (or `llm_<name>` for a named model), and each HTTP service by its
+name. If any key reports `DOWN`, the aggregate `status` is `DEGRADED`, except for `scylladb`, `surrealdb`
+and `arangodb` unless `HEALTH_CHECK_STRICT=true` (below).
+
+`scylladb`, `surrealdb` and `arangodb` are report-only by default: a `DOWN` from them, whatever its cause
+(an error, a timeout or a panic), shows in the body but never changes the aggregate `status` or the HTTP
+code of `/.well-known/health`. Set `HEALTH_CHECK_STRICT=true` to count them like every other datasource, so
+a `DOWN` makes the app `DEGRADED`. Each of the three checks also has its own time limit,
+`HEALTH_DATASOURCE_TIMEOUT` (default `5s`; `0` or `disabled` removes it), because the ArangoDB client has no
+timeout of its own. A check that exceeds it reports `DOWN` with `health check timed out after <limit>`, and
+while it is still running the next probe reports `previous health check still running` instead of starting
+another.
+
+`HEALTH_CHECK_TIMEOUT` still bounds the whole round, these three included: a check it cuts short is reported
+`DOWN` with `health check timed out`, and with `HEALTH_CHECK_STRICT` off that does not change the status. For
+every other datasource, probes have no time limit unless you set `HEALTH_CHECK_TIMEOUT`; set it so an
+unresponsive datasource cannot hang the health endpoint.
+
+In unit tests, `container.NewMockContainer` answers the `scylladb`, `surrealdb` and `arangodb` checks with `UP`
+by default, so an existing test that calls `Health` keeps passing. To make one of them report differently, pass
+`container.WithoutDefaultHealthChecks()` and set an expectation for each of the three.
+
 > **Migrating from the old public map:** `/.well-known/health` used to wrap the map as
 > `{"data": {...}}`. This endpoint returns it bare, so tooling that read `data.<backend>` must
 > read `<backend>` at the top level.

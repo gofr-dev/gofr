@@ -162,6 +162,8 @@ func (c *Container) Create(conf config.Config) {
 	c.WSManager = websocket.New()
 
 	c.health = newHealthProbe(c.healthDuration(conf, healthCacheTTLKey), c.healthDuration(conf, healthCheckTimeoutKey))
+	c.health.strict = c.healthStrict(conf)
+	c.health.datasourceTimeout = c.healthDatasourceTimeout(conf)
 }
 
 func (c *Container) createPubSub(conf config.Config) {
