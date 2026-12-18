@@ -625,7 +625,8 @@ func TestFileSystem_Stat_NonEmptyDirectory(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, info.IsDir())
 	assert.NotEqual(t, int64(1200), info.Size())
-	assert.False(t, info.ModTime().IsZero())
+	// The server does not advertise MDTM, and the folder is found with CWD, which gives no time.
+	assert.True(t, info.ModTime().IsZero())
 }
 
 func TestFileSystem_Stat_EmptyDirectory(t *testing.T) {
