@@ -54,9 +54,9 @@ func (rl *rateLimiter) buildFullURL(path string) string {
 		return path
 	}
 
-	// Get base URL from embedded HTTP service
-	httpSvcImpl, ok := rl.HTTP.(*httpService)
-	if !ok {
+	// Get base URL from the underlying HTTP service, through any wrapping options.
+	httpSvcImpl := extractHTTPService(rl.HTTP)
+	if httpSvcImpl == nil {
 		return path
 	}
 
@@ -75,6 +75,10 @@ func (rl *rateLimiter) buildFullURL(path string) string {
 
 // checkRateLimit performs rate limit check using the configured store.
 func (rl *rateLimiter) checkRateLimit(req *http.Request) error {
+	if req == nil {
+		return nil // unparsable URL: let the underlying service report it
+	}
+
 	serviceKey := rl.config.KeyFunc(req)
 
 	allowed, retryAfter, err := rl.store.Allow(req.Context(), serviceKey, rl.config)
