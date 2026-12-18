@@ -1080,3 +1080,175 @@ func TestLogger_CloseWithoutFile(t *testing.T) {
 		})
 	}
 }
+
+var (
+	errDiskFull = errors.New("disk full")
+	errBoom     = errors.New("boom")
+	errA        = errors.New("a")
+	errB        = errors.New("b")
+)
+
+// fieldErr has an exported field, so encoding/json writes it. Log queries read
+// such fields, so the JSON shape must stay.
+type fieldErr struct{ Code int }
+
+func (e fieldErr) Error() string { return fmt.Sprintf("field error %d", e.Code) }
+
+// embedsFieldErr has no field of its own: encoding/json inlines the embedded one.
+type embedsFieldErr struct{ fieldErr }
+
+// hiddenErr has only fields encoding/json skips, so it would be written as {}.
+type hiddenErr struct {
+	Cause string `json:"-"`
+	code  int
+}
+
+func (e *hiddenErr) Error() string { return fmt.Sprintf("%s %d", e.Cause, e.code) }
+
+// jsonErr controls its own JSON and must keep it.
+type jsonErr struct{}
+
+func (jsonErr) Error() string { return "json err text" }
+
+func (jsonErr) MarshalJSON() ([]byte, error) { return []byte(`{"custom":true}`), nil }
+
+// ptrErr dereferences its receiver, so Error() on a typed-nil pointer panics.
+type ptrErr struct{ msg string }
+
+func (e *ptrErr) Error() string { return e.msg }
+
+func errLine(msg string) string {
+	return `{"level":"ERROR","time":"<TIME>","message":` + msg + `,"gofrVersion":"<VERSION>"}` + "\n"
+}
+
+// Test_LogWireFormat_ErrorArgIsText pins that an error argument encoding/json
+// would write as {} is written as its Error() text, and that every other error
+// keeps the JSON it has.
+func Test_LogWireFormat_ErrorArgIsText(t *testing.T) {
+	tests := []struct {
+		name string
+		log  func(l *logger)
+		want string
+	}{
+		{"single error", func(l *logger) { l.Error(errDiskFull) }, `"disk full"`},
+		{"error in args", func(l *logger) { l.Error("save failed:", errDiskFull) }, `["save failed:","disk full"]`},
+		{"wrapped", func(l *logger) { l.Error(fmt.Errorf("open config: %w", errDiskFull)) }, `"open config: disk full"`},
+		{"joined", func(l *logger) { l.Error(errors.Join(errA, errB)) }, `"a\nb"`},
+		{"only hidden fields", func(l *logger) { l.Error(&hiddenErr{Cause: "quota", code: 3}) }, `"quota 3"`},
+		{"exported field keeps its JSON", func(l *logger) { l.Error(fieldErr{Code: 7}) }, `{"Code":7}`},
+		{"embedded field keeps its JSON", func(l *logger) { l.Error(embedsFieldErr{fieldErr{Code: 7}}) }, `{"Code":7}`},
+		{
+			"PathError keeps its JSON",
+			func(l *logger) { l.Error(&os.PathError{Op: "open", Path: "a.txt", Err: errDiskFull}) },
+			`{"Op":"open","Path":"a.txt","Err":{}}`,
+		},
+		{"MarshalJSON error keeps its JSON", func(l *logger) { l.Error(jsonErr{}) }, `{"custom":true}`},
+		{"typed-nil pointer error", func(l *logger) { l.Error((*ptrErr)(nil)) }, `null`},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := &bytes.Buffer{}
+			tc.log(newBufLogger(buf))
+
+			assert.Equal(t, errLine(tc.want), logCharNormalize(buf.String()))
+		})
+	}
+}
+
+// Old code: the ContextLogger path copies args (extractTraceIDAndFilterArgs) but still
+// stores the error, which encodes as {}.
+func TestContextLogger_ErrorArgIsText(t *testing.T) {
+	buf := &bytes.Buffer{}
+
+	cl := ContextLoggerFor(benchSpanContext(), newBufLogger(buf))
+	cl.Error(errDiskFull)
+
+	out := buf.String()
+	assert.Contains(t, out, `"message":"disk full"`)
+	assert.Contains(t, out, `"trace_id":"0102030405060708090a0b0c0d0e0f10"`)
+}
+
+// Old code: logEntry stores the error, written as {}.
+func TestErrorEntry_ErrorIsText(t *testing.T) {
+	buf := &bytes.Buffer{}
+
+	newBufLogger(buf).ErrorEntry(errBoom)
+
+	assert.Equal(t, errLine(`"boom"`), logCharNormalize(buf.String()))
+}
+
+// Guards the no-marker fast path, where the filtered args ARE the caller's
+// variadic slice (extractTraceIDAndFilterArgs): the fix must not write into it.
+func TestLogger_ErrorArgDoesNotMutateCallerSlice(t *testing.T) {
+	args := []any{"x", errDiskFull}
+
+	newBufLogger(&bytes.Buffer{}).Error(args...)
+
+	require.Equal(t, errDiskFull, args[1])
+}
+
+// Terminal output formats with %v and is unaffected.
+func TestPrettyPrint_ErrorArgUnchanged(t *testing.T) {
+	buf := &bytes.Buffer{}
+	l := newBufLogger(buf)
+	l.isTerminal = true
+
+	l.Error("x", errDiskFull)
+
+	assert.Contains(t, buf.String(), "[x disk full]")
+}
+
+// panicErr panics in Error(), like datasource.ErrorDB{} with an empty Message.
+type panicErr struct{ inner error }
+
+func (e panicErr) Error() string { return e.inner.Error() }
+
+// When Error() panics the logger must not panic and must write what
+// encoding/json wrote before: {} for a struct error, null for a typed-nil pointer.
+// Formatted calls go through fmt, as before.
+func TestLogger_PanickingErrorKeepsItsJSON(t *testing.T) {
+	tests := []struct {
+		name string
+		log  func(l *logger)
+		want string
+	}{
+		{"single", func(l *logger) { l.Error(panicErr{}) }, `{}`},
+		{"in args", func(l *logger) { l.Error("save failed:", panicErr{}) }, `["save failed:",{}]`},
+		{"next to a working error", func(l *logger) { l.Error(errDiskFull, panicErr{}) }, `["disk full",{}]`},
+		{"error entry", func(l *logger) { l.ErrorEntry(panicErr{}) }, `{}`},
+		{"typed-nil single", func(l *logger) { l.Error((*ptrErr)(nil)) }, `null`},
+		{"typed-nil in args", func(l *logger) { l.Error("save failed:", (*ptrErr)(nil)) }, `["save failed:",null]`},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := &bytes.Buffer{}
+
+			require.NotPanics(t, func() { tc.log(newBufLogger(buf)) })
+			assert.Equal(t, errLine(tc.want), logCharNormalize(buf.String()))
+		})
+	}
+}
+
+func TestLogger_PanickingErrorFormattedGoesThroughFmt(t *testing.T) {
+	buf := &bytes.Buffer{}
+
+	newBufLogger(buf).Errorf("failed: %v", panicErr{})
+
+	assert.Contains(t, buf.String(), "%!v(PANIC=Error method:")
+}
+
+// Only Error() itself may allocate: the per-type field check is cached.
+func TestErrorText_DoesNotAllocate(t *testing.T) {
+	errorText(errDiskFull) // fill the cache
+
+	assert.Zero(t, testing.AllocsPerRun(100, func() { _, _ = errorText(errDiskFull) }))
+}
+
+// A multi-argument message with no error is returned as-is, without allocating.
+func TestJSONMessage_NoErrorDoesNotAllocate(t *testing.T) {
+	msg := any([]any{"a", 1})
+
+	assert.Zero(t, testing.AllocsPerRun(100, func() { _ = jsonMessage(msg) }))
+}
