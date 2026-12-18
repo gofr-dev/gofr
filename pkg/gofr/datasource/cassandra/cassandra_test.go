@@ -51,7 +51,7 @@ func initTest(t *testing.T) (*Client, *mockDependencies) {
 	client.UseTracer(otel.GetTracerProvider().Tracer("gofr-cassandra"))
 
 	client.cassandra.session = mockSession
-	client.cassandra.batches = map[string]batch{mockBatchName: mockBatch}
+	client.cassandra.batches = map[string]*namedBatch{mockBatchName: {b: mockBatch}}
 
 	mockMetrics.EXPECT().RecordHistogram(gomock.AssignableToTypeOf(context.Background()), "app_cassandra_stats",
 		gomock.AssignableToTypeOf(float64(0)), "hostname", client.config.Hosts, "keyspace", client.config.Keyspace).AnyTimes()
