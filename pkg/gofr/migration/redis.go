@@ -88,6 +88,16 @@ func (m redisMigrator) beginTransaction(c *container.Container) (transactionData
 func (m redisMigrator) commitMigration(c *container.Container, data *transactionData) error {
 	migrationVersion := strconv.FormatInt(data.MigrationNumber, 10)
 
+	// Run the migration's own commands first. Redis has no rollback: if a command fails inside EXEC the
+	// others are still applied, so the record must not be part of this transaction.
+	// An empty pipeline is a no-op, which also avoids leaving a dangling transaction.
+	_, err := data.RedisTx.Exec(context.Background())
+	if err != nil {
+		c.Logger.Errorf("migration %v for Redis failed with err: %v", migrationVersion, err)
+
+		return err
+	}
+
 	if data.UsedDatasources[dsRedis] {
 		jsonData, err := json.Marshal(redisData{
 			Method:    migrationMethodUP,
@@ -100,7 +110,7 @@ func (m redisMigrator) commitMigration(c *container.Container, data *transaction
 			return err
 		}
 
-		_, err = data.RedisTx.HSet(context.Background(), "gofr_migrations", map[string]string{migrationVersion: string(jsonData)}).Result()
+		err = c.Redis.HSet(context.Background(), "gofr_migrations", map[string]string{migrationVersion: string(jsonData)}).Err()
 		if err != nil {
 			c.Logger.Errorf("migration %v for Redis failed with err: %v", migrationVersion, err)
 
@@ -108,19 +118,15 @@ func (m redisMigrator) commitMigration(c *container.Container, data *transaction
 		}
 	}
 
-	// Always execute the pipeline to avoid leaving dangling transactions.
-	_, err := data.RedisTx.Exec(context.Background())
-	if err != nil {
-		c.Logger.Errorf("migration %v for Redis failed with err: %v", migrationVersion, err)
-
-		return err
-	}
-
 	return m.migrator.commitMigration(c, data)
 }
 
 func (m redisMigrator) rollback(c *container.Container, data *transactionData) {
 	data.RedisTx.Discard()
+
+	// Fatalf below exits the process and skips the deferred unlock, so release the lock here;
+	// otherwise the next start waits for the lock TTL to expire. Only a lock this run owns is deleted.
+	_ = m.releaseLock(c, data.OwnerID)
 
 	m.migrator.rollback(c, data)
 
@@ -195,6 +201,15 @@ func (redisMigrator) startRefresh(ctx context.Context, cancel context.CancelFunc
 }
 
 func (m redisMigrator) unlock(c *container.Container, ownerID string) error {
+	if err := m.releaseLock(c, ownerID); err != nil {
+		return err
+	}
+
+	return m.migrator.unlock(c, ownerID)
+}
+
+// releaseLock deletes the lock key only if ownerID still holds it.
+func (redisMigrator) releaseLock(c *container.Container, ownerID string) error {
 	// Use Lua script to ensure we only delete the lock if we own it
 	script := `
 		if redis.call("get", KEYS[1]) == ARGV[1] then
@@ -220,7 +235,7 @@ func (m redisMigrator) unlock(c *container.Container, ownerID string) error {
 
 	c.Debug("Redis lock released successfully")
 
-	return m.migrator.unlock(c, ownerID)
+	return nil
 }
 
 func (redisMigrator) name() string {
