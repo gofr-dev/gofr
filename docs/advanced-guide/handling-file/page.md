@@ -50,7 +50,8 @@ func main() {
 
 > FTP reads use their own connections, next to the one connection GoFr keeps for listing, stat, delete and writes:
 > - each file opened for reading holds one connection until it is closed;
-> - each `ReadAt` call opens one more connection while it runs, even though the file is already open (`Seek` replaces the file's connection, so it doesn't add one).
+> - each `ReadAt` call opens one more connection while it runs, even though the file is already open (`Seek` replaces the file's connection, so it doesn't add one);
+> - `RemoveAll` on a server without `MLST` opens one more connection while it runs, to list hidden files.
 >
 > So the FTP account needs to allow 1 session, plus one per open file, plus one per `ReadAt` running at the same time; an open file that is read with `ReadAt` needs 3. On a server that limits a user (or an IP address) to fewer sessions, the read that goes over the limit fails with a connection or login error, for example vsftpd's `421 There are too many connections from your internet address`. Raise the limit (`max_per_ip` / `max_clients` in vsftpd) or use an account without one.
 
@@ -553,7 +554,11 @@ err := ctx.File.Remove("my_dir")
 The `RemoveAll` command deletes all subdirectories as well. If you delete the current working directory, such as "../currentDir", the working directory is left as it is, so change to an existing directory before you use relative paths again.
 
 > Note: In S3, RemoveAll only supports deleting directories and will return an error if a file path (as indicated by a file extension) is provided for S3.
-> GCS and Azure File Storage handle both files and directories.
+> GCS, Azure File Storage and FTP handle both files and directories.
+>
+> On FTP, `RemoveAll` deletes the files and subdirectories under the path and then the directory itself, without changing the connection's working directory. `RemoveAll` returns an error and deletes nothing for an empty path and for the store root (`"."`, `"/"` or any spelling that cleans to one), so it never empties `RemoteDir`. A path that leads outside `RemoteDir` (`..`) returns an error too.
+>
+> If one entry cannot be deleted, `RemoveAll` goes on with the other entries and returns the errors at the end. On a server without `MLST` (for example vsftpd), the walk lists with `LIST -a` on one extra connection that it opens for the call and closes, so hidden files such as `.env` or `.git` are deleted too; listings by `ReadDir` are not changed. If the server refuses `LIST -a`, the walk uses the plain listing, and `RemoveAll` returns an error for a directory that still holds hidden files.
 
 ```go
 err := ctx.File.RemoveAll("my_dir/my_text")
