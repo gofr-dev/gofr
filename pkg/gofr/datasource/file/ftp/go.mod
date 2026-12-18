@@ -8,7 +8,7 @@ require (
 	github.com/jlaffaye/ftp v0.2.4
 	github.com/stretchr/testify v1.12.1
 	go.uber.org/mock v0.6.0
-	gofr.dev v1.63.1
+	gofr.dev v1.65.0
 )
 
 require (
