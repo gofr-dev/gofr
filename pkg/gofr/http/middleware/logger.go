@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"runtime/debug"
@@ -15,6 +14,8 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/trace"
+
+	"gofr.dev/pkg/gofr/internal/requestlog"
 )
 
 var errHijackNotSupported = errors.New("response writer does not support hijacking")
@@ -96,18 +97,9 @@ func (w *StatusResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return nil, nil, fmt.Errorf("%w: cannot hijack connection", errHijackNotSupported)
 }
 
-// RequestLog represents a log entry for HTTP requests.
-type RequestLog struct {
-	TraceID      string `json:"trace_id,omitempty"`
-	SpanID       string `json:"span_id,omitempty"`
-	StartTime    string `json:"start_time,omitempty"`
-	ResponseTime int64  `json:"response_time,omitempty"`
-	Method       string `json:"method,omitempty"`
-	UserAgent    string `json:"user_agent,omitempty"`
-	IP           string `json:"ip,omitempty"`
-	URI          string `json:"uri,omitempty"`
-	Response     int    `json:"response,omitempty"`
-}
+// RequestLog represents a log entry for HTTP requests. It is an alias so the logging package can
+// write it without reflection; the fields, tags and methods are the same.
+type RequestLog = requestlog.RequestLog
 
 // zeroTraceID is the canonical 32-zero string the W3C trace-context
 // invalid TraceID prints to. We use it for the X-Correlation-ID
@@ -116,30 +108,6 @@ type RequestLog struct {
 // GoFr emitted before PR-7's internal optimization.
 const zeroTraceID = "00000000000000000000000000000000"
 const zeroSpanID = "0000000000000000"
-
-func (rl *RequestLog) PrettyPrint(writer io.Writer) {
-	fmt.Fprintf(writer, "\u001B[38;5;8m%s \u001B[38;5;%dm%-6d\u001B[0m "+
-		"%8d\u001B[38;5;8mµs\u001B[0m %s %s \n", rl.TraceID, colorForStatusCode(rl.Response), rl.Response, rl.ResponseTime, rl.Method, rl.URI)
-}
-
-func colorForStatusCode(status int) int {
-	const (
-		blue   = 34
-		red    = 202
-		yellow = 220
-	)
-
-	switch {
-	case status >= 200 && status < 300:
-		return blue
-	case status >= 400 && status < 500:
-		return yellow
-	case status >= 500 && status < 600:
-		return red
-	}
-
-	return 0
-}
 
 // canonicalCorrelationID is the canonical spelling of the correlation-ID header
 // -- textproto.CanonicalMIMEHeaderKey("X-Correlation-ID") -- written out so no
