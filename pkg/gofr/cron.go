@@ -297,10 +297,11 @@ func (e errReversedRange) Error() string {
 // errInvalidStep denotes a step in schedule that is not greater than zero, which would never advance.
 type errInvalidStep struct {
 	input string
+	max   int
 }
 
 func (e errInvalidStep) Error() string {
-	return fmt.Sprintf("step must be greater than 0 in %s", e.input)
+	return fmt.Sprintf("step must be greater than 0 and at most %d in %s", e.max, e.input)
 }
 
 // errEmptyListValue denotes an empty value in a comma separated list in schedule, left by a leading, trailing or

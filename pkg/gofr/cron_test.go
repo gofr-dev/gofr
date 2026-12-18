@@ -172,6 +172,14 @@ func TestCron_parseSchedule_Error(t *testing.T) {
 			expErrString: "step must be greater than 0",
 		},
 		{
+			desc: "step too large or overflows int",
+			schedules: []string{
+				"30-59/99999999999999999999 * * * * *",
+				"*/99999999999999999999 * * * * *",
+			},
+			expErrString: "step must be greater than 0 and at most 59",
+		},
+		{
 			desc: "reversed range",
 			schedules: []string{
 				"10-5/2 * * * *",
@@ -1133,9 +1141,9 @@ func TestErrReversedRange_Error(t *testing.T) {
 }
 
 func TestErrInvalidStep_Error(t *testing.T) {
-	err := errInvalidStep{input: "*/0"}
+	err := errInvalidStep{input: "*/0", max: 59}
 
-	expected := "step must be greater than 0 in */0"
+	expected := "step must be greater than 0 and at most 59 in */0"
 	assert.Equal(t, expected, err.Error())
 }
 
