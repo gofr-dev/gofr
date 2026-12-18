@@ -29,7 +29,7 @@ const (
 	// allocsOriginalEngine is the original engine, used up to Go 1.26 (and on later
 	// Go with GOEXPERIMENT=nojsonv2).
 	//
-	// The request log line no longer goes through encoding/json (RequestLog.AppendJSON),
+	// The request log line no longer goes through encoding/json (requestlog.AppendJSON),
 	// so the engines no longer differ here; only the json/v2 count is measured by CI.
 	allocsOriginalEngine = 6
 	// allocsJSONv2 is json/v2, the engine from Go 1.27. Before the request log line
