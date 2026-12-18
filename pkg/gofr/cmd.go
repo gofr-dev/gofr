@@ -48,15 +48,9 @@ func (cmd *cmd) Run(c *container.Container) bool {
 		return false
 	}
 
-	r := cmd.handler(args)
-
-	var valueOptions []string
-	if r != nil {
-		valueOptions = r.valueOptions
-	}
-
+	r, routeArgs := cmd.handler(args)
 	responder := &cmd2.Responder{}
-	ctx := newCMDContext(responder, cmd2.NewRequestWithOptions(args, valueOptions...), c, cmd.out)
+	ctx := newCMDContext(responder, cmd2.NewRequest(routeArgs), c, cmd.out)
 
 	commandForError := getCommandForError(subCommand, firstArg)
 
@@ -75,11 +69,9 @@ func (cmd *cmd) Run(c *container.Container) bool {
 }
 
 // parseArgs parses command line arguments and returns subCommand, showHelp flag, and firstArg.
-// The argument after an option named in valueOptions is that option's value, not part of subCommand.
-func parseArgs(args []string, valueOptions ...string) (subCommand string, showHelp bool, firstArg string) {
+func parseArgs(args []string) (subCommand string, showHelp bool, firstArg string) {
 	subCommand = ""
 	showHelp = false
-	isValueNext := false
 
 	for _, a := range args {
 		if a == "" {
@@ -88,7 +80,6 @@ func parseArgs(args []string, valueOptions ...string) (subCommand string, showHe
 
 		if a == helpFlagShort || a == helpFlagLong {
 			showHelp = true
-			isValueNext = false
 
 			continue
 		}
@@ -97,28 +88,56 @@ func parseArgs(args []string, valueOptions ...string) (subCommand string, showHe
 			firstArg = a
 		}
 
-		if a[0] == '-' {
-			isValueNext = takesValue(a, valueOptions)
-
-			continue
+		if a[0] != '-' {
+			subCommand = subCommand + " " + a
 		}
-
-		if isValueNext {
-			isValueNext = false
-
-			continue
-		}
-
-		subCommand = subCommand + " " + a
 	}
 
 	return subCommand, showHelp, firstArg
 }
 
-func takesValue(option string, valueOptions []string) bool {
-	name := strings.TrimPrefix(strings.TrimPrefix(option, "-"), "-")
+// joinOptionValues turns "--name Alice" into "--name=Alice" for each option named in valueOptions,
+// so cmd.NewRequest reads Alice as the value of name and parseArgs does not treat it as part of the command.
+func joinOptionValues(args, valueOptions []string) []string {
+	if len(valueOptions) == 0 {
+		return args
+	}
 
-	return name != "" && !strings.Contains(name, "=") && slices.Contains(valueOptions, name)
+	joined := make([]string, 0, len(args))
+
+	for i := 0; i < len(args); i++ {
+		if takesValue(args[i], valueOptions) {
+			if next := nextArg(args, i); next < len(args) && args[next][0] != '-' {
+				joined = append(joined, args[i]+"="+args[next])
+				i = next
+
+				continue
+			}
+		}
+
+		joined = append(joined, args[i])
+	}
+
+	return joined
+}
+
+func takesValue(arg string, valueOptions []string) bool {
+	if arg == "" || arg[0] != '-' || arg == helpFlagShort || arg == helpFlagLong {
+		return false
+	}
+
+	name := strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-")
+
+	return !strings.Contains(name, "=") && slices.Contains(valueOptions, name)
+}
+
+func nextArg(args []string, i int) int {
+	next := i + 1
+	for next < len(args) && args[next] == "" {
+		next++
+	}
+
+	return next
 }
 
 // getCommandForError returns the command string to use in error messages.
@@ -151,20 +170,21 @@ func (cmd *cmd) noCommandResponse(r *route, ctx *Context, subCommand string) boo
 	return false
 }
 
-// handler finds the first route whose pattern matches the command, reading each route's own value options.
-func (cmd *cmd) handler(args []string) *route {
+// handler returns the first route matching the command, along with args rewritten for that route's value options.
+func (cmd *cmd) handler(args []string) (matched *route, routeArgs []string) {
 	for _, r := range cmd.routes {
-		subCommand, _, _ := parseArgs(args, r.valueOptions...)
+		joined := joinOptionValues(args, r.valueOptions)
+		subCommand, _, _ := parseArgs(joined)
 
 		// Trim leading dashes
 		path := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(subCommand, "--"), "-"))
 
 		if strings.HasPrefix(path, r.pattern) {
-			return &r
+			return &r, joined
 		}
 	}
 
-	return nil
+	return nil, args
 }
 
 // AddDescription adds the description text for a specified subcommand.

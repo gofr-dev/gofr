@@ -421,6 +421,10 @@ func Test_Run_OptionValues(t *testing.T) {
 			"greet", []Options{AddValueOptions("name")}, map[string]string{"name": "Alice"}},
 		{"declared value option before the command", []string{"--name", "Alice", "greet"},
 			"greet", []Options{AddValueOptions("name")}, map[string]string{"name": "Alice"}},
+		{"declared value option given with equals", []string{"greet", "--name=Alice"},
+			"greet", []Options{AddValueOptions("name")}, map[string]string{"name": "Alice"}},
+		{"declared value option inside a multi-word command", []string{"user", "--name", "Alice", "add"},
+			"user add", []Options{AddValueOptions("name")}, map[string]string{"name": "Alice"}},
 		{"undeclared flag before a subcommand word", []string{"migrate", "--dry-run", "up"},
 			"migrate up", nil, map[string]string{"dry-run": "true"}},
 		{"undeclared flag before an argument", []string{"add", "--verbose", "file.txt"},
@@ -475,4 +479,29 @@ func Test_Run_ValueOptionsAreScopedToTheirRoute(t *testing.T) {
 	c.Run(container.NewContainer(config.NewEnvFile("", logging.NewMockLogger(logging.DEBUG))))
 
 	assert.Equal(t, "add", called)
+}
+
+func Test_joinOptionValues(t *testing.T) {
+	testCases := []struct {
+		desc string
+		args []string
+		want []string
+	}{
+		{"value after the subcommand", []string{"greet", "--name", "Alice"}, []string{"greet", "--name=Alice"}},
+		{"value before the subcommand", []string{"--name", "Alice", "greet"}, []string{"--name=Alice", "greet"}},
+		{"short option", []string{"greet", "-name", "Alice"}, []string{"greet", "-name=Alice"}},
+		{"value given with equals", []string{"greet", "--name=Alice"}, []string{"greet", "--name=Alice"}},
+		{"undeclared option", []string{"add", "--verbose", "file.txt"}, []string{"add", "--verbose", "file.txt"}},
+		{"next argument is an option", []string{"greet", "--name", "-v"}, []string{"greet", "--name", "-v"}},
+		{"value starting with a dash", []string{"greet", "--name", "-5"}, []string{"greet", "--name", "-5"}},
+		{"option at the end", []string{"greet", "--name"}, []string{"greet", "--name"}},
+		{"empty arguments in between", []string{"greet", "--name", "", "Alice"}, []string{"greet", "--name=Alice"}},
+		{"help flag", []string{"greet", "-h", "Alice"}, []string{"greet", "-h", "Alice"}},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			assert.Equal(t, tc.want, joinOptionValues(tc.args, []string{"name", "h"}))
+		})
+	}
 }

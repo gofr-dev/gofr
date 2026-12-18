@@ -163,37 +163,3 @@ func TestNewRequest_OptionParsing(t *testing.T) {
 		})
 	}
 }
-
-func TestRequest_ValueOptions(t *testing.T) {
-	testCases := []struct {
-		desc         string
-		args         []string
-		valueOptions []string
-		params       map[string]string
-	}{
-		{"declared option takes the next word", []string{"greet", "--name", "Alice"},
-			[]string{"name"}, map[string]string{"name": "Alice"}},
-		{"declared short option takes the next word", []string{"greet", "-n", "Alice"},
-			[]string{"n"}, map[string]string{"n": "Alice"}},
-		{"declared option followed by an option stays true", []string{"greet", "--name", "-v"},
-			[]string{"name"}, map[string]string{"name": "true", "v": "true"}},
-		{"declared option at the end stays true", []string{"greet", "--name"},
-			[]string{"name"}, map[string]string{"name": "true"}},
-		{"equals form is unchanged", []string{"greet", "--name=Bob", "Alice"},
-			[]string{"name"}, map[string]string{"name": "Bob"}},
-		{"undeclared option stays true", []string{"add", "--verbose", "file.txt"},
-			nil, map[string]string{"verbose": "true"}},
-		{"value starting with a dash is read as an option", []string{"greet", "--name", "-5"},
-			[]string{"name"}, map[string]string{"name": "true", "5": "true"}},
-		{"value starting with a dash works with equals", []string{"greet", "--name=-5"},
-			[]string{"name"}, map[string]string{"name": "-5"}},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.desc, func(t *testing.T) {
-			r := NewRequestWithOptions(tc.args, tc.valueOptions...)
-
-			assert.Equal(t, tc.params, r.params)
-		})
-	}
-}

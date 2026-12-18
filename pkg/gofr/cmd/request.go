@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -24,13 +23,6 @@ const trueString = "true"
 // NewRequest creates a Request from a list of arguments. This way we can simulate running a command without actually
 // doing it. It makes the code more testable this way.
 func NewRequest(args []string) *Request {
-	return NewRequestWithOptions(args)
-}
-
-// NewRequestWithOptions creates a Request like NewRequest, except that options named in valueOptions take the
-// next argument as their value, so "--name Alice" sets name to "Alice". A value that starts with "-" must use
-// the "--name=-5" form, because "--name -5" reads "-5" as another option.
-func NewRequestWithOptions(args []string, valueOptions ...string) *Request {
 	r := Request{
 		flags:  make(map[string]bool),
 		params: make(map[string]string),
@@ -41,24 +33,14 @@ func NewRequestWithOptions(args []string, valueOptions ...string) *Request {
 		argsLen2 = 2
 	)
 
-	pending := ""
-
 	for _, arg := range args {
 		if arg == "" {
 			continue // This takes cares of cases where command has multiple space in between.
 		}
 
 		if arg[0] != '-' {
-			if pending != "" {
-				r.params[pending] = arg
-			}
-
-			pending = ""
-
 			continue
 		}
-
-		pending = ""
 
 		if len(arg) == 1 {
 			continue
@@ -75,7 +57,6 @@ func NewRequestWithOptions(args []string, valueOptions ...string) *Request {
 		case argsLen1:
 			// Support -t -a etc.
 			r.params[values[0]] = trueString
-			pending = valueOption(values[0], valueOptions)
 		case argsLen2:
 			// Support -a=b
 			r.params[values[0]] = values[1]
@@ -83,14 +64,6 @@ func NewRequestWithOptions(args []string, valueOptions ...string) *Request {
 	}
 
 	return &r
-}
-
-func valueOption(name string, valueOptions []string) string {
-	if !slices.Contains(valueOptions, name) {
-		return ""
-	}
-
-	return name
 }
 
 // Param returns the value of the parameter for key.
