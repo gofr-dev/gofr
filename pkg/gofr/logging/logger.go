@@ -8,10 +8,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/term"
 
 	"gofr.dev/pkg/gofr/internal/jsonenc"
+	"gofr.dev/pkg/gofr/internal/requestlog"
 	"gofr.dev/pkg/gofr/version"
 )
 
@@ -228,19 +230,13 @@ func (l *logger) logEntry(level Level, msg any) {
 		return
 	}
 
-	if a, ok := msg.(jsonAppender); ok && appendableTime(entry.Time) {
-		writeAppended(out, &entry, a)
-
-		return
+	if rl, ok := msg.(*requestlog.RequestLog); ok && appendableTime(entry.Time) && utf8.ValidString(entry.GofrVersion) {
+		if writeAppended(out, &entry, rl) {
+			return
+		}
 	}
 
 	l.encodeJSON(&entry, out)
-}
-
-// jsonAppender is implemented by a message that can write itself as exactly the JSON encoding/json
-// would produce for it. Only the HTTP request log does; every other message takes the reflective path.
-type jsonAppender interface {
-	AppendJSON(dst []byte) []byte
 }
 
 // lineBufPool holds the buffers request log lines are assembled in, so a line costs no allocation.
@@ -273,8 +269,9 @@ func appendableTime(t time.Time) bool {
 
 // writeAppended writes the same bytes encodeJSON writes for entry, assembled by hand in a pooled
 // buffer and sent with one Write. Field order and escaping mirror logEntry's struct tags; TraceID is
-// never set on this path (omitempty), so it is not written.
-func writeAppended(out io.Writer, entry *logEntry, msg jsonAppender) {
+// never set on this path (omitempty), so it is not written. It writes nothing and returns false when a
+// string in the line is not valid UTF-8; the caller then uses encodeJSON.
+func writeAppended(out io.Writer, entry *logEntry, msg *requestlog.RequestLog) bool {
 	bp, _ := lineBufPool.Get().(*[]byte)
 
 	b := (*bp)[:0]
@@ -283,7 +280,16 @@ func writeAppended(out io.Writer, entry *logEntry, msg jsonAppender) {
 	b = append(b, `,"time":"`...)
 	b = entry.Time.AppendFormat(b, time.RFC3339Nano)
 	b = append(b, `","message":`...)
-	b = msg.AppendJSON(b)
+
+	b, ok := requestlog.AppendJSON(b, msg)
+	if !ok {
+		*bp = b
+
+		lineBufPool.Put(bp)
+
+		return false
+	}
+
 	b = append(b, `,"gofrVersion":`...)
 	b = jsonenc.AppendString(b, entry.GofrVersion)
 	b = append(b, "}\n"...)
@@ -293,12 +299,14 @@ func writeAppended(out io.Writer, entry *logEntry, msg jsonAppender) {
 	// A line far larger than usual (a huge user agent, say) is not kept: pooling its buffer would pin
 	// that memory for the life of the process.
 	if cap(b) > maxPooledLineBuf {
-		return
+		return true
 	}
 
 	*bp = b
 
 	lineBufPool.Put(bp)
+
+	return true
 }
 
 const maxPooledLineBuf = 64 << 10

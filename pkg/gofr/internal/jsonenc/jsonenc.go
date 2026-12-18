@@ -4,29 +4,16 @@
 package jsonenc
 
 import (
-	"bytes"
-	"encoding/json"
 	"strconv"
 	"unicode/utf8"
 )
 
 const hexDigits = "0123456789abcdef"
 
-// rawReplacement reports whether the running encoding/json writes a byte of invalid UTF-8 as the raw
-// replacement character instead of the escape `\ufffd`. Go 1.25 and 1.26 write the escape; Go 1.27,
-// whose encoding/json is built on json/v2, writes the character. It is measured from encoding/json
-// itself so this package matches whichever toolchain compiled it.
-//
-//nolint:gochecknoglobals // computed once from the standard library, read-only afterwards
-var rawReplacement = func() bool {
-	b, err := json.Marshal("\xff")
-
-	return err == nil && !bytes.Contains(b, []byte(`\ufffd`))
-}()
-
-// AppendString appends s as a quoted JSON string: `"` and `\` escaped, control characters as \b \f \n
-// \r \t or \u00XX, `<` `>` `&` as \u003c \u003e \u0026, U+2028 and U+2029 escaped, and each byte of
-// invalid UTF-8 replaced as encoding/json does.
+// AppendString appends s as a quoted JSON string: " and \ escaped, control characters as \b \f \n
+// \r \t or \u00XX, < > & as \u003c \u003e \u0026, and U+2028 and U+2029 escaped. s must be valid
+// UTF-8: what encoding/json writes for invalid bytes differs between Go versions, so a caller keeps
+// such a string on the reflective path.
 func AppendString(dst []byte, s string) []byte {
 	dst = append(dst, '"')
 	start := 0
@@ -51,27 +38,17 @@ func AppendString(dst []byte, s string) []byte {
 
 		c, size := utf8.DecodeRuneInString(s[i:])
 
-		switch {
-		case c == utf8.RuneError && size == 1:
-			dst = append(dst, s[start:i]...)
-
-			if rawReplacement {
-				dst = append(dst, "\ufffd"...)
-			} else {
-				dst = append(dst, `\ufffd`...)
-			}
-
-			i += size
-			start = i
-		case c == '\u2028' || c == '\u2029':
+		if c == '\u2028' || c == '\u2029' {
 			dst = append(dst, s[start:i]...)
 			dst = append(dst, `\u202`...)
 			dst = append(dst, hexDigits[c&0xF])
 			i += size
 			start = i
-		default:
-			i += size
+
+			continue
 		}
+
+		i += size
 	}
 
 	dst = append(dst, s[start:]...)

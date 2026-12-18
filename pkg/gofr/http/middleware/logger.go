@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"runtime/debug"
@@ -16,7 +15,7 @@ import (
 
 	"go.opentelemetry.io/otel/trace"
 
-	"gofr.dev/pkg/gofr/internal/jsonenc"
+	"gofr.dev/pkg/gofr/internal/requestlog"
 )
 
 var errHijackNotSupported = errors.New("response writer does not support hijacking")
@@ -98,70 +97,9 @@ func (w *StatusResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return nil, nil, fmt.Errorf("%w: cannot hijack connection", errHijackNotSupported)
 }
 
-// RequestLog represents a log entry for HTTP requests.
-type RequestLog struct {
-	TraceID      string `json:"trace_id,omitempty"`
-	SpanID       string `json:"span_id,omitempty"`
-	StartTime    string `json:"start_time,omitempty"`
-	ResponseTime int64  `json:"response_time,omitempty"`
-	Method       string `json:"method,omitempty"`
-	UserAgent    string `json:"user_agent,omitempty"`
-	IP           string `json:"ip,omitempty"`
-	URI          string `json:"uri,omitempty"`
-	Response     int    `json:"response,omitempty"`
-}
-
-// AppendJSON appends rl as encoding/json encodes it: declared field order, every field omitted when
-// zero. It lets the logger write the request log line without reflection; the logging package finds
-// it through an interface, so the two packages do not import each other. A reflective test fails if
-// a field is added to RequestLog without being handled here.
-func (rl *RequestLog) AppendJSON(b []byte) []byte {
-	if rl == nil {
-		return append(b, "null"...)
-	}
-
-	b = append(b, '{')
-	n := len(b)
-
-	b = appendStringField(b, n, "trace_id", rl.TraceID)
-	b = appendStringField(b, n, "span_id", rl.SpanID)
-	b = appendStringField(b, n, "start_time", rl.StartTime)
-
-	if rl.ResponseTime != 0 {
-		b = jsonenc.AppendInt(appendKey(b, n, "response_time"), rl.ResponseTime)
-	}
-
-	b = appendStringField(b, n, "method", rl.Method)
-	b = appendStringField(b, n, "user_agent", rl.UserAgent)
-	b = appendStringField(b, n, "ip", rl.IP)
-	b = appendStringField(b, n, "uri", rl.URI)
-
-	if rl.Response != 0 {
-		b = jsonenc.AppendInt(appendKey(b, n, "response"), int64(rl.Response))
-	}
-
-	return append(b, '}')
-}
-
-// appendKey writes `"key":`, preceded by a comma unless b is still just past the opening brace at n.
-func appendKey(b []byte, n int, key string) []byte {
-	if len(b) > n {
-		b = append(b, ',')
-	}
-
-	b = append(b, '"')
-	b = append(b, key...)
-
-	return append(b, '"', ':')
-}
-
-func appendStringField(b []byte, n int, key, v string) []byte {
-	if v == "" {
-		return b
-	}
-
-	return jsonenc.AppendString(appendKey(b, n, key), v)
-}
+// RequestLog represents a log entry for HTTP requests. It is an alias so the logging package can
+// write it without reflection; the fields, tags and methods are the same.
+type RequestLog = requestlog.RequestLog
 
 // zeroTraceID is the canonical 32-zero string the W3C trace-context
 // invalid TraceID prints to. We use it for the X-Correlation-ID
@@ -170,30 +108,6 @@ func appendStringField(b []byte, n int, key, v string) []byte {
 // GoFr emitted before PR-7's internal optimization.
 const zeroTraceID = "00000000000000000000000000000000"
 const zeroSpanID = "0000000000000000"
-
-func (rl *RequestLog) PrettyPrint(writer io.Writer) {
-	fmt.Fprintf(writer, "\u001B[38;5;8m%s \u001B[38;5;%dm%-6d\u001B[0m "+
-		"%8d\u001B[38;5;8mµs\u001B[0m %s %s \n", rl.TraceID, colorForStatusCode(rl.Response), rl.Response, rl.ResponseTime, rl.Method, rl.URI)
-}
-
-func colorForStatusCode(status int) int {
-	const (
-		blue   = 34
-		red    = 202
-		yellow = 220
-	)
-
-	switch {
-	case status >= 200 && status < 300:
-		return blue
-	case status >= 400 && status < 500:
-		return yellow
-	case status >= 500 && status < 600:
-		return red
-	}
-
-	return 0
-}
 
 // canonicalCorrelationID is the canonical spelling of the correlation-ID header
 // -- textproto.CanonicalMIMEHeaderKey("X-Correlation-ID") -- written out so no

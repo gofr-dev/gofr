@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +23,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 
+	"gofr.dev/pkg/gofr/internal/requestlog"
 	"gofr.dev/pkg/gofr/logging"
 	"gofr.dev/pkg/gofr/logging/remotelogger"
 	"gofr.dev/pkg/gofr/service"
@@ -221,27 +223,6 @@ func TestRequestLog_PrettyPrint(t *testing.T) {
 
 	assert.Equal(t, "\u001B[38;5;8m7e5c0e9a58839071d4d006dd1d0f4f3a \u001B[38;5;34m200   \u001B[0m"+
 		"     1432\u001B[38;5;8mµs\u001B[0m GET /test \n", w.String())
-}
-
-func Test_ColorForStatusCode(t *testing.T) {
-	testCases := []struct {
-		desc   string
-		code   int
-		expOut int
-	}{
-		{desc: "200 OK", code: 200, expOut: 34},
-		{desc: "201 Created", code: 201, expOut: 34},
-		{desc: "400 Bad Request", code: 400, expOut: 220},
-		{desc: "409 Conflict", code: 409, expOut: 220},
-		{desc: "500 Internal Srv Error", code: 500, expOut: 202},
-		{desc: "unknown status code", code: 0, expOut: 0},
-	}
-
-	for _, tc := range testCases {
-		out := colorForStatusCode(tc.code)
-
-		assert.Equal(t, tc.expOut, out)
-	}
 }
 
 func Test_StatusResponseWriter_WriteHeader(t *testing.T) {
@@ -1987,28 +1968,6 @@ func Test_LoggingContract_PrettyPrintEmptyRequestLog(t *testing.T) {
 	assert.Equal(t, want, buf.String())
 }
 
-// Test_LoggingContract_ColorForStatusCodeBoundaries pins every boundary of the
-// status -> color mapping used by PrettyPrint.
-func Test_LoggingContract_ColorForStatusCodeBoundaries(t *testing.T) {
-	tests := []struct {
-		status int
-		want   int
-	}{
-		{0, 0}, {100, 0}, {199, 0},
-		{200, 34}, {299, 34},
-		{300, 0}, {399, 0},
-		{400, 220}, {499, 220},
-		{500, 202}, {599, 202},
-		{600, 0}, {-1, 0},
-	}
-
-	for _, tc := range tests {
-		t.Run(fmt.Sprintf("status_%d", tc.status), func(t *testing.T) {
-			assert.Equal(t, tc.want, colorForStatusCode(tc.status))
-		})
-	}
-}
-
 // ---------------------------------------------------------------------------
 // E. Misc
 // ---------------------------------------------------------------------------
@@ -2108,4 +2067,112 @@ func Test_LoggingContract_ConcurrentRequestsShareThePool(t *testing.T) {
 	}
 
 	assert.Equal(t, n/2, errs, "half the requests were 500s; no status leaked across pooled writers")
+}
+
+// stdJSON is what encoding/json writes for rl.
+func stdJSON(tb testing.TB, rl *RequestLog) string {
+	tb.Helper()
+
+	b, err := json.Marshal(rl)
+	require.NoError(tb, err)
+
+	return string(b)
+}
+
+func TestRequestLog_AppendJSON_MatchesEncodingJSON(t *testing.T) {
+	tests := []struct {
+		name string
+		rl   RequestLog
+	}{
+		{"zero value", RequestLog{}},
+		{"typical", RequestLog{
+			TraceID: "e1f2d3c4b5a6978877665544332211ff", SpanID: "0011223344556677",
+			StartTime: "2024-03-01T12:34:56.789-05:00", ResponseTime: 1234, Method: "GET",
+			UserAgent: "curl/8.4.0", IP: "192.0.2.10", URI: "/api/v1/users?q=1", Response: 200,
+		}},
+		{"html characters", RequestLog{URI: "/a?x=<script>&y=>", UserAgent: "<b>&</b>"}},
+		{"quotes and backslashes", RequestLog{URI: `/a"b\c`, Method: `"`}},
+		{"control characters", RequestLog{URI: "/a\x00\x01\b\f\n\r\t\x1f\x7f"}},
+		{"line and paragraph separators", RequestLog{UserAgent: "a\u2028b\u2029c"}},
+		{"multi-byte", RequestLog{URI: "/café/日本/\U0001F600", UserAgent: "\ufffd"}},
+		{"extreme numbers", RequestLog{ResponseTime: 9223372036854775807, Response: -1}},
+		{"negative response time", RequestLog{ResponseTime: -5}},
+		{"only the last field", RequestLog{Response: 500}},
+		{"only a middle field", RequestLog{IP: "::1"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := requestlog.AppendJSON(nil, &tc.rl)
+
+			require.True(t, ok)
+			assert.Equal(t, stdJSON(t, &tc.rl), string(got))
+		})
+	}
+}
+
+// TestRequestLog_AppendJSON_DeclinesInvalidUTF8 pins that a string with invalid UTF-8 is left to
+// encoding/json: AppendJSON reports false and writes nothing, in any string field.
+func TestRequestLog_AppendJSON_DeclinesInvalidUTF8(t *testing.T) {
+	for _, rl := range []RequestLog{
+		{URI: "/\xff\xfe"}, {UserAgent: "a\xc3"}, {IP: "\xe2\x80"}, {Method: "\xed\xa0\x80"},
+		{TraceID: "\xff"}, {SpanID: "\xff"}, {StartTime: "\xff"},
+	} {
+		got, ok := requestlog.AppendJSON([]byte("keep"), &rl)
+
+		assert.False(t, ok, "%+v", rl)
+		assert.Equal(t, "keep", string(got))
+	}
+}
+
+// TestRequestLog_AppendJSON_HandlesEveryField fails when a field is added to RequestLog and AppendJSON
+// does not write it: each field is set alone to a non-zero value and the output compared with
+// encoding/json, which writes every exported field.
+func TestRequestLog_AppendJSON_HandlesEveryField(t *testing.T) {
+	typ := reflect.TypeOf(RequestLog{})
+
+	for i := 0; i < typ.NumField(); i++ {
+		f := typ.Field(i)
+
+		t.Run(f.Name, func(t *testing.T) {
+			var rl RequestLog
+
+			fv := reflect.ValueOf(&rl).Elem().Field(i)
+
+			switch fv.Kind() { //nolint:exhaustive // a new kind should fail loudly below
+			case reflect.String:
+				fv.SetString("v<&>\u2028")
+			case reflect.Int, reflect.Int64:
+				fv.SetInt(42)
+			default:
+				t.Fatalf("field %s has kind %s: teach AppendJSON and this test about it", f.Name, fv.Kind())
+			}
+
+			got, ok := requestlog.AppendJSON(nil, &rl)
+
+			require.True(t, ok)
+			assert.NotEqual(t, "{}", string(got), "AppendJSON dropped field %s", f.Name)
+			assert.Equal(t, stdJSON(t, &rl), string(got), "field %s", f.Name)
+		})
+	}
+}
+
+func FuzzRequestLogEncoding(f *testing.F) {
+	f.Add("e1f2", "0011", "2024-03-01T12:34:56.789-05:00", int64(1234), "GET", "curl/8", "192.0.2.10", "/a?q=1", 200)
+	f.Add("<>&", `"\`, "\u2028\u2029", int64(0), "x", "a", "\x00\x1f\x7f", "\ufffd", 0)
+	f.Add("", "", "", int64(-1), "", "", "", "", -1)
+
+	f.Fuzz(func(t *testing.T, traceID, spanID, start string, respTime int64, method, ua, ip, uri string, status int) {
+		rl := &RequestLog{
+			TraceID: traceID, SpanID: spanID, StartTime: start, ResponseTime: respTime,
+			Method: method, UserAgent: ua, IP: ip, URI: uri, Response: status,
+		}
+
+		got, ok := requestlog.AppendJSON(nil, rl)
+		if !ok {
+			t.Skip("invalid UTF-8 stays on the reflective path")
+		}
+
+		assert.Equal(t, stdJSON(t, rl), string(got))
+	})
 }
