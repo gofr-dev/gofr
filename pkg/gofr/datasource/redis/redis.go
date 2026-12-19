@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	otel "github.com/redis/go-redis/extra/redisotel/v9"
@@ -22,10 +23,12 @@ const (
 	redisPingTimeout = 5 * time.Second
 
 	// PubSub constants.
-	defaultRetryTimeout    = 10 * time.Second
-	subscribeRetryInterval = 100 * time.Millisecond // Shorter interval for connection checks in Subscribe
-	unsubscribeOpTimeout   = 2 * time.Second
-	goroutineWaitTimeout   = 5 * time.Second
+	defaultRetryTimeout       = 10 * time.Second
+	subscribeRetryInterval    = 100 * time.Millisecond // Shorter interval for connection checks in Subscribe
+	unsubscribeOpTimeout      = 2 * time.Second
+	goroutineWaitTimeout      = 5 * time.Second
+	defaultStreamClaimMinIdle = 30 * time.Second
+	defaultStreamClaimStartID = "0-0"
 )
 
 var (
@@ -114,7 +117,12 @@ type PubSub struct {
 	chanClosed      map[string]bool
 	closeOnce       map[string]*sync.Once // Ensure channels are closed only once
 	streamConsumers map[string]*streamConsumer
-	pendingRead     map[string]bool // Track if pending messages have been read for streams
+	pendingRead     map[string]bool                // Track if pending messages have been read for streams
+	nackedIDs       map[string][]string            // Explicitly nacked stream entry IDs awaiting targeted redelivery
+	inFlightIDs     map[string]map[string]struct{} // Stream entry IDs dispatched to receiveChan and awaiting Commit/Nack
+	claimCursor     map[string]string              // Cursor for XAUTOCLAIM idle pending entries per topic
+	nextClaimAt     map[string]time.Time           // Earliest time to run the next XAUTOCLAIM poll per topic
+	consumerSeq     atomic.Uint64
 	mu              sync.RWMutex
 	ctx             context.Context
 	cancel          context.CancelFunc
@@ -309,6 +317,9 @@ func newPubSub(client *redis.Client, redisCfg *Config, logger datasource.Logger,
 		closeOnce:       make(map[string]*sync.Once),
 		streamConsumers: make(map[string]*streamConsumer),
 		pendingRead:     make(map[string]bool),
+		nackedIDs:       make(map[string][]string),
+		inFlightIDs:     make(map[string]map[string]struct{}),
+		claimCursor:     make(map[string]string),
 	}
 
 	ps.ctx, ps.cancel = context.WithCancel(context.Background())
