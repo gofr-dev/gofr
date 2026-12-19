@@ -1567,3 +1567,41 @@ func TestCacheableMethodSet(t *testing.T) {
 			"%q is not a defined method and must not be cacheable", method)
 	}
 }
+
+func TestTracer_SkipsHealthCheckEndpoints(t *testing.T) {
+	tests := []struct {
+		name      string
+		path      string
+		wantSpans int
+	}{
+		{name: "skips alive endpoint", path: "/.well-known/alive", wantSpans: 0},
+		{name: "skips health endpoint", path: "/.well-known/health", wantSpans: 0},
+		{name: "traces normal endpoint", path: "/users", wantSpans: 1},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sr := tracetest.NewSpanRecorder()
+			tp := trace.NewTracerProvider(trace.WithSpanProcessor(sr))
+			prev := otel.GetTracerProvider()
+
+			otel.SetTracerProvider(tp)
+			t.Cleanup(func() { otel.SetTracerProvider(prev) })
+
+			called := false
+			handler := Tracer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				called = true
+
+				w.WriteHeader(http.StatusOK)
+			}))
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, http.NoBody)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+
+			assert.True(t, called)
+			assert.Equal(t, http.StatusOK, rec.Code)
+			assert.Len(t, sr.Ended(), tc.wantSpans)
+		})
+	}
+}
