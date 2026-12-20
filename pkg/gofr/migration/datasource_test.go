@@ -25,7 +25,9 @@ func Test_getMigratorDatastoreNotInitialized(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, map[int64]struct{}{}, applied, "TEST Failed \n Applied migrations is not an empty set")
 		require.NoError(t, mg.checkAndCreateMigrationTable(mockContainer), "TEST Failed")
-		assert.Equal(t, transactionData{}, mg.beginTransaction(mockContainer), "TEST Failed")
+		td, err := mg.beginTransaction(mockContainer)
+		require.NoError(t, err)
+		assert.Equal(t, transactionData{}, td, "TEST Failed")
 		require.NoError(t, mg.commitMigration(mockContainer, &transactionData{}), "TEST Failed")
 	})
 

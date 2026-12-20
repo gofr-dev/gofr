@@ -52,8 +52,8 @@ func (*Datasource) getAppliedMigrations(*container.Container) (map[int64]struct{
 	return map[int64]struct{}{}, nil
 }
 
-func (*Datasource) beginTransaction(*container.Container) transactionData {
-	return transactionData{}
+func (*Datasource) beginTransaction(*container.Container) (transactionData, error) {
+	return transactionData{}, nil
 }
 
 func (*Datasource) commitMigration(c *container.Container, data *transactionData) error {
