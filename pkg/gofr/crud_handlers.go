@@ -334,9 +334,13 @@ func (e *entity) validateNotNullPresent(c *Context) error {
 		return nil //nolint:nilerr // the body already bound to the entity; only the presence check is skipped
 	}
 
-	keys := make(map[string]json.RawMessage, len(sent))
+	// Keys that differ only in case collapse to one name. The field counts as sent when any of
+	// them is non-null, so the result does not depend on Go's map iteration order.
+	keys := make(map[string]bool, len(sent))
+
 	for k, v := range sent {
-		keys[strings.ToLower(k)] = v
+		lk := strings.ToLower(k)
+		keys[lk] = keys[lk] || string(bytes.TrimSpace(v)) != "null"
 	}
 
 	for i := 1; i < e.entityType.NumField(); i++ {
@@ -352,7 +356,7 @@ func (e *entity) validateNotNullPresent(c *Context) error {
 			key = name
 		}
 
-		if v, ok := keys[strings.ToLower(key)]; !ok || string(bytes.TrimSpace(v)) == "null" {
+		if !keys[strings.ToLower(key)] {
 			return fmt.Errorf("%w: %s", errFieldCannotBeNull, fieldName)
 		}
 	}

@@ -881,6 +881,22 @@ func Test_UpdateHandler_NotNull(t *testing.T) {
 		})
 	}
 
+	t.Run("same field in different case is sent when any copy is non-null, whatever the map order", func(t *testing.T) {
+		for range 50 {
+			c, mocks := container.NewMockContainer(t)
+
+			mocks.SQL.ExpectDialect().WillReturnString("mysql")
+			mocks.SQL.ExpectExec("UPDATE `user_entity` SET `name`=?, `is_employed`=? WHERE `id`=?").
+				WithArgs("x", false, "1").WillReturnResult(mocks.SQL.NewResult(0, 1))
+
+			body := []byte(`{"Name":"x","name":null,"isEmployed":false}`)
+
+			_, err := e.Update(createTestContext(http.MethodPut, "/users", "1", body, c))
+
+			require.NoError(t, err)
+		}
+	})
+
 	t.Run("zero values sent on purpose are saved, and the primary key may be left out", func(t *testing.T) {
 		c, mocks := container.NewMockContainer(t)
 
