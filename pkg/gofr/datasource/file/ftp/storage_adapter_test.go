@@ -1859,6 +1859,8 @@ type fakeFTPSpec struct {
 	refusePWD bool
 	// dirMDTM makes MDTM answer for the paths in dirs too.
 	dirMDTM bool
+	// noSize makes SIZE answer 502, so that sizes only sets what MDTM answers.
+	noSize bool
 	// home is the working directory PWD reports; fakeHome when empty.
 	home string
 	// refuseReturn makes CWD back to the login directory (fakeHome) answer 550.
@@ -1991,7 +1993,7 @@ func serveFakeCommand(conn net.Conn, spec fakeFTPSpec, log *fakeLog, verb, arg s
 		serveFakeFeat(conn, spec.sizes)
 	case "SIZE":
 		log.add("SIZE " + arg)
-		serveFakeSize(conn, spec.sizes, arg)
+		serveFakeSize(conn, spec, arg)
 	case "MDTM":
 		log.add("MDTM " + arg)
 		serveFakeMDTM(conn, spec, arg)
@@ -2042,14 +2044,14 @@ func serveFakeFeat(conn net.Conn, sizes map[string]string) {
 	_, _ = io.WriteString(conn, "211-Features:\r\n SIZE\r\n MDTM\r\n211 End\r\n")
 }
 
-func serveFakeSize(conn net.Conn, sizes map[string]string, arg string) {
-	if sizes == nil {
+func serveFakeSize(conn net.Conn, spec fakeFTPSpec, arg string) {
+	if spec.sizes == nil || spec.noSize {
 		_, _ = io.WriteString(conn, "502 not implemented\r\n")
 
 		return
 	}
 
-	size, ok := sizes[arg]
+	size, ok := spec.sizes[arg]
 	if !ok {
 		_, _ = io.WriteString(conn, "550 Could not get file size.\r\n")
 
@@ -2379,16 +2381,19 @@ func TestStorageAdapter_StatObject_SizeBeforeParentList(t *testing.T) {
 }
 
 // Some servers answer SIZE for a directory too. There SIZE cannot tell a file from a directory, so
-// SIZE is not asked again. A folder is found with CWD and a file by listing the file itself. A
-// missing path cannot be proven missing by an empty answer, so the parent listing decides.
+// a folder is found with CWD and a file by listing the file itself. A path SIZE refuses is missing,
+// without a listing of the parent. Only a file whose own listing is empty needs the parent.
 func TestStorageAdapter_StatObject_SizeAnsweredForDirectories(t *testing.T) {
 	port, log := startFakeFTP(t, fakeFTPSpec{
 		lists: map[string]string{
 			"": "drwxr-xr-x   2 u g 4096 Jan  2 03:04 logs\r\n" +
-				"-rw-r--r--   1 u g   12 Jan  2 03:04 app.log\r\n",
-			"app.log": "-rw-r--r--   1 u g   12 Jan  2 03:04 app.log\r\n",
+				"-rw-r--r--   1 u g   12 Jan  2 03:04 app.log\r\n" +
+				"-rw-r--r--   1 u g   34 Jan  2 03:04 quiet.log\r\n",
+			"app.log":   "-rw-r--r--   1 u g   12 Jan  2 03:04 app.log\r\n",
+			"quiet.log": "",
+			"gone":      "",
 		},
-		sizes: map[string]string{".": "4096", "logs": "4096", "app.log": "12"},
+		sizes: map[string]string{".": "4096", "logs": "4096", "app.log": "12", "quiet.log": "34"},
 		dirs:  []string{"logs"},
 	})
 
@@ -2406,13 +2411,23 @@ func TestStorageAdapter_StatObject_SizeAnsweredForDirectories(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, info.IsDir)
 	assert.Equal(t, int64(12), info.Size)
-	assert.Equal(t, []string{"PWD", "CWD app.log", "LIST app.log"}, log.take())
+	assert.Equal(t, []string{"SIZE app.log", "PWD", "CWD app.log", "LIST app.log"}, log.take())
 
-	info, err = adapter.StatObject(t.Context(), "missing")
+	info, err = adapter.StatObject(t.Context(), "quiet.log")
 
-	require.ErrorIs(t, err, errObjectNotFound)
-	assert.Nil(t, info)
-	assert.Equal(t, []string{"PWD", "CWD missing", "LIST missing", "LIST"}, log.take())
+	require.NoError(t, err)
+	assert.False(t, info.IsDir)
+	assert.Equal(t, int64(34), info.Size)
+	assert.Equal(t, []string{"SIZE quiet.log", "PWD", "CWD quiet.log", "LIST quiet.log", "LIST"}, log.take())
+
+	// The listing of a missing path is a 550 for the first name and empty for the second.
+	for _, name := range []string{"missing", "gone"} {
+		info, err = adapter.StatObject(t.Context(), name)
+
+		require.ErrorIs(t, err, errObjectNotFound, name)
+		assert.Nil(t, info, name)
+		assert.Equal(t, []string{"SIZE " + name, "PWD", "CWD " + name, "LIST " + name}, log.take())
+	}
 }
 
 // SIZE is refused for a directory and for a missing path alike. A folder is then found with CWD
@@ -2434,12 +2449,12 @@ func TestStorageAdapter_StatObject_FolderAndMissingPathDoNotListParent(t *testin
 	assert.Equal(t, "logs", info.Name)
 	assert.Equal(t, []string{"SIZE logs", "PWD", "CWD logs", "CWD /home", "MDTM logs"}, log.take())
 
-	// A 550 for the listing of the path itself. The first one also learns that SIZE refuses folders.
+	// A 550 for the listing of the path itself.
 	info, err = adapter.StatObject(t.Context(), "missing")
 
 	require.ErrorIs(t, err, errObjectNotFound)
 	assert.Nil(t, info)
-	assert.Equal(t, []string{"SIZE missing", "PWD", "CWD missing", "LIST missing", "SIZE ."}, log.take())
+	assert.Equal(t, []string{"SIZE missing", "PWD", "CWD missing", "LIST missing"}, log.take())
 
 	// An empty answer for the listing of the path itself.
 	info, err = adapter.StatObject(t.Context(), "gone")
@@ -2507,6 +2522,87 @@ func TestStorageAdapter_StatObject_NoSizeListsParent(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, info.IsDir)
 	assert.Equal(t, []string{"SIZE app.log", "PWD", "CWD app.log", "LIST app.log", "LIST"}, log.take())
+}
+
+// Without SIZE, a missing path is proven by a 550 for its own listing or, when that listing is
+// empty, by a 550 for MDTM. A file with an empty listing answers MDTM, so the parent is listed.
+func TestStorageAdapter_StatObject_NoSizeMissingPath(t *testing.T) {
+	port, log := startFakeFTP(t, fakeFTPSpec{
+		lists: map[string]string{
+			"":        "-rw-r--r--   1 u g   12 Jan  2 03:04 app.log\r\n",
+			"app.log": "",
+			"gone":    "",
+		},
+		sizes:  map[string]string{"app.log": "12"},
+		noSize: true,
+	})
+
+	adapter := &storageAdapter{cfg: getTestConfig(port)}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	_, err := adapter.StatObject(t.Context(), "missing")
+
+	require.ErrorIs(t, err, errObjectNotFound)
+	assert.Equal(t, []string{"SIZE missing", "PWD", "CWD missing", "LIST missing"}, log.take())
+
+	_, err = adapter.StatObject(t.Context(), "gone")
+
+	require.ErrorIs(t, err, errObjectNotFound)
+	assert.Equal(t, []string{"SIZE gone", "PWD", "CWD gone", "LIST gone", "MDTM gone"}, log.take())
+
+	info, err := adapter.StatObject(t.Context(), "app.log")
+
+	require.NoError(t, err)
+	assert.Equal(t, int64(12), info.Size)
+	assert.Equal(t, []string{"SIZE app.log", "PWD", "CWD app.log", "LIST app.log", "MDTM app.log", "LIST"}, log.take())
+}
+
+// BenchmarkStatObject measures Stat of a folder and of a missing path inside a directory of 10k
+// files, on servers without MLST: one that refuses SIZE for a folder, as vsftpd does, one that
+// answers it, and one without SIZE. The listing of a missing path is empty, as on vsftpd.
+func BenchmarkStatObject(b *testing.B) {
+	const files = 10000
+
+	var big strings.Builder
+
+	big.WriteString("drwxr-xr-x   2 u g 4096 Jan  2  2024 folder\r\n")
+
+	for i := range files {
+		fmt.Fprintf(&big, "-rw-r--r--   1 u g   12 Jan  2  2024 file-%05d.txt\r\n", i)
+	}
+
+	lists := map[string]string{"big": big.String(), "big/missing": ""}
+	dirs := []string{"big/folder"}
+
+	servers := []struct {
+		name string
+		spec fakeFTPSpec
+	}{
+		{"SizeRefusedForFolders", fakeFTPSpec{lists: lists, dirs: dirs, sizes: map[string]string{}}},
+		{"SizeAnsweredForFolders", fakeFTPSpec{lists: lists, dirs: dirs,
+			sizes: map[string]string{".": "4096", "big/folder": "4096"}}},
+		{"NoSize", fakeFTPSpec{lists: lists, dirs: dirs, sizes: map[string]string{}, noSize: true}},
+	}
+
+	for _, server := range servers {
+		port, _ := startFakeFTP(b, server.spec)
+
+		for _, name := range []string{"folder", "missing"} {
+			b.Run(server.name+"/"+name, func(b *testing.B) {
+				adapter := &storageAdapter{cfg: getTestConfig(port)}
+				require.NoError(b, adapter.Connect(b.Context()))
+
+				b.ReportAllocs()
+
+				for b.Loop() {
+					_, err := adapter.StatObject(b.Context(), "big/"+name)
+					if (err == nil) != (name == "folder") {
+						b.Fatalf("Stat of %s: %v", name, err)
+					}
+				}
+			})
+		}
+	}
 }
 
 // When the way back from a folder fails, the connection no longer is where later calls expect, so

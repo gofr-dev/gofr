@@ -39,6 +39,16 @@ var (
 	errFailedToMakeDir         = errors.New("failed to create directory")
 	errFailedToRestoreDir      = errors.New("failed to return to the working directory")
 	errNotDecided              = errors.New("listing of the path does not tell what it is")
+	errEmptyListing            = errors.New("listing of the path is empty")
+)
+
+// sizeReply is what a SIZE command told about a path.
+type sizeReply int
+
+const (
+	sizeUnknown  sizeReply = iota // no answer about the path, for example the server has no SIZE
+	sizeRefused                   // a not-found reply: the path is missing, or a directory on some servers
+	sizeAnswered                  // the path exists
 )
 
 // notFoundError is the type of errObjectNotFound. It also matches os.ErrNotExist, so the
@@ -516,38 +526,36 @@ func (s *storageAdapter) statEntry(conn *ftp.ServerConn, objectPath string) (*ft
 	// SIZE (+MDTM) costs one short reply, where a listing of a big parent costs the whole
 	// directory. It also finds a dotfile in a subdirectory, which LIST hides. A directory and
 	// a missing path both fail it.
-	entry, sizeRefused := s.statFromSize(conn, clean)
+	entry, reply := s.statFromSize(conn, clean)
 	if entry != nil {
 		return entry, nil
 	}
 
-	return s.statByPath(conn, clean, sizeRefused)
+	return s.statByPath(conn, clean, reply)
 }
 
 // statFromSize returns a file entry built from SIZE and MDTM, or nil when the server refuses
-// SIZE or answers it for directories too. A missing MDTM only leaves the time zero. refused is
-// true when the server answered SIZE with a not-found reply. The caller must hold cmdMu.
-func (s *storageAdapter) statFromSize(conn *ftp.ServerConn, clean string) (entry *ftp.Entry, refused bool) {
-	if s.sizeProbed == conn && !s.sizeOnlyFiles {
-		return nil, false
-	}
-
+// SIZE or answers it for directories too. A missing MDTM only leaves the time zero. The reply says
+// what SIZE told about the path when there is no entry. The caller must hold cmdMu.
+func (s *storageAdapter) statFromSize(conn *ftp.ServerConn, clean string) (*ftp.Entry, sizeReply) {
 	size, err := conn.FileSize(clean)
-	if err != nil {
-		return nil, isFTPNotFoundError(err)
+
+	switch {
+	case isFTPNotFoundError(err):
+		return nil, sizeRefused
+	case err != nil:
+		return nil, sizeUnknown
+	case size < 0 || !s.sizeTellsFiles(conn):
+		return nil, sizeAnswered
 	}
 
-	if size < 0 || !s.sizeTellsFiles(conn) {
-		return nil, false
-	}
-
-	entry = &ftp.Entry{Name: path.Base(clean), Type: ftp.EntryTypeFile, Size: uint64(size)}
+	entry := &ftp.Entry{Name: path.Base(clean), Type: ftp.EntryTypeFile, Size: uint64(size)}
 
 	if mtime, err := conn.GetTime(clean); err == nil {
 		entry.Time = mtime
 	}
 
-	return entry, false
+	return entry, sizeAnswered
 }
 
 // sizeTellsFiles reports whether the server refuses SIZE for a directory, so that an answer means
@@ -572,12 +580,10 @@ func (s *storageAdapter) sizeTellsFiles(conn *ftp.ServerConn) bool {
 
 // statByPath finds a folder or a missing path with commands about the path itself, so the
 // cost does not grow with the size of the parent. A folder is one that CWD enters. A path CWD
-// refuses is listed on its own: an empty answer or a not-found reply means it is missing, one
-// entry that is not a folder is the file. An empty answer or a not-found reply proves the path
-// missing only when SIZE refused it and SIZE is known to refuse directories only (sizeRefused):
-// a server may answer an empty listing for a file, or have no SIZE at all. The parent is listed
-// only when none of this tells. The caller must hold cmdMu.
-func (s *storageAdapter) statByPath(conn *ftp.ServerConn, clean string, sizeRefused bool) (*ftp.Entry, error) {
+// refuses is listed on its own: one entry that is not a folder is the file, and pathMissing says
+// when the answer means the path is missing. The parent is listed only when none of this tells.
+// The caller must hold cmdMu.
+func (s *storageAdapter) statByPath(conn *ftp.ServerConn, clean string, reply sizeReply) (*ftp.Entry, error) {
 	isDir, err := s.probeDir(conn, clean)
 
 	switch {
@@ -591,15 +597,38 @@ func (s *storageAdapter) statByPath(conn *ftp.ServerConn, clean string, sizeRefu
 	}
 
 	entry, err := statFromList(conn, clean)
-	if errors.Is(err, errObjectNotFound) && (!sizeRefused || !s.sizeTellsFiles(conn)) {
-		err = errNotDecided
+	if err == nil {
+		return entry, nil
 	}
 
-	if !errors.Is(err, errNotDecided) {
-		return entry, err
+	if pathMissing(conn, clean, reply, err) {
+		return nil, errObjectNotFound
 	}
 
 	return statFromParent(conn, clean)
+}
+
+// pathMissing reports whether a path that CWD refused is missing, from the reply to SIZE and from
+// listErr, the result of statFromList. A path SIZE refused and LIST does not show is missing: it is
+// no folder, and SIZE answers for a file. When SIZE says nothing, a not-found reply to LIST means
+// the same. An empty listing does not, because a server may answer it for a file, so MDTM decides.
+func pathMissing(conn *ftp.ServerConn, clean string, reply sizeReply, listErr error) bool {
+	notFound, empty := errors.Is(listErr, errObjectNotFound), errors.Is(listErr, errEmptyListing)
+
+	switch {
+	case reply == sizeAnswered:
+		return false
+	case notFound:
+		return true
+	case !empty:
+		return false
+	case reply == sizeRefused:
+		return true
+	}
+
+	_, err := conn.GetTime(clean)
+
+	return isFTPNotFoundError(err)
 }
 
 // probeDir reports whether clean is a directory by changing into it and back. A not-found reply
@@ -673,8 +702,8 @@ func folderEntry(conn *ftp.ServerConn, clean string) *ftp.Entry {
 	return entry
 }
 
-// statFromList lists clean itself, for a path CWD refused. It returns errObjectNotFound for an
-// empty answer or a not-found reply, and the entry for a single entry that is not a folder and
+// statFromList lists clean itself, for a path CWD refused. It returns errObjectNotFound for a
+// not-found reply, errEmptyListing for an empty answer, and the entry for a single entry that is not a folder and
 // has clean's base name. Any other answer returns errNotDecided: LIST of a directory lists its
 // children, so the answer cannot be taken for the path itself.
 func statFromList(conn *ftp.ServerConn, clean string) (*ftp.Entry, error) {
@@ -688,7 +717,7 @@ func statFromList(conn *ftp.ServerConn, clean string) (*ftp.Entry, error) {
 	}
 
 	if len(entries) == 0 {
-		return nil, errObjectNotFound
+		return nil, errEmptyListing
 	}
 
 	base := path.Base(clean)
