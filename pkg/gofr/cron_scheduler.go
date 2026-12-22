@@ -113,13 +113,20 @@ func parseSteps(s, match1, match2 string, minValue, maxValue int, r map[int]stru
 	}
 
 	n, err := strconv.Atoi(match2)
+	if err != nil {
+		return errParsing{invalidPart: match2, base: s}
+	}
 
-	if err != nil || n <= 0 || n > maxValue {
-		return errInvalidStep{input: s, max: maxValue}
+	if n <= 0 {
+		return errInvalidStep{s}
 	}
 
 	for i := localMin; i <= localMax; i += n {
 		r[i] = struct{}{}
+
+		if n > localMax-i {
+			break
+		}
 	}
 
 	return nil
