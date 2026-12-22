@@ -104,9 +104,8 @@ func main() {
 }
 ```
 
-> **Note:** Register every middleware before `app.Run()`. GoFr builds each route's middleware chain once, when the route
-> first serves a request, and reuses it. A middleware registered after a route has already served a request does not
-> apply to that route (GoFr logs an error when this happens).
+With the default route matcher, GoFr reuses a route's composed middleware chain only when every middleware is its own.
+Once you register one of yours, the chain is composed on every request, so your middleware's outer function runs each time.
 
 ## Rate Limiter Middleware in GoFr
 

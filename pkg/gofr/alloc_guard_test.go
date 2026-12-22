@@ -16,6 +16,8 @@ import (
 	"runtime/debug"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	gofrHTTP "gofr.dev/pkg/gofr/http"
 )
 
@@ -70,14 +72,29 @@ func TestAppRequestAllocationsDoNotRegress(t *testing.T) {
 		matcher   string
 		staticGET float64
 		jsonPOST  float64
+		userMW    bool
 	}{
 		{matcher: gofrHTTP.MatcherMux, staticGET: 21, jsonPOST: 29},
+		// With one application middleware the chain is composed per request: the counts of
+		// the chain composed per request (26 and 34) plus that middleware's one closure.
+		{matcher: gofrHTTP.MatcherMux, staticGET: 27, jsonPOST: 35, userMW: true},
 		{matcher: gofrHTTP.MatcherTrie, staticGET: 19, jsonPOST: 27},
 	}
 
 	for _, tc := range tests {
-		t.Run(tc.matcher, func(t *testing.T) {
+		name := tc.matcher
+		if tc.userMW {
+			name += "UserMiddleware"
+		}
+
+		t.Run(name, func(t *testing.T) {
 			h := newRequestBenchApp(t, tc.matcher)
+
+			if tc.userMW {
+				router, ok := h.(*gofrHTTP.Router)
+				require.True(t, ok)
+				router.UseMiddleware(passThroughMiddleware)
+			}
 
 			t.Run("StaticGET", func(t *testing.T) {
 				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/hello", http.NoBody)
@@ -91,6 +108,11 @@ func TestAppRequestAllocationsDoNotRegress(t *testing.T) {
 			})
 		})
 	}
+}
+
+// passThroughMiddleware is the smallest application middleware: one closure per composition.
+func passThroughMiddleware(inner http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { inner.ServeHTTP(w, r) })
 }
 
 // runAllocGuardInFreshProcess re-runs the calling test, and only it, in a new process of
