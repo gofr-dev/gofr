@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -892,4 +893,36 @@ func Test_UpdateHandler_NotNull(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "userEntity successfully updated with id: 1", resp)
 	})
+}
+
+type formUserEntity struct {
+	ID   int    `form:"id"`
+	Name string `form:"name"`
+}
+
+func Test_UpdateHandler_NotNull_FormBodyIsNotChecked(t *testing.T) {
+	e := entity{
+		name:        "formUserEntity",
+		entityType:  reflect.TypeOf(formUserEntity{}),
+		primaryKey:  "id",
+		tableName:   "form_user_entity",
+		constraints: map[string]gofrSql.FieldConstraints{"name": {NotNull: true}},
+	}
+
+	c, mocks := container.NewMockContainer(t)
+
+	mocks.SQL.ExpectDialect().WillReturnString("mysql")
+	mocks.SQL.ExpectExec("UPDATE `form_user_entity` SET `name`=? WHERE `id`=?").
+		WithArgs("goFr", "1").WillReturnResult(mocks.SQL.NewResult(0, 1))
+
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPut, "/users/1", strings.NewReader("name=goFr"))
+	req = mux.SetURLVars(req, map[string]string{"id": "1"})
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	ctx := newContext(gofrHTTP.NewResponder(httptest.NewRecorder(), http.MethodPut), gofrHTTP.NewRequest(req), c)
+
+	resp, err := e.Update(ctx)
+
+	require.NoError(t, err)
+	assert.Equal(t, "formUserEntity successfully updated with id: 1", resp)
 }
