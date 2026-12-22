@@ -105,56 +105,38 @@ func (c *Client) addTrace(ctx context.Context, operation string) (context.Contex
 	return addTracer(ctx, c.tracer, operation, "Client")
 }
 
-func (*AggregatorsResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
-	_, span := addTracer(ctx, tracer, operation, "AggregatorRes")
-
-	return span
+func (*AggregatorsResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) (context.Context, trace.Span) {
+	return addTracer(ctx, tracer, operation, "AggregatorRes")
 }
 
-func (*AnnotationResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
-	_, span := addTracer(ctx, tracer, operation, "AnnotationRes")
-
-	return span
+func (*AnnotationResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) (context.Context, trace.Span) {
+	return addTracer(ctx, tracer, operation, "AnnotationRes")
 }
 
-func (*QueryResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
-	_, span := addTracer(ctx, tracer, operation, "QueryResponse")
-
-	return span
+func (*QueryResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) (context.Context, trace.Span) {
+	return addTracer(ctx, tracer, operation, "QueryResponse")
 }
 
-func (*QueryRespItem) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
-	_, span := addTracer(ctx, tracer, operation, "QueryRespItem")
-
-	return span
+func (*QueryRespItem) addTrace(ctx context.Context, tracer trace.Tracer, operation string) (context.Context, trace.Span) {
+	return addTracer(ctx, tracer, operation, "QueryRespItem")
 }
 
-func (*QueryParam) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
-	_, span := addTracer(ctx, tracer, operation, "QueryParam")
-
-	return span
+func (*QueryParam) addTrace(ctx context.Context, tracer trace.Tracer, operation string) (context.Context, trace.Span) {
+	return addTracer(ctx, tracer, operation, "QueryParam")
 }
 
-func (*QueryLastParam) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
-	_, span := addTracer(ctx, tracer, operation, "QueryLastParam")
-
-	return span
+func (*QueryLastParam) addTrace(ctx context.Context, tracer trace.Tracer, operation string) (context.Context, trace.Span) {
+	return addTracer(ctx, tracer, operation, "QueryLastParam")
 }
 
-func (*QueryLastResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
-	_, span := addTracer(ctx, tracer, operation, "QueryLastResponse")
-
-	return span
+func (*QueryLastResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) (context.Context, trace.Span) {
+	return addTracer(ctx, tracer, operation, "QueryLastResponse")
 }
 
-func (*VersionResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
-	_, span := addTracer(ctx, tracer, operation, "VersionResponse")
-
-	return span
+func (*VersionResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) (context.Context, trace.Span) {
+	return addTracer(ctx, tracer, operation, "VersionResponse")
 }
 
-func (*PutResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
-	_, span := addTracer(ctx, tracer, operation, "PutResponse")
-
-	return span
+func (*PutResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) (context.Context, trace.Span) {
+	return addTracer(ctx, tracer, operation, "PutResponse")
 }

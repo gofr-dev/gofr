@@ -202,7 +202,7 @@ func (aggreResp *AggregatorsResponse) getCustomParser(logger Logger) func(respCn
 }
 
 type genericResponse interface {
-	addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span
+	addTrace(ctx context.Context, tracer trace.Tracer, operation string) (context.Context, trace.Span)
 }
 
 // sendRequest dispatches an HTTP request to the OpenTSDB server, using the provided
