@@ -444,13 +444,3 @@ func Test_validateNotNull_NilFunc(t *testing.T) {
 	require.EqualError(t, validateNotNull("cb", fn, true), "field cannot be null: cb")
 	require.NoError(t, validateNotNull("cb", func() {}, true))
 }
-
-func Test_ValidateNotNull(t *testing.T) {
-	constraints := map[string]FieldConstraints{
-		"id":   {AutoIncrement: true, NotNull: true},
-		"name": {NotNull: true},
-	}
-
-	require.NoError(t, ValidateNotNull([]string{"id", "name"}, []any{0, "goFr"}, constraints))
-	require.ErrorIs(t, ValidateNotNull([]string{"id", "name"}, []any{0, ""}, constraints), errFieldCannotBeEmpty)
-}

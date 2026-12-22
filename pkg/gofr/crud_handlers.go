@@ -1,10 +1,13 @@
 package gofr
 
 import (
+	"bytes"
 	stdsql "database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 
 	"gofr.dev/pkg/gofr/datasource/sql"
 	gofrHTTP "gofr.dev/pkg/gofr/http"
@@ -305,8 +308,7 @@ func (e *entity) Update(c *Context) (any, error) {
 		fieldValues = append(fieldValues, reflect.ValueOf(newEntity).Elem().Field(i).Interface())
 	}
 
-	// The first field is the primary key, which comes from the path and not from the body.
-	err = sql.ValidateNotNull(fieldNames[1:], fieldValues[1:], e.constraints)
+	err = e.validateNotNullPresent(c)
 	if err != nil {
 		return nil, err
 	}
@@ -319,6 +321,43 @@ func (e *entity) Update(c *Context) (any, error) {
 	}
 
 	return fmt.Sprintf("%s successfully updated with id: %s", e.name, id), nil
+}
+
+// validateNotNullPresent rejects a PUT body that leaves out, or sends null for, a not_null field.
+// Only presence is checked: a value the client sent on purpose, such as 0, "" or false, is valid
+// for a NOT NULL column and is written as is. The primary key comes from the path, so it is skipped.
+func (e *entity) validateNotNullPresent(c *Context) error {
+	var sent map[string]json.RawMessage
+
+	// Bodies that are not JSON objects cannot be inspected for presence, so they are not checked here.
+	if err := c.Bind(&sent); err != nil {
+		return nil //nolint:nilerr // the body already bound to the entity; only the presence check is skipped
+	}
+
+	keys := make(map[string]json.RawMessage, len(sent))
+	for k, v := range sent {
+		keys[strings.ToLower(k)] = v
+	}
+
+	for i := 1; i < e.entityType.NumField(); i++ {
+		field := e.entityType.Field(i)
+		fieldName := toSnakeCase(field.Name)
+
+		if !e.constraints[fieldName].NotNull || e.constraints[fieldName].AutoIncrement {
+			continue
+		}
+
+		key := field.Name
+		if name, _, _ := strings.Cut(field.Tag.Get("json"), ","); name != "" && name != "-" {
+			key = name
+		}
+
+		if v, ok := keys[strings.ToLower(key)]; !ok || string(bytes.TrimSpace(v)) == "null" {
+			return fmt.Errorf("%w: %s", errFieldCannotBeNull, fieldName)
+		}
+	}
+
+	return nil
 }
 
 func (e *entity) Delete(c *Context) (any, error) {

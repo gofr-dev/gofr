@@ -863,28 +863,31 @@ func Test_UpdateHandler_NotNull(t *testing.T) {
 		primaryKey: "id",
 		tableName:  "user_entity",
 		constraints: map[string]gofrSql.FieldConstraints{
-			"id":   {NotNull: true},
-			"name": {NotNull: true},
+			"id":          {NotNull: true},
+			"name":        {NotNull: true},
+			"is_employed": {NotNull: true},
 		},
 	}
 
-	t.Run("empty not_null field is rejected without running a query", func(t *testing.T) {
-		c, _ := container.NewMockContainer(t)
+	for _, body := range []string{`{}`, `{"name":"goFr"}`, `{"name":null,"isEmployed":true}`} {
+		t.Run("missing or null not_null field is rejected: "+body, func(t *testing.T) {
+			c, _ := container.NewMockContainer(t)
 
-		resp, err := e.Update(createTestContext(http.MethodPut, "/users", "1", []byte(`{}`), c))
+			resp, err := e.Update(createTestContext(http.MethodPut, "/users", "1", []byte(body), c))
 
-		require.ErrorContains(t, err, "field cannot be empty: name")
-		assert.Nil(t, resp)
-	})
+			require.ErrorIs(t, err, errFieldCannotBeNull)
+			assert.Nil(t, resp)
+		})
+	}
 
-	t.Run("primary key may be left out of the body", func(t *testing.T) {
+	t.Run("zero values sent on purpose are saved, and the primary key may be left out", func(t *testing.T) {
 		c, mocks := container.NewMockContainer(t)
 
 		mocks.SQL.ExpectDialect().WillReturnString("mysql")
 		mocks.SQL.ExpectExec("UPDATE `user_entity` SET `name`=?, `is_employed`=? WHERE `id`=?").
-			WithArgs("goFr", false, "1").WillReturnResult(mocks.SQL.NewResult(0, 1))
+			WithArgs("", false, "1").WillReturnResult(mocks.SQL.NewResult(0, 1))
 
-		resp, err := e.Update(createTestContext(http.MethodPut, "/users", "1", []byte(`{"name":"goFr"}`), c))
+		resp, err := e.Update(createTestContext(http.MethodPut, "/users", "1", []byte(`{"name":"","isEmployed":false}`), c))
 
 		require.NoError(t, err)
 		assert.Equal(t, "userEntity successfully updated with id: 1", resp)
