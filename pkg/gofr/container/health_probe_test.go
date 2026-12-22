@@ -138,3 +138,49 @@ func TestContainer_Create_WiresHealthProbe(t *testing.T) {
 	assert.Equal(t, 7*time.Second, c.health.ttl)
 	assert.Equal(t, 2*time.Second, c.health.timeout)
 }
+
+func TestContainer_healthDatasourceTimeout(t *testing.T) {
+	tests := []struct {
+		desc  string
+		value string
+		want  time.Duration
+	}{
+		{"unset keeps the default", "", defaultDatasourceTimeout},
+		{"a duration", "2s", 2 * time.Second},
+		{"zero disables the limit", "0", 0},
+		{"disabled disables the limit", "disabled", 0},
+		{"invalid keeps the default", "bad", defaultDatasourceTimeout},
+		{"negative keeps the default", "-1s", defaultDatasourceTimeout},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			c := &Container{}
+
+			got := c.healthDatasourceTimeout(healthConfig{healthDatasourceTimeoutKey: tc.value})
+
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestContainer_healthStrict(t *testing.T) {
+	tests := []struct {
+		desc  string
+		value string
+		want  bool
+	}{
+		{"unset is off", "", false},
+		{"true", "true", true},
+		{"false", "false", false},
+		{"invalid is off", "bad", false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			c := &Container{}
+
+			assert.Equal(t, tc.want, c.healthStrict(healthConfig{healthStrictKey: tc.value}))
+		})
+	}
+}

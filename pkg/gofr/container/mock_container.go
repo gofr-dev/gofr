@@ -93,21 +93,6 @@ func setContainerMocks(c *Container, ctrl *gomock.Controller) {
 	c.Couchbase = NewMockCouchbase(ctrl)
 }
 
-// skipDefaultHealthChecks is what WithoutDefaultHealthChecks hands back to NewMockContainer.
-type skipDefaultHealthChecks struct{}
-
-// WithoutDefaultHealthChecks stops NewMockContainer from registering its default HealthCheck
-// expectations on the ScyllaDB, SurrealDB and ArangoDB mocks. Use it when a test needs Health to
-// report one of them differently: gomock answers with the first matching expectation, so the
-// default (which matches every call Health makes) would otherwise win over the test's own.
-// With the option, the test must set an expectation for each of the three, as it does for
-// every other datasource.
-func WithoutDefaultHealthChecks() options {
-	return func(*Container, *gomock.Controller) any {
-		return skipDefaultHealthChecks{}
-	}
-}
-
 // setDefaultHealthExpectations lets Health run on a mock container whose test predates the ScyllaDB,
 // SurrealDB and ArangoDB checks, without a new expectation per test.
 //
@@ -156,15 +141,11 @@ func NewMockContainer(t *testing.T, options ...options) (*Container, *Mocks) {
 	// Initialize Services map BEFORE processing options so WithMockHTTPService can populate it
 	container.Services = make(map[string]service.HTTP)
 
-	defaultHealthChecks := true
-
 	for _, option := range options {
 		optionsAdded := option(container, ctrl)
 
 		// Check if the option returned a map of HTTP service mocks
 		switch val := optionsAdded.(type) {
-		case skipDefaultHealthChecks:
-			defaultHealthChecks = false
 		case map[string]*service.MockHTTP:
 			// Merge the service mocks into our map
 			for name, mock := range val {
@@ -183,9 +164,7 @@ func NewMockContainer(t *testing.T, options ...options) (*Container, *Mocks) {
 		}
 	}
 
-	if defaultHealthChecks {
-		setDefaultHealthExpectations(container)
-	}
+	setDefaultHealthExpectations(container)
 
 	// Setup expectations/mockmetrics
 	container.Redis.(*MockRedis).EXPECT().Close().AnyTimes()

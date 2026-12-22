@@ -33,11 +33,28 @@ type healthProbe struct {
 	datasourceTimeout time.Duration
 
 	// Guarded by mu.
-	mu       sync.RWMutex
-	result   map[string]any
-	storedAt time.Time
-	running  bool
-	inFlight map[string]bool
+	mu         sync.RWMutex
+	result     map[string]any
+	storedAt   time.Time
+	running    bool
+	reportOnly map[string]*reportOnlyState
+}
+
+// reportOnlyState is what the probe keeps for one report-only datasource between calls. It is
+// guarded by healthProbe.mu.
+type reportOnlyState struct {
+	health   any
+	down     bool
+	stored   bool // health and down hold a result
+	timedOut bool // the last check ran past its time limit
+	inFlight bool
+}
+
+// checkRun is one background check of a report-only datasource.
+type checkRun struct {
+	state    *reportOnlyState
+	answered chan struct{} // closed once the run has stored a result
+	settled  bool          // guarded by healthProbe.mu
 }
 
 // isStrict reports whether a DOWN from a report-only datasource changes the overall status.
@@ -54,41 +71,78 @@ func (p *healthProbe) datasourceLimit() time.Duration {
 	return p.datasourceTimeout
 }
 
-// beginCheck claims the single in-flight slot of one report-only datasource, and reports false if
-// the previous check of that key has not returned yet. A check that outlives its time limit is
-// abandoned rather than canceled (ArangoDB ignores its context), so without this guard every probe
-// would leak one more goroutine against the same hung backend. A nil probe has no guard.
-func (p *healthProbe) beginCheck(key string) bool {
-	if p == nil {
-		return true
-	}
-
+// startCheck claims the single in-flight slot of one report-only datasource. The run is nil if the
+// previous check of that key has not returned yet: a check can outlive its time limit (ArangoDB
+// ignores its context), so without this guard every probe would leak one more goroutine against the
+// same hung backend. wait is false if the last check timed out, so a hung backend is not waited for
+// again. The probe must not be nil.
+func (p *healthProbe) startCheck(key string) (run *checkRun, wait bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if p.inFlight[key] {
-		return false
+	state := p.reportOnly[key]
+	if state == nil {
+		if p.reportOnly == nil {
+			p.reportOnly = make(map[string]*reportOnlyState)
+		}
+
+		state = &reportOnlyState{}
+		p.reportOnly[key] = state
 	}
 
-	if p.inFlight == nil {
-		p.inFlight = make(map[string]bool)
+	if state.inFlight {
+		return nil, false
 	}
 
-	p.inFlight[key] = true
+	state.inFlight = true
 
-	return true
+	return &checkRun{state: state, answered: make(chan struct{})}, !state.timedOut
 }
 
-// endCheck releases the slot taken by beginCheck once the check has really returned.
-func (p *healthProbe) endCheck(key string) {
-	if p == nil {
-		return
-	}
-
+// expireCheck stores the timeout of a run that has not returned within its limit. The key stays in
+// flight until finishCheck.
+func (p *healthProbe) expireCheck(run *checkRun, limit time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	delete(p.inFlight, key)
+	if !run.settled {
+		run.settle(timedOutHealth(limit), true, true)
+	}
+}
+
+// finishCheck frees the key once the check has really returned, and stores its result unless the
+// timeout of this run is already stored.
+func (p *healthProbe) finishCheck(run *checkRun, health any, down bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	run.state.inFlight = false
+
+	if !run.settled {
+		run.settle(health, down, false)
+	}
+}
+
+// settle stores the result of a run and wakes its waiter. The caller holds healthProbe.mu.
+func (r *checkRun) settle(health any, down, timedOut bool) {
+	r.state.health, r.state.down, r.state.timedOut = health, down, timedOut
+	r.state.stored = true
+	r.settled = true
+
+	close(r.answered)
+}
+
+// lastResult returns the last stored result of a key; stored is false if there is none yet.
+func (p *healthProbe) lastResult(key string) (health any, down, stored bool) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	state := p.reportOnly[key]
+	if state == nil {
+		return nil, false, false
+	}
+
+	return state.health, state.down, state.stored
 }
 
 // beginRound reports whether a fresh round of checks may start, and claims the round if so.
