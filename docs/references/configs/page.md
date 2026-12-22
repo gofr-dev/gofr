@@ -111,7 +111,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  METRICS_UNMATCHED_LIMIT
--  Most distinct (path, method, status) label sets that HTTP metrics record verbatim, per process, for requests that match no route, including a known path called with a method it does not serve (405), and for unknown methods before recording them as `__unmatched__` / `__other__`. It only ever lowers the budget: the effective value is the smallest of this, a quarter of METRICS_CARDINALITY_LIMIT, and 500. Set 0 to collapse from the first request, which suits short-lived or autoscaled instances (Cloud Run, serverless) where each instance would otherwise add its own scanner paths at the backend. A negative or non-integer value is treated as 0 and logged as a warning. At 0, requests served by a route registered at `/` and static files are also recorded as `__unmatched__`.
+-  Most distinct (path, method, status) label sets that HTTP metrics record verbatim, per process, for requests that match no route, including a known path called with a method it does not serve (405), and for unknown methods before recording them as `__unmatched__` / `__other__`. It only ever lowers the budget: the effective value is the smallest of this, a quarter of METRICS_CARDINALITY_LIMIT, and 500. Set 0 to collapse from the first request, which suits short-lived or autoscaled instances (Cloud Run, serverless) where each instance would otherwise add its own scanner paths at the backend. A negative or non-integer value is treated as 0 and logged as a warning. At 0, requests for static files are also recorded as `__unmatched__`; a route registered at `/` keeps its own series.
 -  500
 
 ---
@@ -236,7 +236,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  HEALTH_CHECK_TIMEOUT
--  Upper bound on one round of health checks, as a duration (`2s`). Backends that have not answered by then are left out of the response and the aggregate status is DEGRADED. Datasources whose health check honors its context are canceled at that deadline. Once every outstanding check has returned, the next probe checks them again. Checks that cannot be canceled keep running after the round is abandoned: the SQL, Redis and PubSub health checks take no context, and a few datasources (such as Couchbase and NATS KV) don't yet honor the one they receive. While one of those is still running, a probe reports DEGRADED with no per-dependency detail rather than starting a second round against the same unresponsive backend. Unset or `0` means the round is bounded only by each backend client's own timeout.
+-  Upper bound on one round of health checks, as a duration (`2s`). The probe returns when it elapses, and every backend that has not answered by then is reported `DOWN` with the context error, so the aggregate status is DEGRADED. Datasources whose health check honors its context are also canceled at that deadline. A round that timed out is not cached. Once every outstanding check has returned, the next probe checks them again. Checks that cannot be canceled keep running after the round is abandoned: the SQL, Redis and PubSub health checks take no context, and a few datasources (such as Couchbase and NATS KV) don't yet honor the one they receive. While one of those is still running, a probe reports DEGRADED with no per-dependency detail rather than starting a second round against the same unresponsive backend. Unset or `0` means the round is bounded only by each backend client's own timeout.
 -  disabled
 
 ---
@@ -331,7 +331,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  DB_HOST
--  Hostname of the database server. Required for every dialect except sqlite: if it is empty, GoFr logs an error and SQL is not initialized.
+-  Hostname of the database server. Optional: if it is empty for a networked dialect (mysql, postgres, cockroachdb, or supabase without SUPABASE_PROJECT_REF), GoFr logs a warning and connects to the database on the local machine. Not used by sqlite.
 
 ---
 
@@ -398,20 +398,26 @@ This document lists all the configuration options supported by the GoFr framewor
 
 ---
 
+- DB_QUERY_EXEC_MODE
+- Query execution mode of the [pgx](/docs/datasources/pgx) module only (other drivers ignore it): **cache_statement**, **cache_describe**, **describe_exec**, **exec** or **simple_protocol**. Any other value is an error. Use **exec** or **simple_protocol** to avoid `cached plan must not change result type` after a schema change.
+- cache_statement
+
+---
+
 - DB_TLS_CA_CERT
-- Path to CA certificate file for TLS connections. Required for **verify-ca** and **verify-full** SSL modes.
+- Path to CA certificate file for TLS connections, used by the **verify-ca** and **verify-full** SSL modes. MySQL/MariaDB only, except that the [pgx](/docs/datasources/pgx) module also applies it to PostgreSQL, Supabase and CockroachDB; see that page for which SSL modes use it there.
 - None
 
 ---
 
 - DB_TLS_CLIENT_CERT
-- Path to client certificate file for mutual TLS authentication.
+- Path to client certificate file for mutual TLS authentication. MySQL/MariaDB only, except that the [pgx](/docs/datasources/pgx) module also applies it to PostgreSQL, Supabase and CockroachDB.
 - None
 
 ---
 
 - DB_TLS_CLIENT_KEY
-- Path to client private key file for mutual TLS authentication.
+- Path to client private key file for mutual TLS authentication. MySQL/MariaDB only, except that the [pgx](/docs/datasources/pgx) module also applies it to PostgreSQL, Supabase and CockroachDB.
 - None
 
 ---
@@ -892,8 +898,17 @@ This document lists all the configuration options supported by the GoFr framewor
 -  MQTT_KEEP_ALIVE
 -  Sends regular messages to check the link is active. May not work as expected if handling func is blocking execution
 
-- MQTT_RETRIEVE_RETAINED
-- Retrieve retained messages on subscription
+---
+
+-  MQTT_PUBLISH_RETAINED
+-  Publish every message with the MQTT retain flag set. The broker keeps the last message on each topic and delivers it to subscribers that connect later, including the app's own subscribers after a restart. It stays until an empty retained message is published to that topic; turning this key off does not remove it.
+-  false
+
+---
+
+-  MQTT_RETRIEVE_RETAINED
+-  Deprecated: use MQTT_PUBLISH_RETAINED. Despite its name, it sets the retain flag on every published message. It does not control receiving retained messages: MQTT 3.1.1 brokers always deliver them to new subscribers. When MQTT_HOST is set, it also enables paho's ResumeSubs option, which MQTT_PUBLISH_RETAINED does not. If either key is true, messages are retained.
+-  false
 
 {% /table %}
 
