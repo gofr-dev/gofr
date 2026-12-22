@@ -12,6 +12,7 @@ import (
 
 	"gofr.dev/pkg/gofr/container"
 	"gofr.dev/pkg/gofr/http/middleware"
+	"gofr.dev/pkg/gofr/internal/ownmw"
 )
 
 // authDisabledMsg is logged when an Enable* method's input is unusable and it installs no middleware,
@@ -201,6 +202,6 @@ func (a *App) authDisabled(err error, mechanism, method string) error {
 // each site -- see grpc_auth_enabled.go for why it cannot be done here.
 func (a *App) addAuthMiddleware(httpMW func(http.Handler) http.Handler) {
 	if a.httpServer != nil {
-		a.httpServer.router.Use(httpMW)
+		a.httpServer.router.UseOwn(ownmw.Token{}, httpMW)
 	}
 }

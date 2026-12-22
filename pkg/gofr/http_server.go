@@ -13,6 +13,7 @@ import (
 	"gofr.dev/pkg/gofr/container"
 	gofrHTTP "gofr.dev/pkg/gofr/http"
 	"gofr.dev/pkg/gofr/http/middleware"
+	"gofr.dev/pkg/gofr/internal/ownmw"
 	"gofr.dev/pkg/gofr/logging"
 	"gofr.dev/pkg/gofr/websocket"
 )
@@ -86,7 +87,7 @@ func newHTTPServer(c *container.Container, port int, middlewareConfigs middlewar
 		metricsOpts = append(metricsOpts, middleware.WithUnmatchedLimit(*middlewareConfigs.MetricsUnmatchedLimit))
 	}
 
-	r.Use(
+	r.UseOwn(ownmw.Token{},
 		middleware.Tracer,
 		middleware.Logging(middlewareConfigs.LogProbes, c.Logger),
 		middleware.CORS(middlewareConfigs.CorsHeaders, r.RegisteredRoutes),
@@ -107,7 +108,7 @@ func (s *httpServer) run(c *container.Container) {
 	//	Hence, we are registering websocket middleware here, to ensure that authentication or other
 	//	middleware logic is executed during the initial HTTP handshake request, prior to upgrading
 	//	the connection to WebSocket, if any.
-	s.router.Use(
+	s.router.UseOwn(ownmw.Token{},
 		middleware.WSHandlerUpgrade(c, s.ws),
 	)
 

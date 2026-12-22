@@ -26,6 +26,7 @@ import (
 	"gofr.dev/pkg/gofr/container"
 	gofrHTTP "gofr.dev/pkg/gofr/http"
 	"gofr.dev/pkg/gofr/http/middleware"
+	"gofr.dev/pkg/gofr/internal/ownmw"
 	"gofr.dev/pkg/gofr/internal/routemark"
 	"gofr.dev/pkg/gofr/logging"
 	"gofr.dev/pkg/gofr/testutil"
@@ -818,7 +819,7 @@ func newRequestBenchApp(tb testing.TB, matcher string) http.Handler {
 	}
 
 	// The one middleware httpServer.run adds just before it starts listening.
-	app.httpServer.router.Use(middleware.WSHandlerUpgrade(app.container, app.httpServer.ws))
+	app.httpServer.router.UseOwn(ownmw.Token{}, middleware.WSHandlerUpgrade(app.container, app.httpServer.ws))
 
 	return app.httpServer.router
 }
