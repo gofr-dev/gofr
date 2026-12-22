@@ -221,3 +221,5 @@ func queryDataPoints(c *gofr.Context) (any, error) {
 	return queryResp.QueryRespCnts, nil
 }
 ```
+
+Every call returns an error when OpenTSDB answers with an HTTP status of 400 or above (for example 500 or 503 while HBase is unavailable). The error includes the status code and, when the server sends one, its error message.

@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -53,16 +54,22 @@ func TestMQTT_New(t *testing.T) {
 		Port:             1883,
 		QoS:              0,
 		Order:            false,
-		RetrieveRetained: false,
+		RetrieveRetained: true,
 	}
 
-	out := testutil.StderrOutputForFunc(func() {
-		mockLogger := logging.NewMockLogger(logging.ERROR)
-		client = New(&conf, mockLogger, nil)
+	var errOut string
+
+	out := testutil.StdoutOutputForFunc(func() {
+		errOut = testutil.StderrOutputForFunc(func() {
+			mockLogger := logging.NewMockLogger(logging.WARN)
+			client = New(&conf, mockLogger, nil)
+		})
 	})
 
 	assert.NotNil(t, client.Client)
-	assert.Contains(t, out, "could not connect to MQTT")
+	assert.Contains(t, errOut, "could not connect to MQTT")
+	assert.Contains(t, out, "MQTT_RETRIEVE_RETAINED (Config.RetrieveRetained) is deprecated",
+		"New must log the deprecation warning for the deprecated key")
 }
 
 // TestMQTT_EmptyConfigs test the scenario where configs are not provided and
@@ -1214,6 +1221,76 @@ func TestMQTT_Query_SuccessCases(t *testing.T) {
 			result, err := mq.Query(t.Context(), topic, tc.timeout, tc.messageLimit)
 			require.NoError(t, err)
 			assert.Equal(t, tc.expectedData, string(result))
+		})
+	}
+}
+
+func TestMQTT_PublishRetainFlag(t *testing.T) {
+	testCases := []struct {
+		desc         string
+		conf         Config
+		wantRetained bool
+	}{
+		{desc: "neither setting: publish without retain", conf: Config{QoS: 1}, wantRetained: false},
+		{desc: "PublishRetained: publish with retain", conf: Config{QoS: 1, PublishRetained: true}, wantRetained: true},
+		{desc: "deprecated RetrieveRetained keeps retaining", conf: Config{QoS: 1, RetrieveRetained: true}, wantRetained: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			conf := tc.conf
+
+			ctrl, client, mockClient, mockMetrics, mockToken := getMockMQTT(t, &conf)
+			defer ctrl.Finish()
+
+			mockMetrics.EXPECT().IncrementCounter(gomock.Any(), gomock.Any(), "topic", "test/topic").Times(2)
+			mockClient.EXPECT().Publish("test/topic", conf.QoS, tc.wantRetained, msg).Return(mockToken)
+			mockToken.EXPECT().Wait().Return(true)
+			mockToken.EXPECT().Error().Return(nil)
+
+			require.NoError(t, client.Publish(t.Context(), "test/topic", msg))
+		})
+	}
+}
+
+func TestMQTT_getMQTTClientOptions_ResumeSubs(t *testing.T) {
+	testCases := []struct {
+		desc       string
+		conf       Config
+		wantResume bool
+	}{
+		{desc: "neither setting: no resume", conf: Config{}, wantResume: false},
+		{desc: "PublishRetained does not resume subscriptions", conf: Config{PublishRetained: true}, wantResume: false},
+		{desc: "deprecated RetrieveRetained still resumes subscriptions", conf: Config{RetrieveRetained: true}, wantResume: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			options := getMQTTClientOptions(&tc.conf)
+
+			assert.Equal(t, tc.wantResume, options.ResumeSubs)
+		})
+	}
+}
+
+func TestMQTT_warnDeprecated(t *testing.T) {
+	testCases := []struct {
+		desc     string
+		conf     Config
+		wantWarn bool
+	}{
+		{desc: "deprecated RetrieveRetained logs a warning", conf: Config{RetrieveRetained: true}, wantWarn: true},
+		{desc: "PublishRetained logs no warning", conf: Config{PublishRetained: true}, wantWarn: false},
+		{desc: "neither setting logs no warning", conf: Config{}, wantWarn: false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			out := testutil.StdoutOutputForFunc(func() {
+				warnDeprecated(&tc.conf, logging.NewMockLogger(logging.WARN))
+			})
+
+			assert.Equal(t, tc.wantWarn, strings.Contains(out, "MQTT_RETRIEVE_RETAINED (Config.RetrieveRetained) is deprecated"))
 		})
 	}
 }

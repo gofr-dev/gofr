@@ -196,6 +196,8 @@ KAFKA_TLS_CA_CERT_FILE=/path/to/ca.pem
 KAFKA_TLS_INSECURE_SKIP_VERIFY=true
 ```
 
+The SASL and TLS settings apply to every connection the Kafka client opens, including `Query`.
+
 #### Docker setup
 ```shell
 docker run --name kafka-1 -p 9092:9092 \
@@ -258,11 +260,46 @@ MQTT_PASSWORD=password   // authentication password
 MQTT_QOS=1               // quality of service: 0 (default), 1 or 2
 MQTT_CLEAN_SESSION=false // use a persistent session, by default this is true
 MQTT_CLIENT_ID=orders-1  // fixed client-id, read and required only when MQTT_CLEAN_SESSION=false
+MQTT_PUBLISH_RETAINED=false  // publish with the retain flag, so the broker keeps the last message per topic for later subscribers
+```
+> **Note** : `MQTT_RETRIEVE_RETAINED` is deprecated. Despite its name, it sets the retain flag on every published message.
+> Use `MQTT_PUBLISH_RETAINED` instead. If either key is `true`, messages are retained.
+>
+> A retained message is delivered to every subscriber that connects later, including a GoFr app subscribed to the same topic,
+> so its handler runs on the last message again after each restart or reconnect. Keep handlers idempotent, for example by
+> de-duplicating on a business key such as an order ID.
+>
+> Do not skip a message only because its `retained` metadata is `"true"`. By default GoFr connects with a clean session, so a message
+> published while the app was down reaches it only as the retained copy, and a new instance receives a retained message it has
+> never handled. Skipping it would drop that message.
+>
+> Turning the key off does not remove messages already retained. To remove one, publish an empty message to the topic with the
+> retain flag set, for example `mosquitto_pub -t <topic> -r -n`, or `Publish` an empty message while `MQTT_PUBLISH_RETAINED=true`.
+> Current subscribers receive that empty message, so handlers should ignore an empty payload.
+
+A handler can read the message and its metadata like this:
+
+```go
+app.Subscribe("order-status", func(ctx *gofr.Context) error {
+	msg, ok := ctx.Request.(*pubsub.Message)
+	if !ok || len(msg.Value) == 0 {
+		return nil // clearing a retained message sends an empty payload
+	}
+
+	if meta, ok := msg.MetaData.(map[string]string); ok && meta["retained"] == "true" {
+		ctx.Logger.Debugf("received the retained copy of a message on %s", msg.Topic)
+	}
+
+	// handle the message idempotently, for example keyed by order ID
+	return nil
+})
 ```
 
 > **Note** : If `MQTT_HOST` config is not provided, the application will connect to a public broker
 > {% new-tab-link title="EMQX Broker" href="https://www.emqx.com/en/mqtt/public-mqtt5-broker" /%}
 > and `MQTT_CLEAN_SESSION` and `MQTT_CLIENT_ID` are ignored.
+>
+> Do not enable `MQTT_PUBLISH_RETAINED` against this public broker: every message would stay on it.
 
 #### Delivery guarantees
 

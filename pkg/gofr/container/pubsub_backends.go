@@ -42,6 +42,7 @@ func (c *Container) createMqttPubSub(conf config.Config) pubsub.Client {
 	return mqtt.New(c.mqttConfigFromEnv(conf), c.Logger, c.metricsManager)
 }
 
+// mqttConfigFromEnv builds the MQTT config from the MQTT_* environment variables.
 func (c *Container) mqttConfigFromEnv(conf config.Config) *mqtt.Config {
 	var qos byte
 
@@ -51,6 +52,8 @@ func (c *Container) mqttConfigFromEnv(conf config.Config) *mqtt.Config {
 	}
 
 	order, _ := strconv.ParseBool(conf.GetOrDefault("MQTT_MESSAGE_ORDER", "false"))
+
+	publishRetained, _ := strconv.ParseBool(conf.GetOrDefault("MQTT_PUBLISH_RETAINED", "false"))
 
 	retrieveRetained, _ := strconv.ParseBool(conf.GetOrDefault("MQTT_RETRIEVE_RETAINED", "false"))
 
@@ -94,7 +97,8 @@ func (c *Container) mqttConfigFromEnv(conf config.Config) *mqtt.Config {
 		ClientID:          conf.Get("MQTT_CLIENT_ID_SUFFIX"),
 		QoS:               qos,
 		Order:             order,
-		RetrieveRetained:  retrieveRetained,
+		RetrieveRetained:  retrieveRetained, //nolint:staticcheck,nolintlint // kept for backward compatibility
+		PublishRetained:   publishRetained,
 		KeepAlive:         keepAlive,
 		CloseTimeout:      0 * time.Millisecond,
 		PersistentSession: !cleanSession,

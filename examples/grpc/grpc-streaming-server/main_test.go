@@ -241,9 +241,22 @@ func TestClientStream_ContextCancellation(t *testing.T) {
 		t.Fatalf("Send failed: %v", err)
 	}
 
-	// Cancel context. The call below fails with Canceled off the client's own context, so there
-	// is nothing to wait for the server to notice.
 	cancel()
+
+	// Cancellation reaches the stream asynchronously: a watcher goroutine tears it down some time
+	// after cancel() returns. Closing the send side before that lets the server see EOF and answer
+	// successfully, and CloseAndRecv then returns that response with a nil error. Sends do not make
+	// the server answer, so keep sending until one fails: that proves the stream has seen the
+	// cancellation, and the CloseAndRecv below then reports it deterministically.
+	deadline := time.Now().Add(5 * time.Second)
+
+	for stream.Send(&server.Request{Message: "Hello"}) == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("stream was not torn down after context cancellation")
+		}
+
+		time.Sleep(time.Millisecond)
+	}
 
 	// Try to close and receive - should get cancellation error
 	_, err = stream.CloseAndRecv()
