@@ -20,8 +20,8 @@ var (
 
 // RemoveAll deletes the file or directory at dirPath. A directory is deleted with everything
 // under it: files with DELE and subdirectories with RMD, bottom-up. A missing path is not an
-// error. An empty dirPath and the store root ("." or "/", in any spelling that cleans to one)
-// are refused with an error, and nothing is deleted.
+// error, and neither is an empty dirPath, for which nothing is deleted. The store root ("." or
+// "/", in any spelling that cleans to one) is refused with an error, and nothing is deleted.
 func (f *fileSystem) RemoveAll(dirPath string) error {
 	var msg string
 
@@ -29,6 +29,15 @@ func (f *fileSystem) RemoveAll(dirPath string) error {
 	startTime := time.Now()
 
 	defer f.CommonFileSystem.Observe(file.OpRemoveAll, startTime, &st, &msg)
+
+	// Like os.RemoveAll and the local store. It must not reach path.Clean, which turns "" into
+	// ".", the store root.
+	if dirPath == "" {
+		st = file.StatusSuccess
+		msg = "Empty path, nothing to delete"
+
+		return nil
+	}
 
 	adapter, ok := f.CommonFileSystem.Provider.(*storageAdapter)
 	if !ok {
@@ -54,10 +63,6 @@ func (f *fileSystem) RemoveAll(dirPath string) error {
 // walk runs under one cmdMu hold, so it calls the connections directly instead of s.list.
 func (s *storageAdapter) removeAll(_ context.Context, name string) error {
 	// Decide on the cleaned path, before any network call.
-	if name == "" {
-		return errEmptyObjectName
-	}
-
 	rel := path.Clean(name)
 	if rel == "." || rel == "/" {
 		return fmt.Errorf("%w: %q", errRemoveRoot, name)

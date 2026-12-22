@@ -101,25 +101,31 @@ func TestRemoveAll_RootRefused(t *testing.T) {
 	}
 }
 
-func TestRemoveAll_EmptyNameRefused(t *testing.T) {
+// An empty name is a no-op that returns nil, as with the local store.
+func TestRemoveAll_EmptyNameDeletesNothing(t *testing.T) {
 	fs, _, dir := newRemoveAllFS(t)
 
+	mkHostDir(t, dir, "d")
 	createTestFile(t, dir, "a.txt", []byte("a"))
+	createTestFile(t, dir, "d/b.txt", []byte("b"))
 
-	require.ErrorIs(t, fs.RemoveAll(""), errEmptyObjectName)
+	require.NoError(t, fs.RemoveAll(""))
 
 	_, err := os.Stat(filepath.Join(dir, "a.txt"))
 	require.NoError(t, err, "a top-level file must stay")
+
+	_, err = os.Stat(filepath.Join(dir, "d", "b.txt"))
+	require.NoError(t, err, "a nested file must stay")
 }
 
-// A root or empty name is refused before the connection is used.
-func TestRemoveAll_RefusedBeforeConnecting(t *testing.T) {
+// The root is refused, and an empty name returns nil, before the connection is used.
+func TestRemoveAll_DecidedBeforeConnecting(t *testing.T) {
 	fs := &fileSystem{CommonFileSystem: &file.CommonFileSystem{
 		Provider: &storageAdapter{cfg: &Config{}}, Location: "test", ProviderName: "FTP",
 	}}
 
 	require.ErrorIs(t, fs.RemoveAll("."), errRemoveRoot)
-	require.ErrorIs(t, fs.RemoveAll(""), errEmptyObjectName)
+	require.NoError(t, fs.RemoveAll(""))
 }
 
 func TestRemoveAll_KeepsWorkingDir(t *testing.T) {
