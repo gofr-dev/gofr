@@ -79,7 +79,9 @@ func NewConnectionManager(
 
 // Connect establishes a connection to NATS and sets up JetStream.
 func (cm *ConnectionManager) Connect() error {
-	opts := []nats.Option{nats.Name("GoFr NATS JetStreamClient")}
+	// nats.go gives up after 60 reconnect attempts, about two minutes, and then closes the connection for
+	// good. Keep reconnecting, so a longer broker outage does not need an application restart.
+	opts := []nats.Option{nats.Name("GoFr NATS JetStreamClient"), nats.MaxReconnects(-1)}
 
 	if cm.config.CredsFile != "" {
 		opts = append(opts, nats.UserCredentials(cm.config.CredsFile))
