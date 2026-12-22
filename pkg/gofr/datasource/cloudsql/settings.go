@@ -49,11 +49,6 @@ func parseSettings(conf Config) settings {
 	}
 }
 
-var (
-	errUnsupportedDBAuth = fmt.Errorf("cloudsql: unsupported DB_AUTH, so SQL is not initialized; supported values are - %s, %s",
-		dbAuthPassword, dbAuthIAM)
-)
-
 // authMode reports whether IAM database authentication was asked for, plus a warning
 // to log when the configuration is conflicting. It is the single switch that decides
 // between the Cloud SQL connector (IAM) and the standard SQL datasource
@@ -67,23 +62,21 @@ var (
 // DB_IAM_AUTH, the older switch, is parsed with ParseBool (1/t/T/true/TRUE, padding
 // tolerated, invalid read as false) and also selects IAM. When it is true alongside
 // DB_AUTH=password or an unsupported DB_AUTH value, IAM is selected and a warning is
-// returned that says to set DB_AUTH=iam; core returns an error there. An unsupported
-// DB_AUTH value without DB_IAM_AUTH=true is an error, as in core.
-func authMode(conf Config) (iam bool, warning string, err error) {
+// returned that says to set DB_AUTH=iam; core opens no connection there. An unsupported
+// DB_AUTH value without DB_IAM_AUTH=true does not select IAM and is not reported here:
+// core already logged it as an error and opened no connection.
+func authMode(conf Config) (iam bool, warning string) {
 	raw := strings.TrimSpace(conf.Get("DB_AUTH"))
 	auth := strings.ToLower(raw)
 	legacyIAM, _ := strconv.ParseBool(strings.TrimSpace(conf.Get("DB_IAM_AUTH")))
 	unsupported := auth != "" && auth != dbAuthPassword && auth != dbAuthIAM
 
-	switch {
-	case legacyIAM && (unsupported || auth == dbAuthPassword):
+	if legacyIAM && (unsupported || auth == dbAuthPassword) {
 		return true, fmt.Sprintf("cloudsql: DB_AUTH=%s conflicts with DB_IAM_AUTH=true; using IAM auth because "+
-			"DB_IAM_AUTH=true. Set DB_AUTH=%s and remove DB_IAM_AUTH, which is deprecated", raw, dbAuthIAM), nil
-	case unsupported:
-		return false, "", fmt.Errorf("%w: %q", errUnsupportedDBAuth, raw)
-	default:
-		return legacyIAM || auth == dbAuthIAM, "", nil
+			"DB_IAM_AUTH=true. Set DB_AUTH=%s and remove DB_IAM_AUTH, which is deprecated", raw, dbAuthIAM)
 	}
+
+	return legacyIAM || auth == dbAuthIAM, ""
 }
 
 // connectorOptions assembles the Cloud SQL connector options: IAM auth plus the

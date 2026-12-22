@@ -93,9 +93,8 @@ func TestAuthMode_LegacyIAMAuth(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			iam, warning, err := authMode(fakeConfig{"DB_IAM_AUTH": tc.value})
+			iam, warning := authMode(fakeConfig{"DB_IAM_AUTH": tc.value})
 
-			require.NoError(t, err)
 			assert.Equal(t, tc.want, iam)
 			assert.Empty(t, warning)
 		})
@@ -113,7 +112,6 @@ func TestAuthMode_DBAuth(t *testing.T) {
 		legacyIAM string
 		wantIAM   bool
 		wantWarn  bool
-		wantErr   error
 	}{
 		{name: "unset means password", wantIAM: false},
 		{name: "password", dbAuth: "password", wantIAM: false},
@@ -124,16 +122,15 @@ func TestAuthMode_DBAuth(t *testing.T) {
 		{name: "iam with legacy false", dbAuth: "iam", legacyIAM: "false", wantIAM: true},
 		{name: "password with legacy false", dbAuth: "password", legacyIAM: "false", wantIAM: false},
 		{name: "password with legacy true keeps IAM and warns", dbAuth: "password", legacyIAM: "true", wantIAM: true, wantWarn: true},
-		{name: "unsupported value", dbAuth: "oauth", wantErr: errUnsupportedDBAuth},
+		{name: "unsupported value", dbAuth: "oauth", wantIAM: false},
 		{name: "unsupported value with legacy true keeps IAM and warns", dbAuth: "oauth", legacyIAM: "true", wantIAM: true, wantWarn: true},
-		{name: "unsupported value with legacy false", dbAuth: "oauth", legacyIAM: "false", wantErr: errUnsupportedDBAuth},
+		{name: "unsupported value with legacy false", dbAuth: "oauth", legacyIAM: "false", wantIAM: false},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			iam, warning, err := authMode(fakeConfig{"DB_AUTH": tc.dbAuth, "DB_IAM_AUTH": tc.legacyIAM})
+			iam, warning := authMode(fakeConfig{"DB_AUTH": tc.dbAuth, "DB_IAM_AUTH": tc.legacyIAM})
 
-			require.ErrorIs(t, err, tc.wantErr)
 			assert.Equal(t, tc.wantIAM, iam)
 			assert.Equal(t, tc.wantWarn, warning != "")
 		})
@@ -142,20 +139,12 @@ func TestAuthMode_DBAuth(t *testing.T) {
 
 func TestAuthMode_WarningNamesConflict(t *testing.T) {
 	for _, dbAuth := range []string{" Password ", " OAuth "} {
-		_, warning, err := authMode(fakeConfig{"DB_AUTH": dbAuth, "DB_IAM_AUTH": "true"})
+		_, warning := authMode(fakeConfig{"DB_AUTH": dbAuth, "DB_IAM_AUTH": "true"})
 
-		require.NoError(t, err)
 		assert.Contains(t, warning, "DB_AUTH="+strings.TrimSpace(dbAuth), "names the DB_AUTH value as written, trimmed")
 		assert.Contains(t, warning, "DB_IAM_AUTH=true")
 		assert.Contains(t, warning, "Set DB_AUTH=iam")
 	}
-}
-
-func TestAuthMode_UnsupportedNamesValue(t *testing.T) {
-	_, _, err := authMode(fakeConfig{"DB_AUTH": " OAuth "})
-
-	require.ErrorIs(t, err, errUnsupportedDBAuth)
-	assert.Contains(t, err.Error(), `"OAuth"`, "the error names the value as written, trimmed")
 }
 
 func TestParseSettings(t *testing.T) {
@@ -312,6 +301,8 @@ func TestConnector_Connect_Defers(t *testing.T) {
 		{"DB_IAM_AUTH": "false"},
 		{"DB_AUTH": "password"},
 		{},
+		// GoFr core has logged the unsupported value, so it is not an error here too.
+		{"DB_AUTH": "oauth", "DB_DIALECT": "postgres", "DB_HOST": "p:r:i"},
 	} {
 		connector, cleanup, err := New(conf).Connect()
 
@@ -356,11 +347,6 @@ func TestConnector_Connect_IAMValidation(t *testing.T) {
 			name:    "DB_IAM_AUTH=true wins over unsupported DB_AUTH",
 			configs: fakeConfig{"DB_AUTH": "oauth", "DB_IAM_AUTH": "true", "DB_DIALECT": "postgres"},
 			wantErr: errMissingInstance,
-		},
-		{
-			name:    "unsupported DB_AUTH",
-			configs: fakeConfig{"DB_AUTH": "oauth", "DB_DIALECT": "postgres", "DB_HOST": "p:r:i"},
-			wantErr: errUnsupportedDBAuth,
 		},
 	}
 

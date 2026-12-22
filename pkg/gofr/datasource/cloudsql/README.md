@@ -54,7 +54,7 @@ including query logging, metrics and health checks.
 | `DB_DIALECT`          | `postgres` or `mysql`                                                |
 | `DB_NAME`             | Database name                                                        |
 | `DB_USER`             | IAM principal (SA email without `.gserviceaccount.com`), or DB user  |
-| `DB_AUTH`             | `iam` enables IAM auth; `password` or unset uses standard username/password. Case-insensitive; any other value makes `Connect` return an error, unless `DB_IAM_AUTH=true` is also set |
+| `DB_AUTH`             | `iam` enables IAM auth; `password` or unset uses standard username/password. Case-insensitive; with any other value GoFr logs an error and SQL is not set up, unless `DB_IAM_AUTH=true` is also set |
 | `DB_IAM_AUTH`         | Deprecated: the older switch. `true` still enables IAM auth and wins over `DB_AUTH=password` or an unsupported `DB_AUTH` value, with a warning to set `DB_AUTH=iam` |
 | `DB_PASSWORD`         | Only used for username/password auth                                  |
 | `DB_CLOUDSQL_IP_TYPE` | `PUBLIC` (default), `PRIVATE` or `PSC`                                |

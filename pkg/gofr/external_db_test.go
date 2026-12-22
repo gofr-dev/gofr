@@ -241,22 +241,28 @@ func TestApp_AddSQLDB_LogsWhenNoConnectionAtAll(t *testing.T) {
 	assert.Contains(t, logs, "set DB_AUTH=iam, and update the module")
 }
 
-// TestApp_AddSQLDB_OneErrorForUnsupportedDBAuth verifies that a DB_AUTH typo is one ERROR line: the
-// container's. What the connector says about it is a warning, which goes to stdout. Without
-// DB_DIALECT the container does not check DB_AUTH, so the connector's line stays an error.
-func TestApp_AddSQLDB_OneErrorForUnsupportedDBAuth(t *testing.T) {
+// TestApp_AddSQLDB_LogLevels verifies the level of AddSQLDB's line when no connection is supplied.
+// A DB_AUTH typo is one ERROR line, the container's, so "supplied no connection" is then a warning,
+// which goes to stdout. Without DB_DIALECT the container does not check DB_AUTH, and with
+// DB_IAM_AUTH=true the connector should have connected, so there it stays an error. A connector
+// error is always an error.
+func TestApp_AddSQLDB_LogLevels(t *testing.T) {
 	testCases := []struct {
 		desc          string
 		dialect       string
 		auth          string
+		legacyIAM     string
 		connector     fakeSQLConnector
 		containerErrs int
 		connectorErrs int
 	}{
-		{"typo, connector fails", "postgres", "ima", fakeSQLConnector{err: errNoTestConn}, 1, 0},
-		{"typo, connector defers", "postgres", "ima", fakeSQLConnector{}, 1, 0},
-		{"typo without dialect", "", "ima", fakeSQLConnector{err: errNoTestConn}, 0, 1},
-		{"iam, connector fails", "postgres", " IAM ", fakeSQLConnector{err: errNoTestConn}, 0, 1},
+		{"typo, connector defers", "postgres", "ima", "", fakeSQLConnector{}, 1, 0},
+		{"typo, connector fails", "postgres", "ima", "", fakeSQLConnector{err: errNoTestConn}, 1, 1},
+		{"typo with legacy IAM, connector defers", "postgres", "ima", "true", fakeSQLConnector{}, 1, 1},
+		{"typo with legacy IAM, connector fails", "postgres", "ima", "true", fakeSQLConnector{err: errNoTestConn}, 1, 1},
+		{"typo without dialect, connector defers", "", "ima", "", fakeSQLConnector{}, 0, 1},
+		{"conflict, connector defers", "postgres", "password", "true", fakeSQLConnector{}, 0, 1},
+		{"iam, connector fails", "postgres", " IAM ", "", fakeSQLConnector{err: errNoTestConn}, 0, 1},
 	}
 
 	for _, tc := range testCases {
@@ -265,6 +271,7 @@ func TestApp_AddSQLDB_OneErrorForUnsupportedDBAuth(t *testing.T) {
 				testutil.NewServerConfigs(t)
 				t.Setenv("DB_DIALECT", tc.dialect)
 				t.Setenv("DB_AUTH", tc.auth)
+				t.Setenv("DB_IAM_AUTH", tc.legacyIAM)
 
 				New().AddSQLDB(tc.connector)
 			})

@@ -1,6 +1,7 @@
 package container
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -43,9 +44,10 @@ func (c *Container) createSQL(conf config.Config) {
 
 // opensSQLFromConfig reports whether the container should open a connection from the
 // DB_* config. Without DB_DIALECT, NewSQL decides and logs as before. With DB_AUTH=iam a
-// connection opened here could never authenticate, so none is opened. An invalid or
-// conflicting DB_AUTH is logged and nothing is opened, so a typo never silently falls
-// back to password authentication.
+// connection opened here could never authenticate, so none is opened. With an invalid or
+// conflicting DB_AUTH nothing is opened, so a typo never silently falls back to password
+// authentication. A typo is logged as an error. The conflict is a warning, because the
+// cloudsql module still connects with IAM then; if nothing does, App.AddSQLDB logs an error.
 func opensSQLFromConfig(conf config.Config, logger logging.Logger) bool {
 	dialect := strings.TrimSpace(conf.Get("DB_DIALECT"))
 	if dialect == "" {
@@ -53,6 +55,12 @@ func opensSQLFromConfig(conf config.Config, logger logging.Logger) bool {
 	}
 
 	auth, err := dbAuth(conf)
+	if errors.Is(err, errConflictingDBAuth) {
+		logger.Warnf("%v", err)
+
+		return false
+	}
+
 	if err != nil {
 		logger.Errorf("%v", err)
 

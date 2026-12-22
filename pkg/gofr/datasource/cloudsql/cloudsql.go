@@ -20,8 +20,9 @@
 // DB_IAM_AUTH=true, the older switch, is deprecated but still selects IAM auth.
 // DB_IAM_AUTH=true wins over DB_AUTH=password or an unsupported DB_AUTH value, so
 // setups that connect today keep connecting; Connect logs a warning (through the
-// logger given to UseLogger, if any) saying to set DB_AUTH=iam. An unsupported
-// DB_AUTH value without DB_IAM_AUTH=true is an error.
+// logger given to UseLogger, if any) saying to set DB_AUTH=iam. With an unsupported
+// DB_AUTH value and no DB_IAM_AUTH=true, Connect returns a nil connector: GoFr core logs
+// the error and opens no connection.
 //
 // Because the mode is chosen from configuration, application code is identical in
 // both environments — there is no conditional to write:
@@ -109,20 +110,16 @@ func New(conf Config) *Connector {
 // requested it returns a nil connector and nil cleanup, signaling App.AddSQLDB to
 // keep GoFr's standard env-configured SQL connection — so the same code and the same
 // AddSQLDB call work locally and on GCP, with only configuration changing. An
-// unsupported DB_AUTH value is returned as an error before anything else is read,
-// unless DB_IAM_AUTH=true is set: that keeps winning (IAM is used) for backward
-// compatibility, and a warning to set DB_AUTH=iam goes to the logger, if one is set.
+// unsupported DB_AUTH value also returns a nil connector and no error, because GoFr core
+// has already logged it, unless DB_IAM_AUTH=true is set: that keeps winning (IAM is used)
+// for backward compatibility, and a warning to set DB_AUTH=iam goes to the logger, if one is set.
 //
 // Connect is one-shot per Connector. The MySQL path registers a process-global
 // dial-context under a unique name (database/sql/go-sql-driver have no unregister),
 // so a Connector should be connected once over its lifetime rather than reconnected
 // in a loop; the Postgres path registers nothing global.
 func (c *Connector) Connect() (driver.Connector, func() error, error) {
-	iam, warning, err := authMode(c.conf)
-	if err != nil {
-		return nil, nil, err
-	}
-
+	iam, warning := authMode(c.conf)
 	if warning != "" && c.logger != nil {
 		c.logger.Warnf("%s", warning)
 	}

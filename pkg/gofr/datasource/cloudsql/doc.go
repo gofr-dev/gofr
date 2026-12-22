@@ -21,7 +21,7 @@ package cloudsql
 // then keeps GoFr's standard env-configured username/password connection. Managed
 // auth is requested with DB_AUTH=iam, the key GoFr core reads too, so a provider
 // resolves DB_AUTH with the same rule as core (this module: authMode in settings.go)
-// and returns an error for any value core rejects. That is
+// and returns a nil connector for any value core rejects, which core has already logged. That is
 // what lets the SAME app.AddSQLDB(provider.New(app.Config)) call work locally and in
 // the cloud with only configuration changing; the developer never branches.
 //
