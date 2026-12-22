@@ -32,6 +32,9 @@ const (
 
 	// defaultDatasourceTimeout is the per-check limit when HEALTH_DATASOURCE_TIMEOUT is unset or unusable.
 	defaultDatasourceTimeout = 5 * time.Second
+
+	// reportOnlyGrace is the longest a health call waits for a report-only check it has started.
+	reportOnlyGrace = 500 * time.Millisecond
 )
 
 // healthDuration reads one of the health duration settings. Both default to disabled, so anything

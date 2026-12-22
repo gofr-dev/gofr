@@ -20,6 +20,8 @@ To connect to `ArangoDB`, you need to provide the following environment variable
 
 If any of these values is missing, GoFr logs the error, the ArangoDB health check (the `arangodb` key of the health map) reports `DOWN` with the reason in `details.error`, the app reports `DEGRADED` only with `HEALTH_CHECK_STRICT=true`, and ArangoDB calls return a "not connected to ArangoDB" error instead of panicking. If the server is unreachable at startup, GoFr logs the error and keeps the client; the health check reports `DOWN` (with the connection error in `details.error`) until the server becomes reachable, after which queries and the `app_arango_stats` metric work without a restart.
 
+The check runs in the background: a health call waits at most 500 ms for it, then shows the last result, or `PENDING` if no check has finished yet (see [health checks](/docs/advanced-guide/monitoring-service-health)).
+
 ## Setup
 
 GoFr supports injecting `ArangoDB` that implements the following interface. Any driver that implements the interface can be

@@ -737,3 +737,272 @@ func TestContainer_Health_TimeoutsDoNotAccumulateGoroutines(t *testing.T) {
 
 	t.Logf("25 timed-out probes: goroutine growth %d (baseline %d)", growth, baselineTotal)
 }
+
+// scyllaDBWith installs a ScyllaDB mock whose HealthCheck runs check, and returns a counter of how
+// many times it was called.
+func scyllaDBWith(t *testing.T, c *Container, check func(ctx context.Context, call int32) (any, error)) *atomic.Int32 {
+	t.Helper()
+
+	calls := &atomic.Int32{}
+
+	m := NewMockScyllaDB(gomock.NewController(t))
+	m.EXPECT().HealthCheck(gomock.Any()).DoAndReturn(func(ctx context.Context) (any, error) {
+		return check(ctx, calls.Add(1))
+	}).AnyTimes()
+
+	c.ScyllaDB = m
+
+	return calls
+}
+
+// blockingScyllaDB installs a ScyllaDB mock whose HealthCheck ignores its context and blocks until
+// the test ends.
+func blockingScyllaDB(t *testing.T, c *Container) *atomic.Int32 {
+	t.Helper()
+
+	release := make(chan struct{})
+
+	t.Cleanup(func() { close(release) })
+
+	return scyllaDBWith(t, c, func(context.Context, int32) (any, error) {
+		<-release
+
+		return datasource.Health{Status: datasource.StatusUp}, nil
+	})
+}
+
+// healthOf runs one health call and returns the aggregate status and the scylladb entry.
+func healthOf(t *testing.T, c *Container) (status any, scylla datasource.Health) {
+	t.Helper()
+
+	result, ok := c.Health(t.Context()).(map[string]any)
+	require.True(t, ok)
+
+	scylla, ok = result[scyllaDBKey].(datasource.Health)
+	require.True(t, ok, "the key must be in the body")
+
+	return result["status"], scylla
+}
+
+// atOnce is the bound of a call that must not wait for a report-only check.
+const atOnce = reportOnlyGrace / 2
+
+// With no result yet the entry is PENDING, which never counts as DOWN and is not cached. Only the
+// call that started the check waits for it, and only one check of the key is in flight.
+func TestContainer_Health_ReportOnlyFirstCallPending(t *testing.T) {
+	c := &Container{health: newHealthProbe(time.Minute, 0)}
+	c.health.strict = true
+
+	calls := blockingScyllaDB(t, c)
+
+	start := time.Now()
+	status, got := healthOf(t, c)
+
+	assert.GreaterOrEqual(t, time.Since(start), reportOnlyGrace)
+	assert.Less(t, time.Since(start), 4*reportOnlyGrace)
+	assert.Equal(t, statusPending, got.Status)
+	assert.Equal(t, "health check has not finished yet", got.Details["message"])
+	assert.Equal(t, datasource.StatusUp, status)
+
+	_, cached := c.health.get()
+	assert.False(t, cached, "a PENDING round must not be cached")
+
+	start = time.Now()
+	_, got = healthOf(t, c)
+
+	assert.Less(t, time.Since(start), atOnce, "a check is already in flight")
+	assert.Equal(t, statusPending, got.Status)
+	assert.EqualValues(t, 1, calls.Load())
+}
+
+// While a check of an earlier call is in flight, the last result is returned at once.
+func TestContainer_Health_ReportOnlyHungReturnsLastResult(t *testing.T) {
+	c := &Container{health: newHealthProbe(0, 0)}
+	release := make(chan struct{})
+
+	t.Cleanup(func() { close(release) })
+
+	calls := scyllaDBWith(t, c, func(_ context.Context, call int32) (any, error) {
+		if call > 1 {
+			<-release
+		}
+
+		return datasource.Health{Status: datasource.StatusUp}, nil
+	})
+
+	_, got := healthOf(t, c)
+	require.Equal(t, datasource.StatusUp, got.Status)
+
+	// starts the check that hangs, and waits the grace for it
+	_, got = healthOf(t, c)
+	require.Equal(t, datasource.StatusUp, got.Status)
+
+	start := time.Now()
+	_, got = healthOf(t, c)
+
+	assert.Less(t, time.Since(start), atOnce)
+	assert.Equal(t, datasource.StatusUp, got.Status)
+	assert.EqualValues(t, 2, calls.Load())
+}
+
+// Past HEALTH_DATASOURCE_TIMEOUT the entry is DOWN. The late return does not replace that, it only
+// frees the key, and the next check is not waited for. Its result shows on a later call.
+func TestContainer_Health_ReportOnlyTimeoutAndRecovery(t *testing.T) {
+	c := &Container{health: newHealthProbe(0, 0)}
+	c.health.strict = true
+	c.health.datasourceTimeout = 100 * time.Millisecond
+
+	first, second := make(chan struct{}), make(chan struct{})
+
+	calls := scyllaDBWith(t, c, func(_ context.Context, call int32) (any, error) {
+		switch call {
+		case 1:
+			<-first
+		case 2:
+			<-second
+		}
+
+		return datasource.Health{Status: datasource.StatusUp}, nil
+	})
+
+	status, got := healthOf(t, c)
+
+	assert.Equal(t, datasource.StatusDown, got.Status)
+	assert.Equal(t, "health check timed out after 100ms", got.Details[errorDetailKey])
+	assert.Equal(t, datasource.StatusDegraded, status)
+
+	close(first)
+
+	// The late return frees the key, so a second check starts.
+	require.Eventually(t, func() bool {
+		_, got = healthOf(t, c)
+
+		return calls.Load() == 2
+	}, 5*time.Second, 10*time.Millisecond)
+
+	assert.Equal(t, datasource.StatusDown, got.Status, "the late result must not replace the timeout")
+
+	close(second)
+
+	require.Eventually(t, func() bool {
+		status, got = healthOf(t, c)
+
+		return got.Status == datasource.StatusUp && status == datasource.StatusUp
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
+// A client that honors its context returns as the limit passes: that is stored as a timeout, so the
+// next call does not wait for the backend again.
+func TestContainer_Health_ReportOnlyContextAwareTimeout(t *testing.T) {
+	c := &Container{health: newHealthProbe(0, 0)}
+	c.health.datasourceTimeout = 700 * time.Millisecond
+
+	scyllaDBWith(t, c, func(ctx context.Context, _ int32) (any, error) {
+		<-ctx.Done()
+
+		return nil, ctx.Err()
+	})
+
+	_, got := healthOf(t, c)
+	require.Equal(t, statusPending, got.Status)
+
+	require.Eventually(t, func() bool {
+		_, got = healthOf(t, c)
+
+		return got.Status == datasource.StatusDown
+	}, 5*time.Second, 10*time.Millisecond)
+
+	assert.Equal(t, "health check timed out after 700ms", got.Details[errorDetailKey])
+
+	start := time.Now()
+	_, got = healthOf(t, c)
+
+	assert.Less(t, time.Since(start), atOnce, "the last check timed out")
+	assert.Equal(t, datasource.StatusDown, got.Status)
+}
+
+// With no limit a hung check stays in flight, and no second one is started.
+func TestContainer_Health_ReportOnlyNoLimit(t *testing.T) {
+	c := &Container{health: newHealthProbe(0, 0)}
+	c.health.datasourceTimeout = 0
+
+	calls := blockingScyllaDB(t, c)
+
+	for range 3 {
+		_, got := healthOf(t, c)
+
+		assert.Equal(t, statusPending, got.Status)
+	}
+
+	assert.EqualValues(t, 1, calls.Load())
+}
+
+// The round's own deadline (HEALTH_CHECK_TIMEOUT) ends the wait before the grace does, and PENDING
+// does not change the status even when strict.
+func TestContainer_Health_ReportOnlyRoundTimeout(t *testing.T) {
+	c := &Container{health: newHealthProbe(0, 50*time.Millisecond)}
+	c.health.strict = true
+
+	blockingScyllaDB(t, c)
+
+	start := time.Now()
+	status, got := healthOf(t, c)
+
+	assert.Less(t, time.Since(start), atOnce, "the round must not wait for the grace")
+	assert.Equal(t, statusPending, got.Status)
+	assert.Equal(t, datasource.StatusUp, status)
+}
+
+// The check keeps the caller's context values but not its cancellation.
+func TestContainer_Health_ReportOnlyCheckSurvivesCallerCancellation(t *testing.T) {
+	type key struct{}
+
+	c := &Container{health: newHealthProbe(0, 0)}
+
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), key{}, "trace"))
+	defer cancel()
+
+	scyllaDBWith(t, c, func(checkCtx context.Context, _ int32) (any, error) {
+		cancel()
+
+		if checkCtx.Err() != nil || checkCtx.Value(key{}) != "trace" {
+			return datasource.Health{Status: datasource.StatusDown}, errBackendDown
+		}
+
+		return datasource.Health{Status: datasource.StatusUp}, nil
+	})
+
+	result, ok := c.Health(ctx).(map[string]any)
+	require.True(t, ok)
+
+	assert.Equal(t, datasource.Health{Status: datasource.StatusUp}, result[scyllaDBKey])
+}
+
+// A check that panics or calls runtime.Goexit still produces a DOWN result and frees its key.
+func TestContainer_Health_ReportOnlyCheckPanicAndGoexit(t *testing.T) {
+	tests := map[string]func(){
+		"panic":  func() { panic("boom") },
+		"goexit": runtime.Goexit,
+	}
+
+	for name, exit := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := &Container{health: newHealthProbe(0, 0)}
+			c.health.datasourceTimeout = 0
+
+			calls := scyllaDBWith(t, c, func(context.Context, int32) (any, error) {
+				exit()
+
+				return nil, nil
+			})
+
+			for range 2 {
+				_, got := healthOf(t, c)
+
+				assert.Equal(t, datasource.StatusDown, got.Status)
+			}
+
+			assert.EqualValues(t, 2, calls.Load())
+		})
+	}
+}

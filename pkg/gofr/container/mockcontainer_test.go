@@ -625,3 +625,26 @@ func TestMockSQL_NewResult(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(3), affected)
 }
+
+// A test that wants one of the report-only datasources DOWN sets its own mock.
+func TestNewMockContainer_ReplacedHealthMock(t *testing.T) {
+	c, mocks := NewMockContainer(t)
+	registerMocks(mocks, datasource.StatusUp)
+
+	c.appName, c.appVersion = "test-app", "test"
+	c.Services = nil
+	c.health = newHealthProbe(0, 0)
+	c.health.strict = true
+
+	down := datasource.Health{Status: datasource.StatusDown}
+
+	scylla := NewMockScyllaDB(gomock.NewController(t))
+	scylla.EXPECT().HealthCheck(gomock.Any()).Return(down, errBackendDown)
+	c.ScyllaDB = scylla
+
+	result, ok := c.Health(t.Context()).(map[string]any)
+	require.True(t, ok)
+
+	assert.Equal(t, down, result[scyllaDBKey])
+	assert.Equal(t, datasource.StatusDegraded, result["status"])
+}
