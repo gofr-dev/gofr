@@ -145,7 +145,8 @@ func (w *Connection) SetCompressionLevel(level int) error {
 
 // NextWriter returns a writer for the next message. The write lock is held until the returned
 // writer is closed (or a Write on it fails), so the caller must Close it; other writes on this
-// connection block meanwhile. Unlike gorilla, an open writer is not auto-closed by the next write.
+// connection block meanwhile, so the goroutine holding the writer must not call them (including
+// SetWriteDeadline) before Close. Unlike gorilla, an open writer is not auto-closed by the next write.
 func (w *Connection) NextWriter(messageType int) (io.WriteCloser, error) {
 	w.writeMutex.Lock()
 
