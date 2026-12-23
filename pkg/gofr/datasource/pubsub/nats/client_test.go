@@ -513,13 +513,10 @@ func setupClientAndMocks(t *testing.T, ctrl *gomock.Controller) (*Client, *testM
 		drained2:      make(chan struct{}),
 	}
 
-	client := &Client{
-		connManager:   mocks.connManager,
-		subManager:    mocks.subManager,
-		Config:        createTestConfig(),
-		logger:        logging.NewMockLogger(logging.DEBUG),
-		subscriptions: make(map[string]context.CancelFunc),
-	}
+	// Build the client through New so the happy-path tests also cover its zero-value fields.
+	client := New(createTestConfig(), logging.NewMockLogger(logging.DEBUG)).Client
+	client.connManager = mocks.connManager
+	client.subManager = mocks.subManager
 
 	setupCommonExpectations(mocks)
 
@@ -1432,6 +1429,70 @@ func TestClient_SubscribeWithHandler_Errors(t *testing.T) {
 			assert.NotContains(t, client.subscriptions, "orders.created")
 		})
 	}
+}
+
+func TestClient_SubscribeWithHandler_ClientFromNew(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	connManager := NewMockConnectionManagerInterface(ctrl)
+	js := NewMockJetStream(ctrl)
+	cons := NewMockConsumer(ctrl)
+
+	fetched := make(chan struct{})
+	release := make(chan struct{})
+
+	connManager.EXPECT().JetStream().Return(js, nil)
+	js.EXPECT().CreateOrUpdateConsumer(gomock.Any(), "test-stream", gomock.Any()).Return(cons, nil)
+	cons.EXPECT().Fetch(1, gomock.Any()).DoAndReturn(
+		func(int, ...jetstream.FetchOpt) (jetstream.MessageBatch, error) {
+			close(fetched)
+			<-release
+
+			return nil, context.DeadlineExceeded
+		}).Times(1)
+
+	w := New(&Config{Consumer: "test-consumer", Stream: StreamConfig{Stream: "test-stream"}, MaxWait: time.Second},
+		logging.NewMockLogger(logging.DEBUG))
+	w.Client.connManager = connManager
+
+	ctx, cancel := context.WithCancel(t.Context())
+
+	// Panics with "assignment to entry in nil map" on the old code: New leaves subscriptions nil
+	// and SubscribeWithHandler writes to it (client.go, c.subscriptions[subject] = cancel).
+	err := w.Client.SubscribeWithHandler(ctx, "orders.created",
+		func(context.Context, jetstream.Msg) error { return nil })
+
+	require.NoError(t, err)
+	assert.Contains(t, w.Client.subscriptions, "orders.created")
+
+	<-fetched
+	cancel()
+	close(release)
+}
+
+func TestNATSClient_Close_CancelsHandlerSubscriptions(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	connManager := NewMockConnectionManagerInterface(ctrl)
+	subManager := NewMockSubscriptionManagerInterface(ctrl)
+
+	connManager.EXPECT().Close(gomock.Any())
+	subManager.EXPECT().Close()
+
+	w := New(createTestConfig(), logging.NewMockLogger(logging.DEBUG))
+	w.Client.connManager = connManager
+	w.Client.subManager = subManager
+
+	subCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	w.Client.subscriptions = map[string]context.CancelFunc{"orders.created": cancel}
+
+	require.NoError(t, w.Client.Close(t.Context()))
+
+	// Fails on the old code: Close never touches subscriptions, so subCtx.Err() is nil.
+	require.ErrorIs(t, subCtx.Err(), context.Canceled)
+	assert.Empty(t, w.Client.subscriptions)
 }
 
 func TestClient_StreamOperations_NotConnected(t *testing.T) {
