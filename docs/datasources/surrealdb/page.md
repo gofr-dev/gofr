@@ -142,3 +142,22 @@ func main() {
 }
 
 ```
+
+## Namespace and database names
+
+`CreateNamespace`, `CreateDatabase`, `DropNamespace` and `DropDatabase` quote the name as a SurrealQL identifier, so
+names such as `tenant-1`, or a name that is a reserved word, work as they are. A name is always one identifier: spaces
+or a `;` inside it are part of the name and never start another statement.
+
+These forms are read the way SurrealDB read them before quoting was added, so they keep pointing at the same namespace
+or database:
+
+- Spaces around the name are dropped: `" tenant "` is `tenant`.
+- A name already quoted, in SurrealDB's angle brackets or in backticks, is unwrapped: `⟨tenant-1⟩` is `tenant-1`. Spaces
+  inside the quotes are kept, as SurrealDB keeps them.
+- Keywords in front of the name, in any case, stay part of the statement: `IF NOT EXISTS` and `OVERWRITE` when creating,
+  `IF EXISTS` when dropping. `CreateNamespace(ctx, "IF NOT EXISTS tenant")` creates `tenant` and returns no error when
+  it already exists. To use a name that starts with such a keyword, quote it: `⟨overwrite me⟩`.
+
+An empty name, or a name containing a backtick (other than the pair around it), a backslash or a NUL byte, returns an
+error and nothing is sent to SurrealDB.
