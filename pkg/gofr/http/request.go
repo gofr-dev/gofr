@@ -310,7 +310,8 @@ func readBody(body io.Reader, contentLength int64) ([]byte, error) {
 		n, err := body.Read(buf[len(buf):cap(buf)])
 		buf = buf[:len(buf)+n]
 
-		if errors.Is(err, io.EOF) {
+		// Not errors.Is: as in io.ReadAll, a wrapped io.EOF is a failed read.
+		if err == io.EOF {
 			return buf, nil
 		}
 
@@ -319,13 +320,8 @@ func readBody(body io.Reader, contentLength int64) ([]byte, error) {
 		}
 
 		if len(buf) == cap(buf) {
-			// The body is longer than declared: read the rest as io.ReadAll would.
-			rest, readErr := io.ReadAll(body)
-			if readErr != nil {
-				return nil, readErr
-			}
-
-			return append(buf, rest...), nil
+			// The body is longer than declared: read it all, copying what is already read only once.
+			return io.ReadAll(io.MultiReader(bytes.NewReader(buf), body))
 		}
 	}
 }

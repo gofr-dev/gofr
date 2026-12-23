@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -1406,6 +1407,22 @@ func TestBind_ReadErrorIsReturned(t *testing.T) {
 		var b struct{}
 
 		require.ErrorIs(t, NewRequest(req).Bind(&b), errBoom, "content length %d", cl)
+	}
+}
+
+// A reader may report a cut-off upload by wrapping io.EOF; that is an error, not the end of the body.
+func TestBind_WrappedEOFIsReturned(t *testing.T) {
+	errCutOff := fmt.Errorf("reading frame: %w", io.EOF)
+
+	for _, cl := range []int64{-1, 100} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody)
+		req.Body = io.NopCloser(io.MultiReader(strings.NewReader(`{"a":7}`), iotest.ErrReader(errCutOff)))
+		req.ContentLength = cl
+		req.Header.Set("Content-Type", "application/json")
+
+		var b struct{}
+
+		require.ErrorIs(t, NewRequest(req).Bind(&b), errCutOff, "content length %d", cl)
 	}
 }
 
