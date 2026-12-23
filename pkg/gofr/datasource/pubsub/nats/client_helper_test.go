@@ -2,6 +2,7 @@ package nats
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -163,6 +164,25 @@ func TestClient_processMessages_LogsLoopError(t *testing.T) {
 	})
 
 	assert.Contains(t, stderr, "Error in message processing loop for subject test.subject: "+errConnectionError.Error())
+}
+
+func TestClient_processMessages_WaitsAfterFetchError(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+
+	var calls atomic.Int32
+
+	cons := NewMockConsumer(gomock.NewController(t))
+	cons.EXPECT().Fetch(1, gomock.Any()).DoAndReturn(func(int, ...jetstream.FetchOpt) (jetstream.MessageBatch, error) {
+		calls.Add(1)
+
+		return nil, errConnectionError
+	}).AnyTimes()
+
+	client := &Client{logger: logging.NewMockLogger(logging.FATAL), Config: &Config{}}
+	client.processMessages(ctx, cons, "test.subject", func(context.Context, jetstream.Msg) error { return nil })
+
+	assert.LessOrEqual(t, calls.Load(), int32(3), "a failing fetch must back off instead of spinning")
 }
 
 func TestFetchBatch(t *testing.T) {
