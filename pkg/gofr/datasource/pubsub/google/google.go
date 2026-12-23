@@ -130,6 +130,9 @@ func connectClient(conf Config, logger pubsub.Logger, logFailures bool) (*gcPubS
 			logger.Errorf("google pubsub connection validation failed, error: %v", err)
 		}
 
+		// The caller retries, so an open client here would leak on every attempt.
+		_ = client.Close()
+
 		return nil, err
 	}
 
