@@ -112,6 +112,11 @@ func (s *storageAdapter) Connect(_ context.Context) error {
 
 // dial opens a new control connection to the configured server and logs in.
 func (s *storageAdapter) dial() (*ftp.ServerConn, error) {
+	return s.dialWith()
+}
+
+// dialWith is dial with extra dial options for the new connection.
+func (s *storageAdapter) dialWith(opts ...ftp.DialOption) (*ftp.ServerConn, error) {
 	if s.cfg == nil {
 		return nil, errFTPConfigNil
 	}
@@ -128,7 +133,7 @@ func (s *storageAdapter) dial() (*ftp.ServerConn, error) {
 
 	ftpServer := fmt.Sprintf("%s:%d", s.cfg.Host, s.cfg.Port)
 
-	conn, err := ftp.Dial(ftpServer, ftp.DialWithTimeout(dialTimeout))
+	conn, err := ftp.Dial(ftpServer, append([]ftp.DialOption{ftp.DialWithTimeout(dialTimeout)}, opts...)...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to dial FTP server %q: %w", ftpServer, err)
 	}

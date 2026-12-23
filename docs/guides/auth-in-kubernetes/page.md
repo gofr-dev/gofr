@@ -18,7 +18,7 @@ Three authentication categories are exposed on the App, all verified in `pkg/gof
 
 - `EnableBasicAuth(credentials...)` — pairs of username/password; returns an error (and installs nothing) on zero or an odd number of arguments. An empty username or password also returns an error, but the middleware is still installed without that pair.
 - `EnableBasicAuthWithValidator(fn)` — custom validator with access to the container.
-- `EnableAPIKeyAuth(keys...)` — `X-Api-Key` header check.
+- `EnableAPIKeyAuth(keys...)` — `X-Api-Key` header check. Empty keys are dropped with a warning; with no key left, every request is rejected.
 - `EnableAPIKeyAuthWithValidator(fn)` — custom validator.
 - `EnableOAuth(jwksEndpoint, refreshIntervalSeconds, options ...jwt.ParserOption)` — JWT validation with periodic JWKS refresh; returns an error (and installs nothing) on an invalid JWKS URL or a refresh interval that is not a positive number of seconds.
 

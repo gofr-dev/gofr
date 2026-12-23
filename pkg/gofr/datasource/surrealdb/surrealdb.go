@@ -16,6 +16,7 @@ import (
 
 var (
 	errNotConnected             = errors.New("not connected to database")
+	errInvalidIdentifier        = errors.New("invalid SurrealDB identifier")
 	errNoDatabaseInstance       = errors.New("failed to connect to SurrealDB: no valid database instance")
 	errInvalidCredentialsConfig = errors.New("both username and password must be provided")
 	errNoRecord                 = errors.New("no record found")
@@ -414,24 +415,23 @@ func (c *Client) extractRecord(record any) (map[string]any, error) {
 	return nil, errUnexpectedResult
 }
 
-// convertValue handles the conversion of different numeric types and strings to appropriate Go types.
+// convertValue gives each kind of number one Go type, so the type follows the field and not the value stored in it.
+//
+// Integers become int; one that does not fit in int is returned unchanged. Floats are always float64: the driver
+// decodes a float the server sends in short form as float32, and widening it is exact.
 func (*Client) convertValue(v any) any {
 	switch val := v.(type) {
-	case float64:
-		if val > math.MaxInt || val < math.MinInt {
-			return nil
-		}
-
-		return int(val)
+	case float32:
+		return float64(val)
 	case uint64:
 		if val > math.MaxInt {
-			return nil
+			return val
 		}
 
 		return int(val)
 	case int64:
 		if val > math.MaxInt || val < math.MinInt {
-			return nil
+			return val
 		}
 
 		return int(val)
@@ -468,25 +468,41 @@ func (c *Client) executeQuery(ctx context.Context, operation, entity, query stri
 
 // CreateNamespace creates a new namespace in the SurrealDB instance.
 func (c *Client) CreateNamespace(ctx context.Context, namespace string) error {
-	query := fmt.Sprintf("DEFINE NAMESPACE %s;", namespace)
+	query, err := nameStatement("DEFINE NAMESPACE", namespace, defineKeywords)
+	if err != nil {
+		return err
+	}
+
 	return c.executeQuery(ctx, "Creating", namespace, query)
 }
 
 // CreateDatabase creates a new database in the SurrealDB instance.
 func (c *Client) CreateDatabase(ctx context.Context, database string) error {
-	query := fmt.Sprintf("DEFINE DATABASE %s;", database)
+	query, err := nameStatement("DEFINE DATABASE", database, defineKeywords)
+	if err != nil {
+		return err
+	}
+
 	return c.executeQuery(ctx, "Creating", database, query)
 }
 
 // DropNamespace deletes a namespace from the SurrealDB instance.
 func (c *Client) DropNamespace(ctx context.Context, namespace string) error {
-	query := fmt.Sprintf("REMOVE NAMESPACE %s;", namespace)
+	query, err := nameStatement("REMOVE NAMESPACE", namespace, removeKeywords)
+	if err != nil {
+		return err
+	}
+
 	return c.executeQuery(ctx, "Dropping", namespace, query)
 }
 
 // DropDatabase deletes a database from the SurrealDB instance.
 func (c *Client) DropDatabase(ctx context.Context, database string) error {
-	query := fmt.Sprintf("REMOVE DATABASE %s;", database)
+	query, err := nameStatement("REMOVE DATABASE", database, removeKeywords)
+	if err != nil {
+		return err
+	}
+
 	return c.executeQuery(ctx, "Dropping", database, query)
 }
 
