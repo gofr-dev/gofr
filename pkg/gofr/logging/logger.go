@@ -230,13 +230,23 @@ func (l *logger) logEntry(level Level, msg any) {
 		return
 	}
 
-	if rl, ok := msg.(*requestlog.RequestLog); ok && appendableTime(entry.Time) && utf8.ValidString(entry.GofrVersion) {
+	if rl, ok := requestLogEncoder(msg); ok && appendableTime(entry.Time) && utf8.ValidString(entry.GofrVersion) {
 		if writeAppended(out, &entry, rl) {
 			return
 		}
 	}
 
 	l.encodeJSON(&entry, out)
+}
+
+// requestLogEncoder returns the hand-written encoder for msg when msg is a request log. The hook is nil
+// in a program that does not import the middleware package, which then has no request logs.
+func requestLogEncoder(msg any) (requestlog.Encoder, bool) {
+	if requestlog.EncoderFor == nil {
+		return nil, false
+	}
+
+	return requestlog.EncoderFor(msg)
 }
 
 // lineBufPool holds the buffers request log lines are assembled in, so a line costs no allocation.
@@ -271,7 +281,7 @@ func appendableTime(t time.Time) bool {
 // buffer and sent with one Write. Field order and escaping mirror logEntry's struct tags; TraceID is
 // never set on this path (omitempty), so it is not written. It writes nothing and returns false when a
 // string in the line is not valid UTF-8; the caller then uses encodeJSON.
-func writeAppended(out io.Writer, entry *logEntry, msg *requestlog.RequestLog) bool {
+func writeAppended(out io.Writer, entry *logEntry, msg requestlog.Encoder) bool {
 	bp, _ := lineBufPool.Get().(*[]byte)
 
 	b := (*bp)[:0]
@@ -281,7 +291,7 @@ func writeAppended(out io.Writer, entry *logEntry, msg *requestlog.RequestLog) b
 	b = entry.Time.AppendFormat(b, time.RFC3339Nano)
 	b = append(b, `","message":`...)
 
-	b, ok := requestlog.AppendJSON(b, msg)
+	b, ok := msg.AppendJSON(b)
 	if !ok {
 		*bp = b
 

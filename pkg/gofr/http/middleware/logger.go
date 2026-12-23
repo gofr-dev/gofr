@@ -6,15 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"go.opentelemetry.io/otel/trace"
 
+	"gofr.dev/pkg/gofr/internal/jsonenc"
 	"gofr.dev/pkg/gofr/internal/requestlog"
 )
 
@@ -97,9 +100,18 @@ func (w *StatusResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return nil, nil, fmt.Errorf("%w: cannot hijack connection", errHijackNotSupported)
 }
 
-// RequestLog represents a log entry for HTTP requests. It is an alias so the logging package can
-// write it without reflection; the fields, tags and methods are the same.
-type RequestLog = requestlog.RequestLog
+// RequestLog represents a log entry for HTTP requests.
+type RequestLog struct {
+	TraceID      string `json:"trace_id,omitempty"`
+	SpanID       string `json:"span_id,omitempty"`
+	StartTime    string `json:"start_time,omitempty"`
+	ResponseTime int64  `json:"response_time,omitempty"`
+	Method       string `json:"method,omitempty"`
+	UserAgent    string `json:"user_agent,omitempty"`
+	IP           string `json:"ip,omitempty"`
+	URI          string `json:"uri,omitempty"`
+	Response     int    `json:"response,omitempty"`
+}
 
 // zeroTraceID is the canonical 32-zero string the W3C trace-context
 // invalid TraceID prints to. We use it for the X-Correlation-ID
@@ -108,6 +120,105 @@ type RequestLog = requestlog.RequestLog
 // GoFr emitted before PR-7's internal optimization.
 const zeroTraceID = "00000000000000000000000000000000"
 const zeroSpanID = "0000000000000000"
+
+func (rl *RequestLog) PrettyPrint(writer io.Writer) {
+	fmt.Fprintf(writer, "\u001B[38;5;8m%s \u001B[38;5;%dm%-6d\u001B[0m "+
+		"%8d\u001B[38;5;8mµs\u001B[0m %s %s \n", rl.TraceID, colorForStatusCode(rl.Response), rl.Response, rl.ResponseTime, rl.Method, rl.URI)
+}
+
+func colorForStatusCode(status int) int {
+	const (
+		blue   = 34
+		red    = 202
+		yellow = 220
+	)
+
+	switch {
+	case status >= 200 && status < 300:
+		return blue
+	case status >= 400 && status < 500:
+		return yellow
+	case status >= 500 && status < 600:
+		return red
+	}
+
+	return 0
+}
+
+// jsonRequestLog is RequestLog with the encoder the logging package reaches through requestlog, so
+// that RequestLog itself exports nothing for it.
+type jsonRequestLog RequestLog
+
+// AppendJSON appends rl as encoding/json encodes a RequestLog: declared field order, every field
+// omitted when zero. It reports false, with b unchanged, when a string field is not valid UTF-8; the
+// caller then encodes rl with encoding/json. A reflective test fails if a field is added to RequestLog
+// without being handled here.
+func (rl *jsonRequestLog) AppendJSON(b []byte) ([]byte, bool) {
+	if rl == nil {
+		return append(b, "null"...), true
+	}
+
+	if !rl.valid() {
+		return b, false
+	}
+
+	b = append(b, '{')
+	n := len(b)
+
+	b = appendStringField(b, n, "trace_id", rl.TraceID)
+	b = appendStringField(b, n, "span_id", rl.SpanID)
+	b = appendStringField(b, n, "start_time", rl.StartTime)
+
+	if rl.ResponseTime != 0 {
+		b = jsonenc.AppendInt(appendKey(b, n, "response_time"), rl.ResponseTime)
+	}
+
+	b = appendStringField(b, n, "method", rl.Method)
+	b = appendStringField(b, n, "user_agent", rl.UserAgent)
+	b = appendStringField(b, n, "ip", rl.IP)
+	b = appendStringField(b, n, "uri", rl.URI)
+
+	if rl.Response != 0 {
+		b = jsonenc.AppendInt(appendKey(b, n, "response"), int64(rl.Response))
+	}
+
+	return append(b, '}'), true
+}
+
+func (rl *jsonRequestLog) valid() bool {
+	return utf8.ValidString(rl.TraceID) && utf8.ValidString(rl.SpanID) && utf8.ValidString(rl.StartTime) &&
+		utf8.ValidString(rl.Method) && utf8.ValidString(rl.UserAgent) && utf8.ValidString(rl.IP) &&
+		utf8.ValidString(rl.URI)
+}
+
+// appendKey writes `"key":`, preceded by a comma unless b is still just past the opening brace at n.
+func appendKey(b []byte, n int, key string) []byte {
+	if len(b) > n {
+		b = append(b, ',')
+	}
+
+	b = append(b, '"')
+	b = append(b, key...)
+
+	return append(b, '"', ':')
+}
+
+func appendStringField(b []byte, n int, key, v string) []byte {
+	if v == "" {
+		return b
+	}
+
+	return jsonenc.AppendString(appendKey(b, n, key), v)
+}
+
+//nolint:gochecknoinits // self-registration of the hook logging calls is the intended pattern.
+func init() {
+	requestlog.EncoderFor = func(msg any) (requestlog.Encoder, bool) {
+		rl, ok := msg.(*RequestLog)
+
+		return (*jsonRequestLog)(rl), ok
+	}
+}
 
 // canonicalCorrelationID is the canonical spelling of the correlation-ID header
 // -- textproto.CanonicalMIMEHeaderKey("X-Correlation-ID") -- written out so no
@@ -262,6 +373,19 @@ func Logging(probes LogProbes, logger logger) func(inner http.Handler) http.Hand
 	}
 }
 
+// formatStartTime is t.Format("2006-01-02T15:04:05.999999999-07:00") without parsing the layout on
+// each request. time.RFC3339Nano is formatted directly and differs only in writing a zero offset as "Z".
+func formatStartTime(t time.Time) string {
+	var buf [len(time.RFC3339Nano)]byte
+
+	b := t.AppendFormat(buf[:0], time.RFC3339Nano)
+	if b[len(b)-1] == 'Z' {
+		b = append(b[:len(b)-1], "+00:00"...)
+	}
+
+	return string(b)
+}
+
 func handleRequestLog(srw *StatusResponseWriter, r *http.Request, start time.Time,
 	traceID, spanID string, sink *logSink) {
 	status := srw.Status()
@@ -278,7 +402,7 @@ func handleRequestLog(srw *StatusResponseWriter, r *http.Request, start time.Tim
 	l := &RequestLog{
 		TraceID:      traceID,
 		SpanID:       spanID,
-		StartTime:    start.Format("2006-01-02T15:04:05.999999999-07:00"),
+		StartTime:    formatStartTime(start),
 		ResponseTime: time.Since(start).Nanoseconds() / 1000,
 		Method:       r.Method,
 		UserAgent:    r.UserAgent(),

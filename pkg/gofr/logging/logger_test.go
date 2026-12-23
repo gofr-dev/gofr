@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1082,6 +1083,42 @@ func TestLogger_CloseWithoutFile(t *testing.T) {
 	}
 }
 
+// fakeRequestLog stands in for middleware.RequestLog, which this package cannot import.
+type fakeRequestLog struct {
+	URI      string `json:"uri,omitempty"`
+	Response int    `json:"response,omitempty"`
+}
+
+func (r *fakeRequestLog) AppendJSON(b []byte) ([]byte, bool) {
+	if !utf8.ValidString(r.URI) {
+		return b, false
+	}
+
+	j, err := json.Marshal(r)
+
+	return append(b, j...), err == nil
+}
+
+// useFakeEncoder installs the encoder hook for fakeRequestLog and counts the entries it was asked for.
+func useFakeEncoder(t *testing.T) *int {
+	t.Helper()
+
+	calls := new(int)
+	prev := requestlog.EncoderFor
+	requestlog.EncoderFor = func(msg any) (requestlog.Encoder, bool) {
+		rl, ok := msg.(*fakeRequestLog)
+		if ok {
+			*calls++
+		}
+
+		return rl, ok
+	}
+
+	t.Cleanup(func() { requestlog.EncoderFor = prev })
+
+	return calls
+}
+
 // Test_WriteAppended_MatchesEncodeJSON pins the hand-assembled envelope to the line encodeJSON writes
 // for the same entry: level names, time zones and fractional seconds, the version, the newline.
 func Test_WriteAppended_MatchesEncodeJSON(t *testing.T) {
@@ -1097,7 +1134,7 @@ func Test_WriteAppended_MatchesEncodeJSON(t *testing.T) {
 	for _, level := range []Level{DEBUG, INFO, NOTICE, WARN, ERROR, FATAL, Level(0), Level(99)} {
 		for _, tm := range times {
 			for _, z := range zones {
-				msg := &requestlog.RequestLog{URI: "/a?<&>\u2028", Method: "GET", Response: 200}
+				msg := &fakeRequestLog{URI: "/a?<&>\u2028", Response: 200}
 				entry := &logEntry{Level: level, Time: tm.In(z), GofrVersion: "v1.2.3-<&>", Message: msg}
 
 				var want, got bytes.Buffer
@@ -1119,7 +1156,7 @@ func Test_WriteAppended_DeclinesInvalidUTF8(t *testing.T) {
 
 	entry := &logEntry{Level: INFO, Time: time.Now(), GofrVersion: "v1"}
 
-	assert.False(t, writeAppended(&got, entry, &requestlog.RequestLog{URI: "/\xff"}))
+	assert.False(t, writeAppended(&got, entry, &fakeRequestLog{URI: "/\xff"}))
 	assert.Empty(t, got.String())
 }
 
@@ -1141,10 +1178,13 @@ func Test_AppendableTime_RejectsWhatMarshalJSONRejects(t *testing.T) {
 // the hand-written path, a request log with invalid UTF-8 and any other message through encoding/json,
 // each as one JSON object per line.
 func Test_LogEntry_RequestLogTakesAppendedPathAndFallsBack(t *testing.T) {
+	calls := useFakeEncoder(t)
 	buf := &bytes.Buffer{}
 	l := newBufLogger(buf)
 
-	l.LogEntry(&requestlog.RequestLog{URI: "/x", Response: 201})
+	l.LogEntry(&fakeRequestLog{URI: "/x", Response: 201})
+
+	assert.Equal(t, 1, *calls)
 
 	var viaAppender wireLog
 
@@ -1154,7 +1194,7 @@ func Test_LogEntry_RequestLogTakesAppendedPathAndFallsBack(t *testing.T) {
 	assert.Equal(t, byte('\n'), buf.Bytes()[buf.Len()-1])
 
 	buf.Reset()
-	l.LogEntry(&requestlog.RequestLog{URI: "/\xff", Response: 200})
+	l.LogEntry(&fakeRequestLog{URI: "/\xff", Response: 200})
 
 	var invalid wireLog
 

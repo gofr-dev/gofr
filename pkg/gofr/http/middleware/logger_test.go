@@ -225,6 +225,27 @@ func TestRequestLog_PrettyPrint(t *testing.T) {
 		"     1432\u001B[38;5;8mµs\u001B[0m GET /test \n", w.String())
 }
 
+func Test_ColorForStatusCode(t *testing.T) {
+	testCases := []struct {
+		desc   string
+		code   int
+		expOut int
+	}{
+		{desc: "200 OK", code: 200, expOut: 34},
+		{desc: "201 Created", code: 201, expOut: 34},
+		{desc: "400 Bad Request", code: 400, expOut: 220},
+		{desc: "409 Conflict", code: 409, expOut: 220},
+		{desc: "500 Internal Srv Error", code: 500, expOut: 202},
+		{desc: "unknown status code", code: 0, expOut: 0},
+	}
+
+	for _, tc := range testCases {
+		out := colorForStatusCode(tc.code)
+
+		assert.Equal(t, tc.expOut, out)
+	}
+}
+
 func Test_StatusResponseWriter_WriteHeader(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -1968,6 +1989,28 @@ func Test_LoggingContract_PrettyPrintEmptyRequestLog(t *testing.T) {
 	assert.Equal(t, want, buf.String())
 }
 
+// Test_LoggingContract_ColorForStatusCodeBoundaries pins every boundary of the
+// status -> color mapping used by PrettyPrint.
+func Test_LoggingContract_ColorForStatusCodeBoundaries(t *testing.T) {
+	tests := []struct {
+		status int
+		want   int
+	}{
+		{0, 0}, {100, 0}, {199, 0},
+		{200, 34}, {299, 34},
+		{300, 0}, {399, 0},
+		{400, 220}, {499, 220},
+		{500, 202}, {599, 202},
+		{600, 0}, {-1, 0},
+	}
+
+	for _, tc := range tests {
+		t.Run(fmt.Sprintf("status_%d", tc.status), func(t *testing.T) {
+			assert.Equal(t, tc.want, colorForStatusCode(tc.status))
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // E. Misc
 // ---------------------------------------------------------------------------
@@ -2069,6 +2112,50 @@ func Test_LoggingContract_ConcurrentRequestsShareThePool(t *testing.T) {
 	assert.Equal(t, n/2, errs, "half the requests were 500s; no status leaked across pooled writers")
 }
 
+// TestRequestLog_IsDeclaredHere pins that RequestLog is a struct of this package, not an alias of an
+// internal type, so its fields show in go doc and %T names this package.
+func TestRequestLog_IsDeclaredHere(t *testing.T) {
+	assert.Equal(t, "gofr.dev/pkg/gofr/http/middleware", reflect.TypeOf(RequestLog{}).PkgPath())
+}
+
+func TestRequestLog_EncoderHook(t *testing.T) {
+	_, ok := requestlog.EncoderFor(&RequestLog{})
+	assert.True(t, ok)
+
+	_, ok = requestlog.EncoderFor(RequestLog{})
+	assert.False(t, ok, "a value is left to encoding/json")
+
+	_, ok = requestlog.EncoderFor("text")
+	assert.False(t, ok)
+}
+
+func TestFormatStartTime_MatchesLayout(t *testing.T) {
+	const layout = "2006-01-02T15:04:05.999999999-07:00"
+
+	offsets := []int{0, 1, -1, 30, -30, 59, -59, 60, -60, 90, -90, 19800, -12600, 14 * 3600, -12 * 3600, 30 * 3600, -30 * 3600}
+	years := []int{-10000, -1, 0, 1, 1970, 2024, 9999, 10000, 123456}
+
+	nanos := []int{0, 1, 120000000, 999999999}
+
+	fixed := []time.Time{{}, time.Now(), time.Now().UTC()}
+	times := append(make([]time.Time, 0, len(fixed)+len(years)*len(nanos)*(1+len(offsets))), fixed...)
+
+	for _, y := range years {
+		for _, ns := range nanos {
+			tm := time.Date(y, 3, 1, 12, 34, 56, ns, time.UTC)
+			times = append(times, tm)
+
+			for _, off := range offsets {
+				times = append(times, tm.In(time.FixedZone("z", off)))
+			}
+		}
+	}
+
+	for _, tm := range times {
+		assert.Equal(t, tm.Format(layout), formatStartTime(tm), "%s", tm)
+	}
+}
+
 // stdJSON is what encoding/json writes for rl.
 func stdJSON(tb testing.TB, rl *RequestLog) string {
 	tb.Helper()
@@ -2103,7 +2190,7 @@ func TestRequestLog_AppendJSON_MatchesEncodingJSON(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := requestlog.AppendJSON(nil, &tc.rl)
+			got, ok := (*jsonRequestLog)(&tc.rl).AppendJSON(nil)
 
 			require.True(t, ok)
 			assert.Equal(t, stdJSON(t, &tc.rl), string(got))
@@ -2118,7 +2205,7 @@ func TestRequestLog_AppendJSON_DeclinesInvalidUTF8(t *testing.T) {
 		{URI: "/\xff\xfe"}, {UserAgent: "a\xc3"}, {IP: "\xe2\x80"}, {Method: "\xed\xa0\x80"},
 		{TraceID: "\xff"}, {SpanID: "\xff"}, {StartTime: "\xff"},
 	} {
-		got, ok := requestlog.AppendJSON([]byte("keep"), &rl)
+		got, ok := (*jsonRequestLog)(&rl).AppendJSON([]byte("keep"))
 
 		assert.False(t, ok, "%+v", rl)
 		assert.Equal(t, "keep", string(got))
@@ -2148,7 +2235,7 @@ func TestRequestLog_AppendJSON_HandlesEveryField(t *testing.T) {
 				t.Fatalf("field %s has kind %s: teach AppendJSON and this test about it", f.Name, fv.Kind())
 			}
 
-			got, ok := requestlog.AppendJSON(nil, &rl)
+			got, ok := (*jsonRequestLog)(&rl).AppendJSON(nil)
 
 			require.True(t, ok)
 			assert.NotEqual(t, "{}", string(got), "AppendJSON dropped field %s", f.Name)
@@ -2168,7 +2255,7 @@ func FuzzRequestLogEncoding(f *testing.F) {
 			Method: method, UserAgent: ua, IP: ip, URI: uri, Response: status,
 		}
 
-		got, ok := requestlog.AppendJSON(nil, rl)
+		got, ok := (*jsonRequestLog)(rl).AppendJSON(nil)
 		if !ok {
 			t.Skip("invalid UTF-8 stays on the reflective path")
 		}
