@@ -62,7 +62,7 @@ func (p *healthProbe) isStrict() bool {
 	return p != nil && p.strict
 }
 
-// datasourceLimit is the time one report-only check may take; zero means no limit.
+// datasourceLimit is the time one report-only check may take.
 func (p *healthProbe) datasourceLimit() time.Duration {
 	if p == nil {
 		return defaultDatasourceTimeout
@@ -72,8 +72,8 @@ func (p *healthProbe) datasourceLimit() time.Duration {
 }
 
 // startCheck claims the single in-flight slot of one report-only datasource. The run is nil if the
-// previous check of that key has not returned yet: a check can outlive its time limit (ArangoDB
-// ignores its context), so without this guard every probe would leak one more goroutine against the
+// previous check of that key has not returned yet: a check can outlive its time limit (a client may
+// ignore its context), so without this guard every probe would leak one more goroutine against the
 // same hung backend. wait is false if the last check timed out, so a hung backend is not waited for
 // again. The probe must not be nil.
 func (p *healthProbe) startCheck(key string) (run *checkRun, wait bool) {

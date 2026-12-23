@@ -25,9 +25,9 @@ const (
 	// UP app DEGRADED, and a readiness probe 503, on an upgrade.
 	healthStrictKey = "HEALTH_CHECK_STRICT"
 
-	// healthDatasourceTimeoutKey bounds each report-only datasource check on its own. Unlike the two
-	// keys above it defaults to on, because the ArangoDB client has no timeout of its own and these
-	// checks are new, so there is no existing behavior to preserve.
+	// healthDatasourceTimeoutKey bounds each report-only datasource check on its own. Unlike the
+	// cache TTL and the round timeout it cannot be turned off: a check that never ended would leave
+	// the last result, possibly UP, in place. These checks are new, so no behavior is lost.
 	healthDatasourceTimeoutKey = "HEALTH_DATASOURCE_TIMEOUT"
 
 	// defaultDatasourceTimeout is the per-check limit when HEALTH_DATASOURCE_TIMEOUT is unset or unusable.
@@ -82,29 +82,17 @@ func (c *Container) healthStrict(conf config.Config) bool {
 	return strict
 }
 
-// healthDatasourceTimeout reads HEALTH_DATASOURCE_TIMEOUT. It is a sibling of healthDuration rather
-// than a parameter of it because the defaults differ: here unset means 5s and only an explicit "0" or
-// "disabled" removes the limit, while a malformed or negative value keeps the 5s default.
+// healthDatasourceTimeout reads HEALTH_DATASOURCE_TIMEOUT. Unlike healthDuration, anything that is
+// not a positive duration, "0" and "disabled" included, is logged and keeps the 5s default.
 func (c *Container) healthDatasourceTimeout(conf config.Config) time.Duration {
 	value := strings.TrimSpace(conf.Get(healthDatasourceTimeoutKey))
-
 	if value == "" {
 		return defaultDatasourceTimeout
 	}
 
-	if value == "0" || strings.EqualFold(value, "disabled") {
-		return 0
-	}
-
 	d, err := time.ParseDuration(value)
-	if err != nil {
+	if err != nil || d <= 0 {
 		c.logHealthConfigWarningf("invalid %s value %q, keeping %s", healthDatasourceTimeoutKey, value, defaultDatasourceTimeout)
-
-		return defaultDatasourceTimeout
-	}
-
-	if d < 0 {
-		c.logHealthConfigWarningf("negative %s value %q, keeping %s", healthDatasourceTimeoutKey, value, defaultDatasourceTimeout)
 
 		return defaultDatasourceTimeout
 	}

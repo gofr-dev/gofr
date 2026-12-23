@@ -350,14 +350,8 @@ func (c *Container) reportOnlyCheck(ctx context.Context, key string, ds HealthCh
 // context's values and is bounded only by HEALTH_DATASOURCE_TIMEOUT.
 func (c *Container) startBackgroundCheck(ctx context.Context, run *checkRun, ds HealthChecker) {
 	limit := c.health.datasourceLimit()
-	checkCtx := context.WithValue(context.WithoutCancel(ctx), healthMarkerKey{}, true)
-	cancel := context.CancelFunc(func() {})
-	stopTimer := func() bool { return false }
-
-	if limit > 0 {
-		checkCtx, cancel = context.WithTimeout(checkCtx, limit)
-		stopTimer = time.AfterFunc(limit, func() { c.health.expireCheck(run, limit) }).Stop
-	}
+	checkCtx, cancel := context.WithTimeout(context.WithValue(context.WithoutCancel(ctx), healthMarkerKey{}, true), limit)
+	timer := time.AfterFunc(limit, func() { c.health.expireCheck(run, limit) })
 
 	detachCheck(checkCtx, ds, func(health any, down bool) {
 		// A client that honors its context returns as the limit passes, possibly before the
@@ -366,7 +360,7 @@ func (c *Container) startBackgroundCheck(ctx context.Context, run *checkRun, ds 
 			c.health.expireCheck(run, limit)
 		}
 
-		stopTimer()
+		timer.Stop()
 		cancel()
 		c.health.finishCheck(run, health, down)
 	})
