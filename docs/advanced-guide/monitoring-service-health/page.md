@@ -295,11 +295,11 @@ Before the first check has finished there is no result, and the key reports `PEN
 the check has not finished. `PENDING` never counts as `DOWN`, also with `HEALTH_CHECK_STRICT=true`, and a
 body holding it is not stored in the `HEALTH_CACHE_TTL` cache.
 
-Each background check has its own time limit, `HEALTH_DATASOURCE_TIMEOUT` (default `5s`; `0` or
-`disabled` removes it), because the ArangoDB client has no timeout of its own. A check that exceeds it
-reports `DOWN` with `health check timed out after <limit>`, and no new check of that datasource starts until
-it returns. Cancelling the health request does not cancel the check. With no limit, a hung check keeps running,
-and the key reports the last result, or `PENDING`.
+Each background check has its own time limit, `HEALTH_DATASOURCE_TIMEOUT` (default `5s`). The limit cannot
+be turned off, so a hung backend is not left showing its last result: `0`, `disabled`, a negative or an
+unparsable value is logged and the default is kept. A check that exceeds the limit reports `DOWN` with
+`health check timed out after <limit>`, and no new check of that datasource starts until it returns.
+Cancelling the health request does not cancel the check.
 
 `HEALTH_CHECK_TIMEOUT` still bounds how long a probe waits, but does not cancel these three checks. For
 every other datasource, probes have no time limit unless you set `HEALTH_CHECK_TIMEOUT`; set it so an

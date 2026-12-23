@@ -921,10 +921,9 @@ func TestContainer_Health_ReportOnlyContextAwareTimeout(t *testing.T) {
 	assert.Equal(t, datasource.StatusDown, got.Status)
 }
 
-// With no limit a hung check stays in flight, and no second one is started.
-func TestContainer_Health_ReportOnlyNoLimit(t *testing.T) {
+// A hung check stays in flight, and no second one is started.
+func TestContainer_Health_ReportOnlyOneCheckInFlight(t *testing.T) {
 	c := &Container{health: newHealthProbe(0, 0)}
-	c.health.datasourceTimeout = 0
 
 	calls := blockingScyllaDB(t, c)
 
@@ -988,7 +987,6 @@ func TestContainer_Health_ReportOnlyCheckPanicAndGoexit(t *testing.T) {
 	for name, exit := range tests {
 		t.Run(name, func(t *testing.T) {
 			c := &Container{health: newHealthProbe(0, 0)}
-			c.health.datasourceTimeout = 0
 
 			calls := scyllaDBWith(t, c, func(context.Context, int32) (any, error) {
 				exit()

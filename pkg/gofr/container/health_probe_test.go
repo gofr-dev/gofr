@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"gofr.dev/pkg/gofr/logging"
+	"gofr.dev/pkg/gofr/testutil"
 )
 
 // healthConfig is a config.Config that only knows about the keys a test hands it.
@@ -147,8 +148,9 @@ func TestContainer_healthDatasourceTimeout(t *testing.T) {
 	}{
 		{"unset keeps the default", "", defaultDatasourceTimeout},
 		{"a duration", "2s", 2 * time.Second},
-		{"zero disables the limit", "0", 0},
-		{"disabled disables the limit", "disabled", 0},
+		{"zero keeps the default", "0", defaultDatasourceTimeout},
+		{"zero with a unit keeps the default", "0s", defaultDatasourceTimeout},
+		{"disabled keeps the default", "disabled", defaultDatasourceTimeout},
 		{"invalid keeps the default", "bad", defaultDatasourceTimeout},
 		{"negative keeps the default", "-1s", defaultDatasourceTimeout},
 	}
@@ -160,6 +162,22 @@ func TestContainer_healthDatasourceTimeout(t *testing.T) {
 			got := c.healthDatasourceTimeout(healthConfig{healthDatasourceTimeoutKey: tc.value})
 
 			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// A value that would remove the limit is not silently replaced: it is logged.
+func TestContainer_healthDatasourceTimeout_LogsUnusableValue(t *testing.T) {
+	for _, value := range []string{"0", "disabled", "bad", "-1s"} {
+		t.Run(value, func(t *testing.T) {
+			logs := testutil.StdoutOutputForFunc(func() {
+				c := &Container{Logger: logging.NewMockLogger(logging.DEBUG)}
+
+				c.healthDatasourceTimeout(healthConfig{healthDatasourceTimeoutKey: value})
+			})
+
+			assert.Contains(t, logs, "invalid HEALTH_DATASOURCE_TIMEOUT value")
+			assert.Contains(t, logs, "keeping 5s")
 		})
 	}
 }
