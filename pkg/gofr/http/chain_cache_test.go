@@ -232,11 +232,11 @@ func TestMuxChainCacheBuildsOncePerRoute(t *testing.T) {
 	var built atomic.Int64
 
 	r := NewRouter()
-	r.UseOwn(ownmw.Token{}, func(inner http.Handler) http.Handler {
+	r.Use(ownmw.Mark(func(inner http.Handler) http.Handler {
 		built.Add(1)
 
 		return inner
-	})
+	}))
 
 	r.Add(http.MethodGet, "/a", chainOKHandler())
 	r.Add(http.MethodGet, "/b", chainOKHandler())
@@ -262,14 +262,14 @@ func TestMuxChainCacheKeepsGetAndHeadOnOneChain(t *testing.T) {
 	var built, ran atomic.Int64
 
 	r := NewRouter()
-	r.UseOwn(ownmw.Token{}, func(inner http.Handler) http.Handler {
+	r.Use(ownmw.Mark(func(inner http.Handler) http.Handler {
 		built.Add(1)
 
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			ran.Add(1)
 			inner.ServeHTTP(w, req)
 		})
-	})
+	}))
 	r.Add(http.MethodGet, "/g", chainOKHandler())
 
 	for _, m := range []string{http.MethodGet, http.MethodHead, http.MethodGet, http.MethodHead} {
@@ -289,18 +289,18 @@ func TestMuxChainCacheOrderIsPreserved(t *testing.T) {
 	var order []string
 
 	record := func(name string) mux.MiddlewareFunc {
-		return func(inner http.Handler) http.Handler {
+		return ownmw.Mark(func(inner http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				order = append(order, name)
 
 				inner.ServeHTTP(w, req)
 			})
-		}
+		})
 	}
 
 	r := NewRouter()
-	r.UseOwn(ownmw.Token{}, record("first"))
-	r.UseOwn(ownmw.Token{}, record("second"), record("third"))
+	r.Use(record("first"))
+	r.Use(record("second"), record("third"))
 	r.Add(http.MethodGet, "/o", chainOKHandler())
 
 	for range 3 {
@@ -323,7 +323,7 @@ func TestMuxChainCacheKeepsRouteContext(t *testing.T) {
 	var mwID, mwTmpl string
 
 	r := NewRouter()
-	r.UseOwn(ownmw.Token{}, func(inner http.Handler) http.Handler {
+	r.Use(ownmw.Mark(func(inner http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			mwID = mux.Vars(req)["id"]
 			if route := mux.CurrentRoute(req); route != nil {
@@ -332,7 +332,7 @@ func TestMuxChainCacheKeepsRouteContext(t *testing.T) {
 
 			inner.ServeHTTP(w, req)
 		})
-	})
+	}))
 	r.Add(http.MethodGet, "/items/{id}", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		tmpl := ""
 		if route := mux.CurrentRoute(req); route != nil {
@@ -361,11 +361,11 @@ func TestMuxChainCacheUnownedRouteComposesPerRequest(t *testing.T) {
 	var built atomic.Int64
 
 	r := NewRouter()
-	r.UseOwn(ownmw.Token{}, func(inner http.Handler) http.Handler {
+	r.Use(ownmw.Mark(func(inner http.Handler) http.Handler {
 		built.Add(1)
 
 		return inner
-	})
+	}))
 	r.NewRoute().Methods(http.MethodGet).Path("/unowned").Handler(chainOKHandler())
 
 	for range 5 {
@@ -389,7 +389,7 @@ func TestMuxSubrouterMiddlewareRunsItsOwnInstance(t *testing.T) {
 
 	var seq atomic.Int64
 
-	r.UseOwn(ownmw.Token{}, func(inner http.Handler) http.Handler { return inner })
+	r.Use(ownmw.Mark(func(inner http.Handler) http.Handler { return inner }))
 
 	sub := r.PathPrefix("/api").Subrouter()
 	sub.Use(func(inner http.Handler) http.Handler {
@@ -423,11 +423,11 @@ func TestMuxUnmatchedRequestsSkipChain(t *testing.T) {
 	var built atomic.Int64
 
 	r := NewRouter()
-	r.UseOwn(ownmw.Token{}, func(inner http.Handler) http.Handler {
+	r.Use(ownmw.Mark(func(inner http.Handler) http.Handler {
 		built.Add(1)
 
 		return inner
-	})
+	}))
 	r.Add(http.MethodGet, "/only-get", chainOKHandler())
 
 	w := httptest.NewRecorder()
@@ -469,12 +469,16 @@ func TestMuxUserMiddlewareComposesPerRequest(t *testing.T) {
 		"Use":           func(r *Router) { r.Use(perRequestCounter) },
 		"UseMiddleware": func(r *Router) { r.UseMiddleware(perRequestCounter) },
 		"after own": func(r *Router) {
-			r.UseOwn(ownmw.Token{}, func(inner http.Handler) http.Handler { return inner })
+			r.Use(ownmw.Mark(func(inner http.Handler) http.Handler { return inner }))
 			r.Use(perRequestCounter)
+		},
+		"wrapping own": func(r *Router) {
+			own := ownmw.Mark(func(inner http.Handler) http.Handler { return inner })
+			r.Use(func(inner http.Handler) http.Handler { return perRequestCounter(own(inner)) })
 		},
 		"before own": func(r *Router) {
 			r.Use(perRequestCounter)
-			r.UseOwn(ownmw.Token{}, func(inner http.Handler) http.Handler { return inner })
+			r.Use(ownmw.Mark(func(inner http.Handler) http.Handler { return inner }))
 		},
 	}
 
@@ -514,21 +518,12 @@ func TestMuxLateMiddlewareAppliesToServedRoute(t *testing.T) {
 
 	var built, lateOwn, lateUser atomic.Int64
 
-	counting := func(ran *atomic.Int64) mux.MiddlewareFunc {
-		return func(inner http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				ran.Add(1)
-				inner.ServeHTTP(w, req)
-			})
-		}
-	}
-
 	r := NewRouter()
-	r.UseOwn(ownmw.Token{}, func(inner http.Handler) http.Handler {
+	r.Use(ownmw.Mark(func(inner http.Handler) http.Handler {
 		built.Add(1)
 
 		return inner
-	})
+	}))
 	r.Add(http.MethodGet, "/served", chainOKHandler())
 
 	serve := func() {
@@ -548,11 +543,21 @@ func TestMuxLateMiddlewareAppliesToServedRoute(t *testing.T) {
 	serve()
 	check("own only", 1, 0, 0)
 
-	r.UseOwn(ownmw.Token{}, counting(&lateOwn))
+	r.Use(ownmw.Mark(func(inner http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			lateOwn.Add(1)
+			inner.ServeHTTP(w, req)
+		})
+	}))
 	serve()
 	check("late own", 2, 3, 0)
 
-	r.Use(counting(&lateUser))
+	r.Use(func(inner http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			lateUser.Add(1)
+			inner.ServeHTTP(w, req)
+		})
+	})
 	serve()
 	check("late user", 5, 6, 3)
 }
@@ -564,11 +569,11 @@ func TestMuxChainCacheConcurrentFirstRequests(t *testing.T) {
 	var built atomic.Int64
 
 	r := NewRouter()
-	r.UseOwn(ownmw.Token{}, func(inner http.Handler) http.Handler {
+	r.Use(ownmw.Mark(func(inner http.Handler) http.Handler {
 		built.Add(1)
 
 		return inner
-	})
+	}))
 	r.Add(http.MethodGet, "/race", chainOKHandler())
 
 	var wg sync.WaitGroup
@@ -615,7 +620,7 @@ func TestMuxRegistrationWhileServing(t *testing.T) {
 	}
 
 	for range 10 {
-		r.UseOwn(ownmw.Token{}, passThrough)
+		r.Use(ownmw.Mark(func(inner http.Handler) http.Handler { return inner }))
 	}
 
 	r.Use(passThrough)

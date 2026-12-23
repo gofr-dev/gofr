@@ -17,6 +17,7 @@ import (
 	"gofr.dev/pkg/gofr/datasource"
 	gofrHTTP "gofr.dev/pkg/gofr/http"
 	"gofr.dev/pkg/gofr/http/middleware"
+	"gofr.dev/pkg/gofr/internal/ownmw"
 	"gofr.dev/pkg/gofr/internal/routemark"
 )
 
@@ -124,7 +125,7 @@ var (
 func Middleware(config *Config) func(handler http.Handler) http.Handler {
 	var warnings extractionWarnings
 
-	return func(handler http.Handler) http.Handler {
+	return ownmw.Mark(func(handler http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// If config is nil, allow all requests (fail open)
 			if config == nil {
@@ -220,7 +221,7 @@ func Middleware(config *Config) func(handler http.Handler) http.Handler {
 			ctx := context.WithValue(r.Context(), userRole, granted)
 			handler.ServeHTTP(w, r.WithContext(ctx))
 		})
-	}
+	})
 }
 
 // denyUnmatched refuses a request no rule matched, under defaultPolicy deny. It reads what the

@@ -10,6 +10,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	gofrhttp "gofr.dev/pkg/gofr/http"
+	"gofr.dev/pkg/gofr/internal/ownmw"
 	"gofr.dev/pkg/gofr/internal/routemark"
 	"gofr.dev/pkg/gofr/version"
 )
@@ -219,6 +220,8 @@ func (c headerCarrier) Keys() []string {
 
 	return keys
 }
+
+var _ = ownmw.Mark(Tracer)
 
 // Tracer is a middleware that starts a new OpenTelemetry trace span for each
 // request and records http.request.method, http.route, and

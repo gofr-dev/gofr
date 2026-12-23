@@ -104,8 +104,10 @@ func main() {
 }
 ```
 
-With the default route matcher, GoFr reuses a route's composed middleware chain only when every middleware is its own.
-Once you register one of yours, the chain is composed on every request, so your middleware's outer function runs each time.
+With the default route matcher, GoFr reuses a route's composed middleware chain only when every middleware is its own,
+including one you add yourself, such as `middleware.RateLimiter` passed to `app.UseMiddleware`.
+Once you register one of yours, even a wrapper around one of GoFr's, the chain is composed on every request,
+so your middleware's outer function runs each time.
 
 ## Rate Limiter Middleware in GoFr
 
