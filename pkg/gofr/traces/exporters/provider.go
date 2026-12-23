@@ -12,6 +12,7 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.17.0"
 	"go.opentelemetry.io/otel/trace"
 
+	"gofr.dev/pkg/gofr/internal/untraced"
 	"gofr.dev/pkg/gofr/version"
 )
 
@@ -48,7 +49,7 @@ func Build(ctx context.Context, cfg *Config, logger Logger) (ShutdownFunc, trace
 
 	name := exporterName(cfg.Exporter)
 	if name == "" {
-		return neverSampleProvider()
+		return neverSampleProvider(cfg.Ratio)
 	}
 
 	// Resolve the resource first and publish it on cfg: the builder runs after
@@ -57,16 +58,21 @@ func Build(ctx context.Context, cfg *Config, logger Logger) (ShutdownFunc, trace
 
 	exporter := spanExporter(ctx, name, cfg, logger)
 	if exporter == nil {
-		return neverSampleProvider()
+		return neverSampleProvider(cfg.Ratio)
 	}
 
 	tp := sdktrace.NewTracerProvider(
 		sdktrace.WithResource(cfg.Resource),
-		sdktrace.WithSampler(sdktrace.ParentBased(healthCheckSampler{sdktrace.TraceIDRatioBased(cfg.Ratio)})),
+		sdktrace.WithSampler(sdktrace.ParentBased(rootSampler(cfg.Ratio))),
 		sdktrace.WithBatcher(exporter),
 	)
 
 	return shutdownFunc(tp), tp
+}
+
+// rootSampler decides on a trace that starts in this app.
+func rootSampler(ratio float64) sdktrace.Sampler {
+	return healthCheckSampler{sdktrace.TraceIDRatioBased(ratio)}
 }
 
 // healthCheckSampler drops the root span of a request to GoFr's own health endpoints. Kubernetes
@@ -102,8 +108,11 @@ func isHealthRoute(route string) bool {
 // processor, no exporter. A previous attempt to install a pure noop provider
 // here zeroed out correlation IDs across every request on the default
 // (no-exporter) deployment.
-func neverSampleProvider() (ShutdownFunc, trace.TracerProvider) {
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.NeverSample()))
+//
+// The sampler records nothing, as sdktrace.NeverSample does, but it keeps the decision a tracing app
+// would have made for the services this one calls; see the untraced package.
+func neverSampleProvider(ratio float64) (ShutdownFunc, trace.TracerProvider) {
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(untraced.Sampler(rootSampler(ratio))))
 
 	return shutdownFunc(tp), tp
 }

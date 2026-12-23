@@ -402,11 +402,16 @@ automatically add traces to all requests and responses.
 
 **HTTP Span Names:**
 
-Each HTTP request span is named after its method and the route template it matched, for example
-`GET /users/{id}`, and carries the same template in the `http.route` attribute. A request that matches no
-route, which GoFr answers with 404, is named after its method and `<unmatched>`, for example
-`GET <unmatched>`, with `http.route` set to `<unmatched>`, the same label the RBAC span uses. A route
-registered at `/` keeps `GET /`.
+Each HTTP request has a span named after its method and the path that was requested, for example
+`GET /users/42`. Its `http.route` attribute has the route template, `/users/{id}`, so group by `http.route`
+to see all requests to one route together. For a request that matches no route, which GoFr answers with 404,
+`http.route` is `<unmatched>`, the same label the RBAC span uses.
+
+The handler of a route runs inside a second span, `gofr-router`, of kind `SERVER`. It has the details of the
+request and the response: method, path, client address, user agent, status code and body sizes, and it is
+marked as an error when the status is 5xx. The query string is not recorded. An app without a trace exporter
+records no spans, and passes on the sampling decision of its caller, or its own `TRACER_RATIO`, to the
+services it calls.
 
 **Automatic Correlation ID Propagation:**
 

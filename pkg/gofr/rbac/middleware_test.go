@@ -1808,11 +1808,15 @@ func TestMiddleware_TraceRouteLabels(t *testing.T) {
 				require.Equal(t, http.StatusOK, rec.Code, "TEST[%d], Failed.\n%s", i, tc.desc)
 			}
 
+			// The router's own span, which a route registered with Add has, ends first.
 			spans := recorder.Ended()
-			require.Len(t, spans, 1, "TEST[%d], Failed.\n%s", i, tc.desc)
+			require.NotEmpty(t, spans, "TEST[%d], Failed.\n%s", i, tc.desc)
+
+			span := spans[len(spans)-1]
+			require.Equal(t, "rbac.authorize", span.Name(), "TEST[%d], Failed.\n%s", i, tc.desc)
 
 			attrs := make(map[string]string)
-			for _, kv := range spans[0].Attributes() {
+			for _, kv := range span.Attributes() {
 				attrs[string(kv.Key)] = kv.Value.String()
 			}
 

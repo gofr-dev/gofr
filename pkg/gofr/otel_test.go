@@ -368,8 +368,7 @@ func BenchmarkSpanStart_Noop(b *testing.B) {
 }
 
 // BenchmarkSpanStart_NeverSampleSDK measures the cost of starting a span
-// under the actual configuration initTracer installs when no
-// TRACE_EXPORTER is set: SDK provider with NeverSample. Spans get unique
+// under the SDK provider with NeverSample. Spans get unique
 // TraceID/SpanID (needed for correlation IDs) but the SDK short-circuits
 // at the sampler — no attributes, events, batch processor, or exporter.
 //
@@ -482,6 +481,7 @@ func Test_healthEndpointsAreNotTraced(t *testing.T) {
 	require.NoError(t, flusher.ForceFlush(t.Context()))
 
 	spans := exp.GetSpans()
-	require.Len(t, spans, 1)
-	require.Equal(t, "GET /hello", spans[0].Name)
+	require.Len(t, spans, 2)
+	require.Equal(t, "gofr-router", spans[0].Name)
+	require.Equal(t, "GET /hello", spans[1].Name)
 }

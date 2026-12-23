@@ -6,12 +6,15 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 
+	"gofr.dev/pkg/gofr/internal/untraced"
 	"gofr.dev/pkg/gofr/logging"
 	"gofr.dev/pkg/gofr/testutil"
 	"gofr.dev/pkg/gofr/version"
@@ -323,6 +326,55 @@ func Test_Build_dropsHealthCheckTraces(t *testing.T) {
 			if !server.SpanContext().IsValid() {
 				t.Error("a dropped health check must keep a valid trace ID for X-Correlation-ID")
 			}
+		})
+	}
+}
+
+// An app without an exporter records nothing, but the headers it sends must carry the decision a
+// traced app would make. Otherwise a traced service behind it records nothing, even for a trace its
+// own caller asked for.
+func Test_Build_untracedAppKeepsTheSamplingDecision(t *testing.T) {
+	prev := otel.GetTextMapPropagator()
+
+	t.Cleanup(func() { otel.SetTextMapPropagator(prev) })
+	otel.SetTextMapPropagator(untraced.Propagator{TextMapPropagator: propagation.TraceContext{}})
+
+	remote := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: trace.TraceID{1}, SpanID: trace.SpanID{1}, TraceFlags: trace.FlagsSampled, Remote: true,
+	})
+
+	tests := []struct {
+		name      string
+		ratio     float64
+		route     string
+		parent    trace.SpanContext
+		wantFlags string
+	}{
+		{name: "no incoming trace", ratio: 1, route: "/hello", wantFlags: "-01"},
+		{name: "no incoming trace, ratio 0", ratio: 0, route: "/hello", wantFlags: "-00"},
+		{name: "sampled incoming trace, ratio 0", ratio: 0, route: "/hello", parent: remote, wantFlags: "-01"},
+		{name: "unsampled incoming trace", ratio: 1, route: "/hello", parent: remote.WithTraceFlags(0), wantFlags: "-00"},
+		{name: "health check", ratio: 1, route: "/.well-known/health", wantFlags: "-00"},
+		{name: "health check with a sampled incoming trace", ratio: 1, route: "/.well-known/health", parent: remote, wantFlags: "-01"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, tp := Build(t.Context(), &Config{AppName: "app", Ratio: tt.ratio}, nil)
+
+			assert.IsType(t, &sdktrace.TracerProvider{}, tp, "apps convert the global provider to the SDK's type")
+
+			ctx := trace.ContextWithRemoteSpanContext(t.Context(), tt.parent)
+			ctx, server := tp.Tracer("test").Start(ctx, "request", trace.WithAttributes(attribute.String("http.route", tt.route)))
+			ctx, child := tp.Tracer("test").Start(ctx, "downstream call")
+
+			assert.False(t, server.IsRecording() || child.IsRecording(), "an app without an exporter must not record spans")
+
+			header := propagation.MapCarrier{}
+			otel.GetTextMapPropagator().Inject(ctx, header)
+
+			want := "00-" + server.SpanContext().TraceID().String() + "-" + child.SpanContext().SpanID().String() + tt.wantFlags
+			assert.Equal(t, propagation.MapCarrier{"traceparent": want}, header)
 		})
 	}
 }
