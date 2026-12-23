@@ -3,7 +3,7 @@ module gofr.dev/pkg/gofr/datasource/arangodb
 go 1.27.0
 
 require (
-	github.com/arangodb/go-driver/v2 v2.4.2
+	github.com/arangodb/go-driver/v2 v2.5.0
 	github.com/stretchr/testify v1.12.1
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/trace v1.48.0
