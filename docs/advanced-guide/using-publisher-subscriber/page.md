@@ -73,10 +73,10 @@ that are specific for the type of message broker user wants to use.
 ---
 
 - `PUBSUB_OFFSET`
-- Determines from whence the consumer group should begin consuming when it finds a partition without a committed offset.
+- Determines from whence the consumer group should begin consuming when it finds a partition without a committed offset. Use `0` for the earliest message or `-1` for only new messages; any number other than `0`, `-1` or `-2` is logged as an error and `-1` is used.
 - `-`
 - `-1`
-- `10`
+- `0`
 - int
 
 ---
