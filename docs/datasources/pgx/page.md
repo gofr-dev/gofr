@@ -84,7 +84,7 @@ The module reads the same variables as GoFr's built-in PostgreSQL support.
 |----------|-------------|---------|
 | `DB_DIALECT` | `postgres`, `supabase` or `cockroachdb`. Any other value, or no value, is an error. | — |
 | `DB_HOST` | Database host. If it is empty, GoFr logs a warning and connects to the local machine. | `localhost`; Supabase: `db.<SUPABASE_PROJECT_REF>.supabase.co` |
-| `DB_PORT` | Database port. Set it explicitly: `5432` for `postgres` and `supabase`, `26257` for `cockroachdb`. GoFr's built-in `lib/pq` connection, which opens first, dials port `3306` when it is unset (see [Startup behavior](#startup-behavior)). | The module falls back to `5432` (`26257` for `cockroachdb`), but do not rely on it |
+| `DB_PORT` | Database port. When unset, both the module and GoFr's built-in `lib/pq` connection, which opens first, follow the dialect (see [Startup behavior](#startup-behavior)). | `5432`; `26257` for `cockroachdb` |
 | `DB_USER` | Username. | — |
 | `DB_PASSWORD` | Password. | — |
 | `DB_NAME` | Database name. | Supabase: `postgres` |
@@ -96,8 +96,8 @@ The module reads the same variables as GoFr's built-in PostgreSQL support.
 | `DB_TLS_CLIENT_KEY` | Path to the client private key for mutual TLS (`sslkey`). Must be set together with `DB_TLS_CLIENT_CERT`. **pgx only.** | — |
 | `DB_MAX_IDLE_CONNECTION` / `DB_MAX_OPEN_CONNECTION` | Pool sizing, applied by GoFr exactly as for the built-in driver. | `2` / `0` (unlimited) |
 
-If `DB_PORT` is unset, the module's fallback port follows the dialect, but GoFr's
-built-in driver defaults it to `3306` for every dialect, so always set it.
+Older GoFr releases dial port `3306` on the built-in driver for `postgres` and
+`cockroachdb` when `DB_PORT` is unset, so set it explicitly with those.
 
 ### TLS
 
@@ -300,7 +300,7 @@ so nothing leaks. It does cost extra connection attempts at startup:
 a `connected` line; pgx's is the one with no port after the host, because the
 connector, not GoFr, chooses the port. Typical causes are settings only pgx handles:
 
-- `DB_PORT` unset: the built-in driver dials port `3306`;
+- `DB_PORT` unset on an older GoFr release: the built-in driver dials port `3306`;
 - a password with a space, a leading quote or a backslash, which the built-in
   driver does not quote (for example `missing "=" after ... in connection info
   string`);

@@ -764,7 +764,7 @@ func hostEndpoint(dbconfig *DBConfig) string {
 }
 
 // getMySQLTLSParam converts the generic DB_SSL_MODE to MySQL-specific TLS parameter.
-// For custom CA certificates, use DB_TLS_CA_CERT environment variable.
+// For custom CA certificates, set the DB_TLS_CA_CERT config.
 func getMySQLTLSParam(sslMode string) string {
 	switch strings.ToLower(sslMode) {
 	case sslModeDisable, "false":
