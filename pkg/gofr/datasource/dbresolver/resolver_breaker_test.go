@@ -59,7 +59,7 @@ func TestResolver_QueryRowContext_ReplicaFailureCountsAndFallsBackToPrimary(t *t
 	require.NoError(t, row.Scan(&name))
 	assert.Equal(t, "alice", name)
 	assert.Equal(t, int32(5), cb.failures.Load())
-	assert.Equal(t, circuitStateOpen, *cb.state.Load())
+	assert.Equal(t, circuitStateOpen, cb.currentState())
 }
 
 func TestResolver_QueryRowContext_ReplicaFailureWithoutFallbackReturnsTheError(t *testing.T) {
@@ -79,7 +79,7 @@ func TestResolver_QueryRowContext_ReplicaFailureWithoutFallbackReturnsTheError(t
 
 	require.ErrorIs(t, row.Err(), errTestConnRefused)
 	assert.Equal(t, int32(5), cb.failures.Load())
-	assert.Equal(t, circuitStateOpen, *cb.state.Load())
+	assert.Equal(t, circuitStateOpen, cb.currentState())
 }
 
 func TestResolver_QueryRowContext_EmptyResultIsNotAReplicaFailure(t *testing.T) {
@@ -103,7 +103,7 @@ func TestResolver_QueryRowContext_EmptyResultIsNotAReplicaFailure(t *testing.T) 
 	require.NoError(t, row.Err())
 	require.ErrorIs(t, row.Scan(&name), sql.ErrNoRows)
 	assert.Equal(t, int32(0), cb.failures.Load())
-	assert.Equal(t, circuitStateClosed, *cb.state.Load())
+	assert.Equal(t, circuitStateClosed, cb.currentState())
 }
 
 func TestResolver_Select_DoesNotResetTheReplicaBreaker(t *testing.T) {
