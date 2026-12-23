@@ -70,6 +70,10 @@ type Resolver struct {
 
 	stats *statistics
 
+	// Circuit breaker settings for every replica, set by WithCircuitBreaker.
+	breakerMaxFailures int32
+	breakerTimeout     time.Duration
+
 	// Background task management.
 	stopChan chan struct{}
 	wg       sync.WaitGroup
@@ -78,25 +82,16 @@ type Resolver struct {
 
 // NewResolver creates a new Resolver instance with the provided primary and replicas.
 func NewResolver(primary container.DB, replicas []container.DB, logger Logger, metrics Metrics, opts ...Option) container.DB {
-	// Wrap replicas with circuit breakers
-	replicaWrappers := make([]*replicaWrapper, len(replicas))
-	for i, replica := range replicas {
-		replicaWrappers[i] = &replicaWrapper{
-			db:      replica,
-			breaker: newCircuitBreaker(defaultMaxFailures, time.Duration(defaultTimeoutSec)*time.Second),
-			index:   i,
-		}
-	}
-
 	r := &Resolver{
-		primary:       primary,
-		replicas:      replicaWrappers,
-		readFallback:  true, // Default to true
-		logger:        logger,
-		metrics:       metrics,
-		stats:         &statistics{},
-		primaryRoutes: make(map[string]bool),
-		stopChan:      make(chan struct{}),
+		primary:            primary,
+		readFallback:       true, // Default to true
+		logger:             logger,
+		metrics:            metrics,
+		stats:              &statistics{},
+		primaryRoutes:      make(map[string]bool),
+		breakerMaxFailures: defaultMaxFailures,
+		breakerTimeout:     defaultTimeoutSec * time.Second,
+		stopChan:           make(chan struct{}),
 	}
 
 	// Default strategy
@@ -107,6 +102,16 @@ func NewResolver(primary container.DB, replicas []container.DB, logger Logger, m
 	// Apply options
 	for _, opt := range opts {
 		opt(r)
+	}
+
+	// Wrap replicas with circuit breakers after the options, so WithCircuitBreaker reaches them.
+	r.replicas = make([]*replicaWrapper, len(replicas))
+	for i, replica := range replicas {
+		r.replicas[i] = &replicaWrapper{
+			db:      replica,
+			breaker: newCircuitBreaker(r.breakerMaxFailures, r.breakerTimeout),
+			index:   i,
+		}
 	}
 
 	for route := range r.primaryRoutes {
