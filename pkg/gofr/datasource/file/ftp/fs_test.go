@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -412,6 +414,56 @@ func readFTPFile(fs file.FileSystem, name string) (string, error) {
 	data, err := io.ReadAll(f)
 
 	return string(data), errors.Join(err, f.Close())
+}
+
+func TestFileSystem_OpenFileAppend_KeepsStoredContent(t *testing.T) {
+	server, dir, cleanup := setupTestFTPServer(t)
+	defer cleanup()
+
+	fs := New(getTestConfig(server.Port)).(*fileSystem)
+	fs.Connect()
+	require.True(t, fs.IsConnected())
+
+	f, err := fs.Create("log.txt")
+	require.NoError(t, err)
+
+	_, err = f.Write([]byte("pre|"))
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	tests := []struct {
+		name string
+		flag int
+	}{
+		{name: "write only", flag: os.O_WRONLY | os.O_APPEND},
+		{name: "read and write", flag: os.O_RDWR | os.O_APPEND},
+		{name: "create write only", flag: os.O_CREATE | os.O_WRONLY | os.O_APPEND},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// The FTP writer stores the file with STOR on Close, which replaces it, so
+			// OpenFile refuses O_APPEND instead of dropping "pre|".
+			appended, openErr := fs.OpenFile("log.txt", tt.flag, 0o644)
+			if openErr == nil {
+				// Append through the file as a caller would, so a file that replaces the
+				// stored one shows up as lost content below.
+				_, _ = appended.Write([]byte("post"))
+				_ = appended.Close()
+			}
+
+			require.ErrorContains(t, openErr, "appending to a stored file is not supported")
+			assert.Nil(t, appended)
+		})
+	}
+
+	content, err := readFTPFile(fs, "log.txt")
+	require.NoError(t, err)
+	assert.Equal(t, "pre|", content)
+
+	stored, err := os.ReadFile(filepath.Join(dir, "log.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "pre|", string(stored))
 }
 
 func TestFileSystem_ConcurrentOperations(t *testing.T) {
