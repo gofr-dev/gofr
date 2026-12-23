@@ -536,11 +536,11 @@ func (r *Resolver) HealthCheck() *datasource.Health {
 
 	for i, wrapper := range r.replicas {
 		replicaHealth := wrapper.db.HealthCheck()
-		state := wrapper.breaker.state.Load()
+		state := wrapper.breaker.currentState()
 
 		var stateStr string
 
-		switch *state {
+		switch state {
 		case circuitStateClosed:
 			stateStr = circuitStateClosedName
 		case circuitStateOpen:
