@@ -226,7 +226,7 @@ func (f *fileSystem) MkdirAll(dirPath string, _ os.FileMode) error {
 	}
 
 	for _, part := range strings.Split(strings.Trim(dirPath, "/"), "/") {
-		if part == "" || part == "." || part == ".." {
+		if part == "" || isDotEntry(part) {
 			continue
 		}
 
