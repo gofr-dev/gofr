@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -91,6 +92,114 @@ func TestNewCMD_FileLoggerClosedAfterRun(t *testing.T) {
 
 	err = closer.Close()
 	assert.ErrorIs(t, err, os.ErrClosed)
+}
+
+func TestNewCMD_LogDestinations(t *testing.T) {
+	dir := t.TempDir()
+
+	tests := []struct {
+		desc      string
+		logsFile  string
+		expStderr []string
+		expInFile bool
+	}{
+		{desc: "no log file", expStderr: []string{"error line"}},
+		{desc: "log file", logsFile: filepath.Join(dir, "cmd.log"), expInFile: true},
+		{desc: "log file cannot be opened", logsFile: filepath.Join(dir, "missing", "cmd.log"),
+			expStderr: []string{"CMD_LOGS_FILE", "error line"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Setenv("CMD_LOGS_FILE", tc.logsFile)
+
+			stdout, stderr := runLoggingCMD(t)
+
+			assert.Equal(t, "done\n", stdout, "logs must not mix with the command's output")
+
+			lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
+			if len(tc.expStderr) == 0 {
+				assert.Empty(t, stderr)
+			} else {
+				require.Len(t, lines, len(tc.expStderr), "stderr: %s", stderr)
+			}
+
+			for i, exp := range tc.expStderr {
+				assert.Contains(t, lines[i], exp)
+			}
+
+			if !tc.expInFile {
+				return
+			}
+
+			logs, err := os.ReadFile(tc.logsFile)
+			require.NoError(t, err)
+
+			for _, exp := range []string{"info line", "warn line", "error line"} {
+				assert.Contains(t, string(logs), exp)
+			}
+		})
+	}
+}
+
+// runLoggingCMD runs a CMD app whose command logs at INFO, WARN and ERROR and then succeeds.
+func runLoggingCMD(t *testing.T) (stdout, stderr string) {
+	t.Helper()
+
+	originalArgs := os.Args
+	os.Args = []string{"", "report"}
+
+	t.Cleanup(func() { os.Args = originalArgs })
+
+	stderr = testutil.StderrOutputForFunc(func() {
+		stdout = testutil.StdoutOutputForFunc(func() {
+			a := NewCMD()
+
+			a.SubCommand("report", func(c *Context) (any, error) {
+				c.Logger.Info("info line")
+				c.Logger.Warn("warn line")
+				c.Logger.Errorf("error %s", "line")
+
+				return "done", nil
+			})
+
+			a.Run()
+		})
+	})
+
+	return stdout, stderr
+}
+
+func TestNewCMD_BrokenEnvFileIsReported(t *testing.T) {
+	// The logger exits the process, so the app runs in a subprocess.
+	if os.Getenv("GOFR_EXITER") == "1" {
+		NewCMD()
+
+		return
+	}
+
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "configs"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "configs", ".env"), []byte("KEY=\"unterminated\n"), 0o600))
+
+	binary, err := os.Executable()
+	require.NoError(t, err)
+
+	var stderr strings.Builder
+
+	cmd := exec.CommandContext(t.Context(), binary, "-test.run=^TestNewCMD_BrokenEnvFileIsReported$")
+	cmd.Dir = dir
+	cmd.Stderr = &stderr
+
+	cmd.Env = append(os.Environ(), "GOFR_EXITER=1")
+
+	var exitErr *exec.ExitError
+
+	require.ErrorAs(t, cmd.Run(), &exitErr)
+	assert.Equal(t, 1, exitErr.ExitCode())
+	assert.Contains(t, stderr.String(), `"level":"FATAL"`)
+	assert.Contains(t, stderr.String(), "configs/.env")
+	assert.Contains(t, stderr.String(), "unterminated quoted value")
 }
 
 // TestNewCMD_ShutdownMetricsCalledAfterRun pins the CMD flush path in

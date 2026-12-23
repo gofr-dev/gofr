@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -177,6 +178,51 @@ func TestLogger_LevelFatal(t *testing.T) {
 
 	require.ErrorAs(t, err, &e)
 	assert.False(t, e.Success())
+}
+
+func TestNewFileLogger_FatalAlsoOnStderr(t *testing.T) {
+	// The logger exits the process, so it runs in a subprocess.
+	if os.Getenv("GOFR_EXITER") == "1" {
+		logger := NewFileLogger("app.log")
+		logger.Error("error line")
+
+		if os.Getenv("TEST_FATAL_METHOD") == "Fatalf" {
+			logger.Fatalf("fatal %s", "line")
+		}
+
+		logger.Fatal("fatal line")
+
+		return
+	}
+
+	binary, err := os.Executable()
+	require.NoError(t, err)
+
+	for _, method := range []string{"Fatal", "Fatalf"} {
+		t.Run(method, func(t *testing.T) {
+			var stderr bytes.Buffer
+
+			cmd := exec.CommandContext(t.Context(), binary, "-test.run=^TestNewFileLogger_FatalAlsoOnStderr$")
+			cmd.Dir = t.TempDir()
+			cmd.Stderr = &stderr
+
+			cmd.Env = append(os.Environ(), "GOFR_EXITER=1", "TEST_FATAL_METHOD="+method)
+
+			var exitErr *exec.ExitError
+
+			require.ErrorAs(t, cmd.Run(), &exitErr)
+			assert.Equal(t, 1, exitErr.ExitCode())
+
+			logs, err := os.ReadFile(filepath.Join(cmd.Dir, "app.log"))
+			require.NoError(t, err)
+
+			assert.Contains(t, string(logs), "error line")
+			assert.Equal(t, 1, strings.Count(string(logs), "fatal line"))
+
+			assert.NotContains(t, stderr.String(), "error line", "only FATAL is copied to stderr")
+			assert.Equal(t, 1, strings.Count(stderr.String(), "fatal line"))
+		})
+	}
 }
 
 func assertMessageInJSONLog(t *testing.T, logLine, expectation string) {
