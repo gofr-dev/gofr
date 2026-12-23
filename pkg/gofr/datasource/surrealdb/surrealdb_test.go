@@ -102,10 +102,9 @@ func Test_extractRecord(t *testing.T) {
 
 		result, err := client.extractRecord(record)
 		require.NoError(t, err)
-		assert.Equal(t, "user:1", result["id"])
-		assert.Equal(t, "John", result["name"])
-		assert.Equal(t, 30, result["age"])
-		assert.Equal(t, "john@example.com", result["email"])
+		assert.Equal(t, map[string]any{
+			"id": "user:1", "name": "John", "age": float64(30), "email": "john@example.com",
+		}, result)
 	})
 
 	t.Run("extract map[any]any record", func(t *testing.T) {
@@ -118,10 +117,9 @@ func Test_extractRecord(t *testing.T) {
 
 		result, err := client.extractRecord(record)
 		require.NoError(t, err)
-		assert.Equal(t, "user:2", result["id"])
-		assert.Equal(t, "Jane", result["name"])
-		assert.Equal(t, 28, result["age"])
-		assert.Equal(t, "jane@example.com", result["email"])
+		assert.Equal(t, map[string]any{
+			"id": "user:2", "name": "Jane", "age": float64(28), "email": "jane@example.com",
+		}, result)
 	})
 
 	t.Run("extract with numeric conversions", func(t *testing.T) {
@@ -134,10 +132,17 @@ func Test_extractRecord(t *testing.T) {
 
 		result, err := client.extractRecord(record)
 		require.NoError(t, err)
-		assert.Equal(t, 42, result["float64_val"])
-		assert.Equal(t, 99, result["uint64_val"])
-		assert.Equal(t, 77, result["int64_val"])
-		assert.Equal(t, "test", result["string_val"])
+		assert.Equal(t, map[string]any{
+			"float64_val": float64(42), "uint64_val": 99, "int64_val": 77, "string_val": "test",
+		}, result)
+	})
+
+	t.Run("float fields are float64 whatever their value", func(t *testing.T) {
+		record := map[string]any{"price": 9.99, "qty": uint64(3), "delta": int64(-2), "whole": 10.0, "short": float32(2.5)}
+
+		result, err := client.extractRecord(record)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{"price": 9.99, "qty": 3, "delta": -2, "whole": 10.0, "short": 2.5}, result)
 	})
 
 	t.Run("extract invalid record type", func(t *testing.T) {
@@ -219,27 +224,6 @@ func Test_handleResultRecord(t *testing.T) {
 func Test_convertValue(t *testing.T) {
 	client := &Client{}
 
-	t.Run("float64 conversion", func(t *testing.T) {
-		tests := []struct {
-			name     string
-			input    float64
-			expected any
-		}{
-			{"valid float64", 42.0, 42},
-			{"too large float64", math.MaxFloat64, nil},
-			{"too small float64", -math.MaxFloat64, nil},
-			{"zero", 0.0, 0},
-			{"negative", -5.0, -5},
-		}
-
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				result := client.convertValue(tt.input)
-				assert.Equal(t, tt.expected, result)
-			})
-		}
-	})
-
 	t.Run("uint64 conversion", func(t *testing.T) {
 		tests := []struct {
 			name     string
@@ -247,7 +231,7 @@ func Test_convertValue(t *testing.T) {
 			expected any
 		}{
 			{"valid uint64", uint64(42), 42},
-			{"too large uint64", uint64(math.MaxInt + 1), nil},
+			{"too large uint64", uint64(math.MaxInt + 1), uint64(math.MaxInt + 1)},
 			{"zero", uint64(0), 0},
 		}
 
@@ -295,6 +279,62 @@ func Test_convertValue(t *testing.T) {
 		input := true
 		result := client.convertValue(input)
 		assert.Equal(t, input, result)
+	})
+}
+
+func Test_convertValue_Floats(t *testing.T) {
+	client := &Client{}
+
+	t.Run("float64 conversion", func(t *testing.T) {
+		tests := []struct {
+			name     string
+			input    float64
+			expected any
+		}{
+			{"whole", 42.0, 42.0},
+			{"too large float64", math.MaxFloat64, math.MaxFloat64},
+			{"too small float64", -math.MaxFloat64, -math.MaxFloat64},
+			{"zero", 0.0, 0.0},
+			{"negative whole", -5.0, -5.0},
+			{"fractional", 9.99, 9.99},
+			{"negative fractional", -0.5, -0.5},
+			{"negative pi", -3.14159, -3.14159},
+			{"whole beyond float32 precision", 16777217.0, 16777217.0},
+			{"1e15", 1e15, 1e15},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				result := client.convertValue(tt.input)
+				assert.Equal(t, tt.expected, result)
+			})
+		}
+	})
+
+	t.Run("float32 is widened to float64", func(t *testing.T) {
+		record := map[string]any{"whole": float32(42), "negative": float32(-3.5), "zero": float32(0)}
+
+		result, err := client.extractRecord(record)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{"whole": 42.0, "negative": -3.5, "zero": 0.0}, result)
+
+		inf, ok := client.convertValue(float32(math.Inf(1))).(float64)
+		require.True(t, ok, "a short +Inf must become a float64")
+		assert.True(t, math.IsInf(inf, 1))
+	})
+
+	t.Run("float64 non-finite", func(t *testing.T) {
+		nan, ok := client.convertValue(math.NaN()).(float64)
+		require.True(t, ok, "NaN must stay a float64")
+		assert.True(t, math.IsNaN(nan))
+
+		posInf, ok := client.convertValue(math.Inf(1)).(float64)
+		require.True(t, ok, "+Inf must stay a float64")
+		assert.True(t, math.IsInf(posInf, 1))
+
+		negInf, ok := client.convertValue(math.Inf(-1)).(float64)
+		require.True(t, ok, "-Inf must stay a float64")
+		assert.True(t, math.IsInf(negInf, -1))
 	})
 }
 
@@ -1003,6 +1043,15 @@ func Test_processQueryResults(t *testing.T) {
 			},
 			setupMocks: func(*testMocks) {},
 			expResult:  []any{map[string]any{"id": "1", "age": 30}, true, "scalar"},
+		},
+		{
+			desc:  "float fields survive query results",
+			query: "SELECT * FROM products",
+			results: []surrealdb.QueryResult[any]{
+				{Status: statusOK, Result: []any{map[string]any{"price": 9.99, "age": uint64(30)}}},
+			},
+			setupMocks: func(*testMocks) {},
+			expResult:  []any{map[string]any{"price": 9.99, "age": 30}},
 		},
 		{
 			desc:  "non-map entries in a record list are skipped",
