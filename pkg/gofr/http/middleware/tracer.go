@@ -12,6 +12,7 @@ import (
 
 	gofrhttp "gofr.dev/pkg/gofr/http"
 	"gofr.dev/pkg/gofr/internal/headercarrier"
+	"gofr.dev/pkg/gofr/internal/ownmw"
 	"gofr.dev/pkg/gofr/internal/routemark"
 	"gofr.dev/pkg/gofr/internal/untraced"
 	"gofr.dev/pkg/gofr/version"
@@ -143,6 +144,8 @@ func newSpanMeta(method, route string) *spanMeta {
 		startOpts: []trace.SpanStartOption{trace.WithAttributes(attrs...)},
 	}
 }
+
+var _ = ownmw.Mark(Tracer)
 
 // Tracer is a middleware that starts a new OpenTelemetry trace span for each
 // request and records http.request.method, http.route, and

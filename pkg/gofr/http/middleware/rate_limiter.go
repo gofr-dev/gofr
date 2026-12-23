@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	gofrHttp "gofr.dev/pkg/gofr/http"
+	"gofr.dev/pkg/gofr/internal/ownmw"
 	"gofr.dev/pkg/gofr/logging"
 )
 
@@ -195,7 +196,7 @@ func RateLimiter(config RateLimiterConfig, m metrics, opts ...RateLimiterOption)
 	if err := config.Validate(); err != nil {
 		options.logInvalidConfig(err)
 
-		return func(next http.Handler) http.Handler { return next }
+		return ownmw.Mark(func(next http.Handler) http.Handler { return next })
 	}
 
 	config.Store = options.storeFor(config)
@@ -206,7 +207,7 @@ func RateLimiter(config RateLimiterConfig, m metrics, opts ...RateLimiterOption)
 	ctx := context.Background()
 	config.Store.StartCleanup(ctx)
 
-	return func(next http.Handler) http.Handler {
+	return ownmw.Mark(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// Skip rate limiting for health check endpoints
 			if isWellKnown(r.URL.Path) {
@@ -253,5 +254,5 @@ func RateLimiter(config RateLimiterConfig, m metrics, opts ...RateLimiterOption)
 
 			next.ServeHTTP(w, r)
 		})
-	}
+	})
 }

@@ -11,7 +11,6 @@ import (
 	"go.opentelemetry.io/otel"
 
 	"gofr.dev/pkg/gofr/datasource"
-	"gofr.dev/pkg/gofr/internal/ownmw"
 	"gofr.dev/pkg/gofr/internal/rbaccheck"
 	"gofr.dev/pkg/gofr/internal/rbaclink"
 	"gofr.dev/pkg/gofr/internal/routemark"
@@ -84,7 +83,7 @@ func (a *App) enableRBAC(configPath ...string) error {
 
 	// Apply middleware using the config
 	middlewareFunc := rbac.Middleware(config)
-	a.httpServer.router.UseOwn(ownmw.Token{}, middlewareFunc)
+	a.UseMiddleware(middlewareFunc)
 
 	a.rbacConfigs = append(a.rbacConfigs, config)
 

@@ -14,6 +14,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	gofrhttp "gofr.dev/pkg/gofr/http"
+	"gofr.dev/pkg/gofr/internal/ownmw"
 	"gofr.dev/pkg/gofr/internal/routemark"
 )
 
@@ -126,7 +127,7 @@ func Metrics(metrics metrics, opts ...MetricsOption) func(inner http.Handler) ht
 
 	untemplatedLimit := newMetricsOptions(opts...).untemplatedLimit()
 
-	return func(inner http.Handler) http.Handler {
+	return ownmw.Mark(func(inner http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// If an outer middleware (Logging) has already wrapped w in a
 			// StatusResponseWriter, reuse it instead of double-wrapping. Both
@@ -162,7 +163,7 @@ func Metrics(metrics metrics, opts ...MetricsOption) func(inner http.Handler) ht
 
 			inner.ServeHTTP(srw, r)
 		})
-	}
+	})
 }
 
 // The labels recorded for a request whose path or method is caller-controlled

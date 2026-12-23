@@ -9,6 +9,7 @@ import (
 
 	gofrHttp "gofr.dev/pkg/gofr/http"
 	"gofr.dev/pkg/gofr/internal/errhide"
+	"gofr.dev/pkg/gofr/internal/ownmw"
 )
 
 // AuthMethod represents a custom type to define the different authentication methods supported.
@@ -45,7 +46,7 @@ type AuthProvider interface {
 
 // AuthMiddleware creates a middleware function that enforces authentication based on the method provided.
 func AuthMiddleware(a AuthProvider) func(handler http.Handler) http.Handler {
-	return func(handler http.Handler) http.Handler {
+	return ownmw.Mark(func(handler http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if isWellKnown(r.URL.Path) {
 				handler.ServeHTTP(w, r)
@@ -69,7 +70,7 @@ func AuthMiddleware(a AuthProvider) func(handler http.Handler) http.Handler {
 
 			handler.ServeHTTP(w, r)
 		})
-	}
+	})
 }
 
 // getAuthHeaderFromRequest returns the auth value from header.

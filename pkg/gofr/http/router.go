@@ -191,7 +191,7 @@ func (rou *Router) installAdapter() {
 }
 
 // applyChain is the only middleware GoFr registers on the embedded mux.Router; the middlewares given
-// to Use and UseOwn are applied by it, in registration order. gorilla calls it once per matched
+// to Use are applied by it, in registration order. gorilla calls it once per matched
 // request. A route GoFr owns reuses its composed chain while every middleware is GoFr's own. With
 // any application middleware the chain is composed per request, so what a constructor sets up is
 // never shared between requests. So is the chain of any other handler -- a route registered straight
@@ -413,22 +413,9 @@ func (rou *Router) chainFor(route *mux.Route, h http.Handler) http.Handler {
 // matcher applies them when it bypasses mux's ServeHTTP, and mux mode applies
 // them through applyChain. It shadows mux.Router.Use for calls made on *Router.
 //
-// A middleware registered here is the application's, so the default matcher
-// composes the chain on every request. See UseOwn.
+// With any middleware not marked as GoFr's (see ownmw), the default matcher
+// composes the chain on every request.
 func (rou *Router) Use(mwf ...mux.MiddlewareFunc) {
-	rou.register(true, mwf)
-}
-
-// UseOwn registers middlewares of GoFr's own, whose constructors set up no per-request
-// state, so the default matcher may compose them once per route. The token's type is
-// internal, so an application cannot call it.
-func (rou *Router) UseOwn(_ ownmw.Token, mwf ...mux.MiddlewareFunc) {
-	rou.register(false, mwf)
-}
-
-// register publishes a new middleware set. The published one is never modified, so a
-// request being served keeps a consistent view.
-func (rou *Router) register(user bool, mwf []mux.MiddlewareFunc) {
 	rou.reportLateRegistration(len(mwf))
 
 	var old middlewareSet
@@ -436,10 +423,14 @@ func (rou *Router) register(user bool, mwf []mux.MiddlewareFunc) {
 		old = *set
 	}
 
-	rou.mws.Store(&middlewareSet{
-		mws:  append(slices.Clip(old.mws), mwf...),
-		user: old.user || (user && len(mwf) > 0),
-	})
+	user := old.user
+	for _, mw := range mwf {
+		user = user || !ownmw.Marked(mw)
+	}
+
+	// A new set each time: the published one is never modified, so a request being
+	// served keeps a consistent view.
+	rou.mws.Store(&middlewareSet{mws: append(slices.Clip(old.mws), mwf...), user: user})
 	rou.installAdapter()
 }
 
