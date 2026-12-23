@@ -62,11 +62,37 @@ func Build(ctx context.Context, cfg *Config, logger Logger) (ShutdownFunc, trace
 
 	tp := sdktrace.NewTracerProvider(
 		sdktrace.WithResource(cfg.Resource),
-		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(cfg.Ratio))),
+		sdktrace.WithSampler(sdktrace.ParentBased(healthCheckSampler{sdktrace.TraceIDRatioBased(cfg.Ratio)})),
 		sdktrace.WithBatcher(exporter),
 	)
 
 	return shutdownFunc(tp), tp
+}
+
+// healthCheckSampler drops the root span of a request to GoFr's own health endpoints. Kubernetes
+// probes send no trace headers, so each one would otherwise start a trace that nobody reads.
+//
+// It wraps only the root sampler: under ParentBased the spans below a dropped root (one per
+// registered HTTP service on the health endpoint) are dropped with it, and a request that arrives
+// with a trace context keeps following its caller. The dropped span still has a valid trace ID, so
+// X-Correlation-ID and the trace_id log field are unaffected.
+type healthCheckSampler struct {
+	sdktrace.Sampler
+}
+
+//nolint:gocritic // the SDK's Sampler interface passes SamplingParameters by value.
+func (s healthCheckSampler) ShouldSample(p sdktrace.SamplingParameters) sdktrace.SamplingResult {
+	for i := range p.Attributes {
+		if p.Attributes[i].Key == "http.route" && isHealthRoute(p.Attributes[i].Value.AsString()) {
+			return sdktrace.SamplingResult{Decision: sdktrace.Drop}
+		}
+	}
+
+	return s.Sampler.ShouldSample(p)
+}
+
+func isHealthRoute(route string) bool {
+	return route == "/.well-known/alive" || route == "/.well-known/health"
 }
 
 // neverSampleProvider is the degrade path and the no-exporter default: a minimal

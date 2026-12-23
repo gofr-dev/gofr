@@ -453,6 +453,9 @@ LOG_LEVEL=DEBUG
 > [!NOTE]
 > `TRACER_RATIO=1.0` samples 100% of traces — convenient for local development so a single `curl` produces a visible trace. In production lower this (e.g. `0.05` for 5%) to keep export volume manageable.
 
+> [!NOTE]
+> Requests to `/.well-known/alive` and `/.well-known/health` are not traced, so Kubernetes probes do not fill your tracing tool. A health check that arrives with a `traceparent` header is traced as part of the caller's trace.
+
 #### 2. [Jaeger](https://www.jaegertracing.io/):
 
 To see the traces, install Jaeger image using the following Docker command:

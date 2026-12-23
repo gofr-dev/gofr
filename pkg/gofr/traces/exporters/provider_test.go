@@ -10,6 +10,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 
 	"gofr.dev/pkg/gofr/logging"
 	"gofr.dev/pkg/gofr/testutil"
@@ -269,6 +270,60 @@ func Test_Build_usesTheConfiguredSampler(t *testing.T) {
 
 	if !span.SpanContext().SpanID().IsValid() {
 		t.Error("an unsampled span must still carry a valid SpanID for correlation IDs")
+	}
+}
+
+// A health check with no incoming trace is dropped along with the spans below it; every other
+// request, and a health check that carries a trace, is sampled as before (gofr#4904).
+func Test_Build_dropsHealthCheckTraces(t *testing.T) {
+	Register("test-health-check", stubBuilder)
+
+	sampled := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: trace.TraceID{1}, SpanID: trace.SpanID{1}, TraceFlags: trace.FlagsSampled, Remote: true,
+	})
+
+	tests := []struct {
+		name        string
+		route       string
+		parent      trace.SpanContext
+		wantSampled bool
+	}{
+		{name: "alive", route: "/.well-known/alive"},
+		{name: "health", route: "/.well-known/health"},
+		{name: "health with a sampled incoming trace", route: "/.well-known/health", parent: sampled, wantSampled: true},
+		{name: "health with an unsampled incoming trace", route: "/.well-known/health", parent: sampled.WithTraceFlags(0)},
+		{name: "application route", route: "/users/{id}", wantSampled: true},
+		{name: "other well-known route", route: "/.well-known/swagger", wantSampled: true},
+	}
+
+	cfg := Config{AppName: "app", Exporter: "test-health-check", Ratio: 1}
+
+	shutdown, tp := Build(t.Context(), &cfg, logging.NewMockLogger(logging.ERROR))
+	defer func() { _ = shutdown(t.Context()) }()
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := trace.ContextWithRemoteSpanContext(t.Context(), tt.parent)
+
+			ctx, server := tp.Tracer("test").Start(ctx, "GET "+tt.route,
+				trace.WithAttributes(attribute.String("http.route", tt.route)))
+			defer server.End()
+
+			_, child := tp.Tracer("test").Start(ctx, "downstream check")
+			defer child.End()
+
+			if got := server.SpanContext().IsSampled(); got != tt.wantSampled {
+				t.Errorf("server span sampled = %v, want %v", got, tt.wantSampled)
+			}
+
+			if got := child.SpanContext().IsSampled(); got != tt.wantSampled {
+				t.Errorf("child span sampled = %v, want %v", got, tt.wantSampled)
+			}
+
+			if !server.SpanContext().IsValid() {
+				t.Error("a dropped health check must keep a valid trace ID for X-Correlation-ID")
+			}
+		})
 	}
 }
 
