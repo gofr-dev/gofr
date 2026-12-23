@@ -380,6 +380,44 @@ func TestClient_Query_Success(t *testing.T) {
 	assert.Equal(t, `[{"id":1},{"id":2}]`, string(result))
 }
 
+func TestClient_Query_SendsOneSecondVisibilityTimeout(t *testing.T) {
+	var got *sqs.ReceiveMessageInput
+
+	mockClient := &mockSQSClient{
+		receiveMessageFunc: func(_ context.Context, params *sqs.ReceiveMessageInput) (*sqs.ReceiveMessageOutput, error) {
+			got = params
+
+			return &sqs.ReceiveMessageOutput{Messages: []types.Message{{Body: aws.String(`{"id":1}`)}}}, nil
+		},
+	}
+	client := newTestClient(mockClient)
+
+	_, err := client.Query(context.Background(), "test-queue", int32(5))
+	require.NoError(t, err)
+	require.NotNil(t, got)
+
+	// zero is omitted by the SDK serializer, so it would leave the queue default in force.
+	assert.Equal(t, int32(1), got.VisibilityTimeout)
+}
+
+func TestClient_Query_DoesNotDeleteMessages(t *testing.T) {
+	mockClient := &mockSQSClient{
+		receiveMessageFunc: func(context.Context, *sqs.ReceiveMessageInput) (*sqs.ReceiveMessageOutput, error) {
+			return &sqs.ReceiveMessageOutput{Messages: []types.Message{{Body: aws.String(`{"id":1}`)}}}, nil
+		},
+		deleteMessageFunc: func(context.Context, *sqs.DeleteMessageInput) (*sqs.DeleteMessageOutput, error) {
+			t.Error("Query must not delete messages")
+
+			return &sqs.DeleteMessageOutput{}, nil
+		},
+	}
+	client := newTestClient(mockClient)
+
+	result, err := client.Query(context.Background(), "test-queue", int32(5))
+	require.NoError(t, err)
+	assert.Equal(t, `[{"id":1}]`, string(result))
+}
+
 func TestClient_Query_NoMessages(t *testing.T) {
 	mockClient := &mockSQSClient{
 		receiveMessageFunc: func(context.Context, *sqs.ReceiveMessageInput) (*sqs.ReceiveMessageOutput, error) {

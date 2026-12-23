@@ -73,10 +73,10 @@ that are specific for the type of message broker user wants to use.
 ---
 
 - `PUBSUB_OFFSET`
-- Determines from whence the consumer group should begin consuming when it finds a partition without a committed offset.
+- Determines from whence the consumer group should begin consuming when it finds a partition without a committed offset. Use `0` for the earliest message or `-1` for only new messages; any number other than `0`, `-1` or `-2` is logged as an error and `-1` is used.
 - `-`
 - `-1`
-- `10`
+- `0`
 - int
 
 ---
@@ -378,7 +378,7 @@ docker run -d \
 | `PUBSUB_BROKER` | NATS server URL | Yes | - | `nats://localhost:4222` |
 | `NATS_STREAM` | Name of the NATS stream | Yes | - | `mystream` |
 | `NATS_SUBJECTS` | Comma-separated list of subjects to subscribe to | Yes | - | `orders.*,shipments.*` |
-| `NATS_MAX_WAIT` | Maximum wait time for batch requests | No | - | `5s` |
+| `NATS_MAX_WAIT` | Maximum wait time for batch requests. A negative value is logged as a warning and the default is used. | No | `5s` | `5s` |
 | `NATS_MAX_PULL_WAIT` | Maximum wait time for individual pull requests | No | 0 | `500ms` |
 | `NATS_CONSUMER` | Name of the NATS consumer | No | - | `my-consumer` |
 | `NATS_CREDS_FILE` | Path to the credentials file for authentication | No | - | `/path/to/creds.json` |
@@ -709,6 +709,8 @@ func main() {
 {% /table %}
 
 > **Note**: SQS queues must be created before publishing or subscribing. Use AWS CLI, AWS Console, or the `CreateTopic` method in migrations to create queues programmatically. GoFr supports Standard Queues by default—FIFO queues are not currently supported. Advanced features like Dead Letter Queues (DLQ) and Broadcast (SNS) can be configured at the infrastructure level.
+
+> **Note**: `Query` on SQS receives messages without deleting them. They become visible to subscribers again after about one second, but each message `Query` returns counts as one receive: on a queue with a dead-letter redrive policy, repeated `Query` calls can move a message to the dead-letter queue before any subscriber handles it.
 
 #### LocalStack setup (local development)
 
