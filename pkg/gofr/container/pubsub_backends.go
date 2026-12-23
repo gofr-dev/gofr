@@ -39,6 +39,11 @@ const configTrue = "true"
 const pubsubBackendsLinked = true
 
 func (c *Container) createMqttPubSub(conf config.Config) pubsub.Client {
+	return mqtt.New(c.mqttConfigFromEnv(conf), c.Logger, c.metricsManager)
+}
+
+// mqttConfigFromEnv builds the MQTT config from the MQTT_* environment variables.
+func (c *Container) mqttConfigFromEnv(conf config.Config) *mqtt.Config {
 	var qos byte
 
 	port, err := strconv.Atoi(conf.GetOrDefault("MQTT_PORT", "0"))
@@ -47,6 +52,8 @@ func (c *Container) createMqttPubSub(conf config.Config) pubsub.Client {
 	}
 
 	order, _ := strconv.ParseBool(conf.GetOrDefault("MQTT_MESSAGE_ORDER", "false"))
+
+	publishRetained, _ := strconv.ParseBool(conf.GetOrDefault("MQTT_PUBLISH_RETAINED", "false"))
 
 	retrieveRetained, _ := strconv.ParseBool(conf.GetOrDefault("MQTT_RETRIEVE_RETAINED", "false"))
 
@@ -66,7 +73,7 @@ func (c *Container) createMqttPubSub(conf config.Config) pubsub.Client {
 		qos = 0
 	}
 
-	configs := &mqtt.Config{
+	return &mqtt.Config{
 		Protocol:         conf.GetOrDefault("MQTT_PROTOCOL", "tcp"), // using tcp as default method to connect to broker
 		Hostname:         conf.Get("MQTT_HOST"),
 		Port:             port,
@@ -75,12 +82,11 @@ func (c *Container) createMqttPubSub(conf config.Config) pubsub.Client {
 		ClientID:         conf.Get("MQTT_CLIENT_ID_SUFFIX"),
 		QoS:              qos,
 		Order:            order,
-		RetrieveRetained: retrieveRetained,
+		RetrieveRetained: retrieveRetained, //nolint:staticcheck,nolintlint // kept for backward compatibility
+		PublishRetained:  publishRetained,
 		KeepAlive:        keepAlive,
 		CloseTimeout:     0 * time.Millisecond,
 	}
-
-	return mqtt.New(configs, c.Logger, c.metricsManager)
 }
 
 func (c *Container) createKafkaPubSub(conf config.Config) {
@@ -108,8 +114,10 @@ func (c *Container) kafkaConfigFromEnv(conf config.Config) *kafka.Config {
 	// PUBSUB_OFFSET determines the starting position for message consumption in Kafka.
 	// This allows control over whether to read historical messages or only new ones:
 	// - Default value -1: Start from the latest offset (only consume new messages after consumer starts)
-	// - Value 0: Start from the earliest offset (read all historical messages from the beginning)
-	// - Positive value: Start from a specific offset position (useful for resuming from a known point)
+	// - Value 0 or -2: Start from the earliest offset (read all historical messages from the beginning)
+	// Any other value is logged as an error and replaced by -1 when the Kafka client builds its first
+	// reader, because a consumer group cannot start from a specific offset position. An app that only
+	// publishes builds no reader, so nothing is logged for it.
 	// This is particularly important for scenarios like message replay, recovery from failures,
 	// or when you only want to process messages that arrive after the consumer is initialized.
 	offSet := c.kafkaInt(conf, "PUBSUB_OFFSET", -1)

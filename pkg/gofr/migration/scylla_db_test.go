@@ -198,7 +198,8 @@ func TestScyllaCommitMigration(t *testing.T) {
 func TestScyllaBeginTransaction(t *testing.T) {
 	migratorWithScylla, _, mockContainer := scyllaSetup(t)
 
-	data := migratorWithScylla.beginTransaction(mockContainer)
+	data, err := migratorWithScylla.beginTransaction(mockContainer)
+	require.NoError(t, err)
 
 	assert.NotNil(t, data)
 }

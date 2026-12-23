@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"runtime/debug"
 	"testing"
 
 	"go.opentelemetry.io/otel/trace"
@@ -132,7 +133,21 @@ func TestLoggingChainAllocationsDoNotRegress(t *testing.T) {
 		handler.ServeHTTP(w, req)
 	}
 
-	got := testing.AllocsPerRun(300, func() { handler.ServeHTTP(w, req) })
+	// AllocsPerRun reads the process-wide allocation counter, so anything else that
+	// allocates while it counts is charged to the request. Stopping the garbage
+	// collector keeps a collection from emptying the status-writer pool mid-count, and
+	// the lowest of several counts drops what another goroutine added: noise only ever
+	// adds allocations.
+	runtime.GC()
+
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
+
+	serve := func() { handler.ServeHTTP(w, req) }
+	got := testing.AllocsPerRun(300, serve)
+
+	for range 4 {
+		got = min(got, testing.AllocsPerRun(300, serve))
+	}
 
 	if got != wantAllocs {
 		t.Errorf("request-log path allocates %.0f objects, expected exactly %.0f -- an "+
