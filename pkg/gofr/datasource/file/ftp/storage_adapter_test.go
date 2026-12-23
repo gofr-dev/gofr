@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1354,6 +1355,270 @@ func serveFakeFTP(conn net.Conn, replies map[string]string) {
 
 		_, _ = io.WriteString(conn, reply+"\r\n")
 	}
+}
+
+// startStallingFTPServer serves control connections like serveFakeFTP, except that it reads
+// stallVerb and never answers it. With an empty stallVerb it never sends the 220 greeting.
+func startStallingFTPServer(t *testing.T, replies map[string]string, stallVerb string) int {
+	t.Helper()
+
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	done := make(chan struct{})
+
+	t.Cleanup(func() {
+		close(done)
+
+		_ = ln.Close()
+	})
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+
+			go func() {
+				defer conn.Close()
+
+				if stallVerb == "" {
+					<-done
+
+					return
+				}
+
+				_, _ = io.WriteString(conn, "220 ready\r\n")
+
+				lines := bufio.NewScanner(conn)
+				for lines.Scan() {
+					verb, _, _ := strings.Cut(lines.Text(), " ")
+					if verb == stallVerb {
+						<-done
+
+						return
+					}
+
+					reply, ok := replies[verb]
+					if !ok {
+						reply = "502 not implemented"
+					}
+
+					_, _ = io.WriteString(conn, reply+"\r\n")
+				}
+			}()
+		}
+	}()
+
+	addr, ok := ln.Addr().(*net.TCPAddr)
+	require.True(t, ok)
+
+	return addr.Port
+}
+
+func stallingLoginReplies() map[string]string {
+	return map[string]string{"USER": "331 password required", "PASS": "230 logged in", "TYPE": "200 ok"}
+}
+
+// A server that accepts a command and never replies must fail the call with a timeout.
+func TestStorageAdapter_StalledServerTimesOut(t *testing.T) {
+	cfg := getTestConfig(startStallingFTPServer(t, stallingLoginReplies(), "PASV"))
+	cfg.CommandTimeout = 200 * time.Millisecond
+
+	adapter := &storageAdapter{cfg: cfg}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	finishWithin(t, 2*time.Second, func(gt require.TestingT) {
+		_, err := adapter.StatObject(t.Context(), "file.txt")
+
+		require.ErrorIs(gt, err, os.ErrDeadlineExceeded)
+	})
+}
+
+// A stalled command must not keep later callers waiting on cmdMu forever.
+func TestStorageAdapter_StalledCommandReleasesLock(t *testing.T) {
+	cfg := getTestConfig(startStallingFTPServer(t, stallingLoginReplies(), "PASV"))
+	cfg.CommandTimeout = 200 * time.Millisecond
+
+	adapter := &storageAdapter{cfg: cfg}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	var wg sync.WaitGroup
+
+	errs := make([]error, 2)
+
+	for i := range errs {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			_, errs[i] = adapter.StatObject(t.Context(), "file.txt")
+		}()
+	}
+
+	finishWithin(t, 2*time.Second, func(require.TestingT) { wg.Wait() })
+
+	for _, err := range errs {
+		require.Error(t, err)
+	}
+}
+
+// A server that accepts the connection but never sends the 220 greeting must fail Connect.
+func TestStorageAdapter_SilentGreetingTimesOut(t *testing.T) {
+	cfg := getTestConfig(startStallingFTPServer(t, nil, ""))
+	cfg.CommandTimeout = 200 * time.Millisecond
+
+	adapter := &storageAdapter{cfg: cfg}
+
+	finishWithin(t, 2*time.Second, func(gt require.TestingT) {
+		require.Error(gt, adapter.Connect(t.Context()))
+	})
+}
+
+// startStallOnceFTPServer answers DELE with 250, except that the first DELE of the server, on
+// any connection, is read and never answered. The counter holds the control connections accepted.
+func startStallOnceFTPServer(t *testing.T) (port int, conns *atomic.Int32) {
+	t.Helper()
+
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	done := make(chan struct{})
+
+	t.Cleanup(func() {
+		close(done)
+
+		_ = ln.Close()
+	})
+
+	conns = &atomic.Int32{}
+	stalled := &atomic.Bool{}
+	replies := map[string]string{"USER": "331 password required", "PASS": "230 logged in", "TYPE": "200 ok", "DELE": "250 deleted"}
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+
+			conns.Add(1)
+
+			go func() {
+				defer conn.Close()
+
+				_, _ = io.WriteString(conn, "220 ready\r\n")
+
+				lines := bufio.NewScanner(conn)
+				for lines.Scan() {
+					verb, _, _ := strings.Cut(lines.Text(), " ")
+					if verb == "DELE" && stalled.CompareAndSwap(false, true) {
+						<-done
+
+						return
+					}
+
+					reply, ok := replies[verb]
+					if !ok {
+						reply = "502 not implemented"
+					}
+
+					_, _ = io.WriteString(conn, reply+"\r\n")
+				}
+			}()
+		}
+	}()
+
+	addr, ok := ln.Addr().(*net.TCPAddr)
+	require.True(t, ok)
+
+	return addr.Port, conns
+}
+
+// After a timeout closed the shared connection, the next call opens a new one and works.
+func TestStorageAdapter_ReconnectsAfterTimeout(t *testing.T) {
+	port, conns := startStallOnceFTPServer(t)
+	cfg := getTestConfig(port)
+	cfg.CommandTimeout = 200 * time.Millisecond
+
+	adapter := &storageAdapter{cfg: cfg}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	finishWithin(t, 2*time.Second, func(gt require.TestingT) {
+		require.ErrorIs(gt, adapter.DeleteObject(t.Context(), "a.txt"), os.ErrDeadlineExceeded)
+		require.NoError(gt, adapter.DeleteObject(t.Context(), "a.txt"))
+		require.NoError(gt, adapter.DeleteObject(t.Context(), "a.txt"))
+	})
+
+	assert.Equal(t, int32(2), conns.Load(), "one connection before the timeout, one after")
+}
+
+// Callers that queue behind a timed-out call share the one new connection.
+func TestStorageAdapter_ConcurrentCallersReconnectOnce(t *testing.T) {
+	port, conns := startStallOnceFTPServer(t)
+	cfg := getTestConfig(port)
+	cfg.CommandTimeout = 200 * time.Millisecond
+
+	adapter := &storageAdapter{cfg: cfg}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	const callers = 4
+
+	errs := make([]error, callers)
+
+	var wg sync.WaitGroup
+
+	for i := range errs {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			errs[i] = adapter.DeleteObject(t.Context(), "a.txt")
+		}()
+	}
+
+	finishWithin(t, 3*time.Second, func(require.TestingT) { wg.Wait() })
+
+	failed := 0
+
+	for _, err := range errs {
+		if err != nil {
+			require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+
+			failed++
+		}
+	}
+
+	assert.Equal(t, 1, failed, "only the call that stalled fails")
+	assert.Equal(t, int32(2), conns.Load())
+}
+
+// A writer created before the shared connection was replaced uploads on the new one.
+func TestFTPWriter_CloseUsesReconnectedConnection(t *testing.T) {
+	server, dir, cleanup := setupTestFTPServer(t)
+	defer cleanup()
+
+	adapter := &storageAdapter{cfg: getTestConfig(server.Port)}
+	require.NoError(t, adapter.Connect(t.Context()))
+
+	w := adapter.NewWriter(t.Context(), "late.txt")
+	_, err := w.Write([]byte("data"))
+	require.NoError(t, err)
+
+	// A timeout marks the connection stale; the next call, a delete of a missing file, replaces it.
+	adapter.cmdMu.Lock()
+	adapter.stale = true
+	adapter.cmdMu.Unlock()
+
+	require.ErrorIs(t, adapter.DeleteObject(t.Context(), "missing.txt"), errObjectNotFound)
+	require.NoError(t, w.Close())
+
+	got, err := os.ReadFile(filepath.Join(dir, "late.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "data", string(got))
 }
 
 // A reader's own connection failing to log in says nothing about the object, so it must be
