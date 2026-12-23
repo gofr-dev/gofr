@@ -188,6 +188,35 @@ func TestApp_AddSQLDB_DefersWhenNoConnector(t *testing.T) {
 	assert.Equal(t, existing, app.container.SQL, "a nil connector must keep the env SQL connection")
 }
 
+// loggingSQLConnector records the logger AddSQLDB hands it and whether it arrived
+// before Connect, so a provider can log while it decides how to connect.
+type loggingSQLConnector struct {
+	logger              any
+	loggerBeforeConnect bool
+}
+
+func (l *loggingSQLConnector) UseLogger(logger any) { l.logger = logger }
+
+func (l *loggingSQLConnector) Connect() (driver.Connector, func() error, error) {
+	l.loggerBeforeConnect = l.logger != nil
+
+	return nil, nil, nil
+}
+
+// TestApp_AddSQLDB_GivesLoggerBeforeConnect verifies that a connector implementing
+// UseLogger(any) gets the app's logger before Connect runs, as the other datasources do.
+func TestApp_AddSQLDB_GivesLoggerBeforeConnect(t *testing.T) {
+	testutil.NewServerConfigs(t)
+
+	app := New()
+	c := &loggingSQLConnector{}
+
+	app.AddSQLDB(c)
+
+	assert.Equal(t, app.Logger(), c.logger, "AddSQLDB must pass the app's logger")
+	assert.True(t, c.loggerBeforeConnect, "the logger must be set before Connect")
+}
+
 // TestApp_AddSQLDB_LogsWhenNoConnectionAtAll verifies that when the provider returns a
 // nil connector and the container opened no connection from the DB_* config, AddSQLDB
 // logs an error instead of leaving ctx.SQL nil in silence. This is the cloudsql case

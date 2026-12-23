@@ -76,12 +76,15 @@ func (ch clickHouseMigrator) getAppliedMigrations(c *container.Container) (map[i
 	return applied, nil
 }
 
-func (ch clickHouseMigrator) beginTransaction(c *container.Container) transactionData {
-	cmt := ch.migrator.beginTransaction(c)
+func (ch clickHouseMigrator) beginTransaction(c *container.Container) (transactionData, error) {
+	cmt, err := ch.migrator.beginTransaction(c)
+	if err != nil {
+		return transactionData{}, err
+	}
 
 	c.Debug("Clickhouse Migrator begin successfully")
 
-	return cmt
+	return cmt, nil
 }
 
 func (ch clickHouseMigrator) commitMigration(c *container.Container, data *transactionData) error {
