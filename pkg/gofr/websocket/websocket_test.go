@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1577,4 +1578,29 @@ func TestConnection_NextWriterHoldsLock(t *testing.T) {
 	assert.Equal(t, "second", string(msg))
 
 	<-finished
+}
+
+// failingWriter is a message writer whose Write always fails.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func (failingWriter) Close() error { return nil }
+
+// TestLockedWriter_FailedWriteReleasesLock checks a failed Write releases the write lock, so a caller
+// that returns on the error without Close does not block every later write.
+func TestLockedWriter_FailedWriteReleasesLock(t *testing.T) {
+	var mu sync.Mutex
+
+	mu.Lock()
+
+	w := &lockedWriter{WriteCloser: failingWriter{}, unlock: mu.Unlock}
+
+	_, err := w.Write([]byte("x"))
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+	require.True(t, mu.TryLock(), "a failed Write must release the lock")
+
+	// The lock now belongs to the next writer, which a late Close must not unlock.
+	require.NoError(t, w.Close())
+	require.False(t, mu.TryLock(), "Close after a failed Write must not unlock again")
 }
