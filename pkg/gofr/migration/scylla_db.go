@@ -75,7 +75,7 @@ func (s scyllaMigrator) getAppliedMigrations(c *container.Container) (map[int64]
 	return applied, nil
 }
 
-func (s scyllaMigrator) beginTransaction(c *container.Container) transactionData {
+func (s scyllaMigrator) beginTransaction(c *container.Container) (transactionData, error) {
 	return s.migrator.beginTransaction(c)
 }
 
