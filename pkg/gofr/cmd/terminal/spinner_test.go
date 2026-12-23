@@ -159,6 +159,29 @@ func TestSpinner_Reuse(t *testing.T) {
 	}
 }
 
+// TestSpinner_SpinTwice: a second Spin without a Stop must end the first goroutine, else Stop, which
+// waits for every goroutine, never returns.
+func TestSpinner_SpinTwice(t *testing.T) {
+	b := &bytes.Buffer{}
+	spinner := NewDotSpinner(&Out{out: b})
+
+	spinner.Spin(t.Context())
+	spinner.Spin(t.Context())
+
+	stopped := make(chan struct{})
+
+	go func() {
+		spinner.Stop()
+		close(stopped)
+	}()
+
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop did not return after two Spin calls")
+	}
+}
+
 func TestSpinner_contextDone(t *testing.T) {
 	b := &bytes.Buffer{}
 	out := &Out{out: b}

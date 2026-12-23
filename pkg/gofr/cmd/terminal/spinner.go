@@ -49,7 +49,11 @@ func NewGlobeSpinner(o Output) *Spinner {
 	}
 }
 
+// Spin starts the spinner; it ends on Stop or when ctx is canceled. Calling it on a spinner that is
+// already running restarts it.
 func (s *Spinner) Spin(ctx context.Context) *Spinner {
+	s.Stop() // end a running goroutine first; does nothing before the first Spin and after Stop
+
 	t := time.NewTicker(s.fps)
 	s.ticker = t
 	done := make(chan struct{})
