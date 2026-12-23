@@ -164,6 +164,9 @@ GoFr provides its user with additional configurational options while registering
   **Important**: `ConnectionPoolConfig` must be applied **first** when using multiple options, as it needs access to the underlying HTTP client transport.
 
 - **APIKeyConfig** - This option allows the user to set the `API-Key` Based authentication as the default auth for downstream HTTP Service.
+
+  Redirects are followed, up to the same limit of 10 that `net/http` applies. The key is sent only to the host it was configured for and to that host's subdomains; it is dropped when a redirect goes to any other host, or when it downgrades from `https` to `http`. It follows the rule `net/http` applies to the `Authorization` header, with one difference: `Authorization` is still sent on an `https` to `http` hop to the same host while the api key is dropped there. As with `Authorization`, the drop is sticky: once a hop leaves the original host the key is not sent again, even if a later redirect points back at it.
+  Headers set with `DefaultHeaders` are not covered by this rule: an `X-Auth-Token` set there is still forwarded to the redirect target. A service whose upstream redirects to a host that needs the key should register that host as its own service with its own `APIKeyConfig`, for example `app.AddHTTPService("eu", "https://eu.example.com", apiKey)`, so each key stays bound to the host it belongs to.
 - **BasicAuthConfig** - This option allows the user to set basic auth (username and password) as the default auth for downstream HTTP Service.
 
 **Important:** The password must be base64 encoded in your configuration/environment variables. GoFr will decode it internally before creating the Authorization header.
@@ -182,7 +185,7 @@ echo -n "your-password" | base64
 - **DefaultHeaders** - This option allows the user to set some default headers that will be propagated to the downstream HTTP Service every time it is being called.
 - **HealthConfig** - This option allows the user to add the `HealthEndpoint` along with `Timeout` to enable and perform the timely health checks for downstream HTTP Service.
 - **RetryConfig** - This option allows the user to add the maximum number of retry count before returning error if any downstream HTTP Service fails. Retries are triggered for network errors and status codes **> 500** (e.g., 503 Service Unavailable). HTTP 500 is not retried. Retries stop as soon as the caller's context is canceled or past its deadline -- including a deadline that passes while an attempt is already on the wire -- and the error of the attempt it ended is returned. A `MaxRetries` of `0` or less makes a single attempt. Optional fields add waits between attempts (backoff with jitter), honor `Retry-After`, retry only methods that are safe to repeat, bound each attempt, and cap retries with a budget. See [Retries](#retries) below.
-- **RateLimiterConfig** -  This option allows the user to configure rate limiting for downstream service calls using token bucket algorithm. It controls the request rate to prevent overwhelming dependent services and supports both in-memory and Redis-based implementations.
+- **RateLimiterConfig** -  This option allows the user to configure rate limiting for downstream service calls using token bucket algorithm. It controls the request rate to prevent overwhelming dependent services and supports both in-memory and Redis-based implementations. A path that does not parse as a URL (for example one with a bad percent escape such as `%zz`) returns the URL parse error (a `*url.Error`), as the service does without `RateLimiterConfig`, and does not use a token.
 
 **Rate Limiter Store: Customization**
 GoFr allows you to use a custom rate limiter store by implementing the RateLimiterStore interface. This enables integration with any backend (e.g., Redis, database, or custom logic)
@@ -196,6 +199,9 @@ type RateLimiterStore interface {
 	StopCleanup()
 }
 ```
+
+**Rate limit key**
+By default each call is counted under the service's scheme and host, including any explicit port (for example `https://catfact.ninja` or `http://orders:8000`; `:443` is a different key from none), whatever the position of `RateLimiterConfig` among GoFr's options. Services on the same scheme, host and port share one bucket when they share a store. Set `KeyFunc` to key differently.
 
 #### Usage:
 

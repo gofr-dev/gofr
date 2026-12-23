@@ -380,9 +380,12 @@ func Test_MongoBeginTransaction_DelegatesToInnerMigrator(t *testing.T) {
 
 	expected := transactionData{MigrationNumber: 3}
 
-	mockMigrator.EXPECT().beginTransaction(mockContainer).Return(expected)
+	mockMigrator.EXPECT().beginTransaction(mockContainer).Return(expected, nil)
 
-	assert.Equal(t, expected, m.beginTransaction(mockContainer))
+	got, err := m.beginTransaction(mockContainer)
+
+	require.NoError(t, err)
+	assert.Equal(t, expected, got)
 }
 
 func Test_MongoRollback_RollsBackInnerMigratorAndLogsFailure(t *testing.T) {
