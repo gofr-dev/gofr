@@ -19,15 +19,22 @@ func AppendString(dst []byte, s string) []byte {
 	start := 0
 
 	for i := 0; i < len(s); {
+		// Most of a string needs no escaping: skip it 8 bytes at a time, then byte by byte.
+		for i+wordSize <= len(s) && plain8(load8(s, i)) {
+			i += wordSize
+		}
+
+		for i < len(s) && plainByte[s[i]] {
+			i++
+		}
+
+		if i == len(s) {
+			break
+		}
+
 		b := s[i]
 
 		if b < utf8.RuneSelf {
-			if !needsEscape(b) {
-				i++
-
-				continue
-			}
-
 			dst = append(dst, s[start:i]...)
 			dst = appendEscapedASCII(dst, b)
 			i++
@@ -56,10 +63,41 @@ func AppendString(dst []byte, s string) []byte {
 	return append(dst, '"')
 }
 
-// needsEscape reports whether the ASCII byte b is escaped: control characters, the quote, the
+// plainByte marks the bytes copied as they are: ASCII other than control characters, the quote, the
 // backslash, and the HTML characters encoding/json escapes by default.
-func needsEscape(b byte) bool {
-	return b < ' ' || b == '"' || b == '\\' || b == '<' || b == '>' || b == '&'
+//
+//nolint:gochecknoglobals // a constant lookup table
+var plainByte = func() (t [256]bool) {
+	for b := ' '; b < utf8.RuneSelf; b++ {
+		t[b] = b != '"' && b != '\\' && b != '<' && b != '>' && b != '&'
+	}
+
+	return t
+}()
+
+const (
+	wordSize = 8
+	lowBits  = 0x0101010101010101 // the lowest bit of every byte of a word
+	highBits = 0x8080808080808080 // the highest bit of every byte of a word
+)
+
+// load8 returns the 8 bytes of s from i as one word.
+func load8(s string, i int) uint64 {
+	s = s[i : i+wordSize]
+
+	return uint64(s[0]) | uint64(s[1])<<8 | uint64(s[2])<<16 | uint64(s[3])<<24 |
+		uint64(s[4])<<32 | uint64(s[5])<<40 | uint64(s[6])<<48 | uint64(s[7])<<56
+}
+
+// plain8 reports whether all 8 bytes of w are in plainByte. For n up to 128, (x-lowBits*n)&^x has a
+// high bit set exactly when some byte of x is below n, and x^(lowBits*c) has a zero byte exactly when
+// some byte of x equals c.
+func plain8(w uint64) bool {
+	below := func(x, n uint64) uint64 { return (x - lowBits*n) &^ x }
+	equal := func(c uint64) uint64 { return below(w^(lowBits*c), 1) }
+
+	// w itself has a high bit set for every byte that is not ASCII.
+	return (w|below(w, ' ')|equal('"')|equal('\\')|equal('<')|equal('>')|equal('&'))&highBits == 0
 }
 
 func appendEscapedASCII(dst []byte, b byte) []byte {

@@ -3,6 +3,7 @@ package jsonenc
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 	"unicode/utf8"
 
@@ -29,6 +30,40 @@ func TestAppendString_MatchesEncodingJSON(t *testing.T) {
 
 	for _, s := range tests {
 		assert.Equal(t, stdString(t, s), string(AppendString(nil, s)), "input %q", s)
+	}
+}
+
+// TestAppendString_EveryByteAtEveryOffset moves each ASCII byte and each kind of multi-byte rune
+// across the 8-byte words AppendString checks at once.
+func TestAppendString_EveryByteAtEveryOffset(t *testing.T) {
+	const length = 24
+
+	multiByte := []string{"é", "日", "\U0001F600", "\u2028", "\u2029", "\ufffd"}
+	specials := append(make([]string, 0, len(multiByte)+utf8.RuneSelf), multiByte...)
+
+	for b := range utf8.RuneSelf {
+		specials = append(specials, string(rune(b)))
+	}
+
+	for _, special := range specials {
+		for pos := range length {
+			s := strings.Repeat("a", pos) + special + strings.Repeat("~", length-pos)
+
+			assert.Equal(t, stdString(t, s), string(AppendString(nil, s)), "input %q", s)
+		}
+	}
+}
+
+// TestPlain8_AgreesWithTable checks the word test against the byte table for every byte value in
+// every position of the word.
+func TestPlain8_AgreesWithTable(t *testing.T) {
+	for v := range 256 {
+		for pos := range 8 {
+			word := []byte("aaaaaaaa")
+			word[pos] = byte(v)
+
+			assert.Equal(t, plainByte[v], plain8(load8(string(word), 0)), "byte %#x at %d", v, pos)
+		}
 	}
 }
 
