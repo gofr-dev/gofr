@@ -13,6 +13,7 @@ import (
 	"cloud.google.com/go/pubsub/pstest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/goleak"
 	"go.uber.org/mock/gomock"
 	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
@@ -1666,6 +1667,22 @@ func TestConnect(t *testing.T) {
 			assert.Contains(t, stdout+stderr, tc.expLog)
 		})
 	}
+}
+
+// A failed connect is retried, so each attempt must close the client it created.
+func TestConnect_FailureClosesClient(t *testing.T) {
+	srv := newTestServer(t, pstest.WithErrorInjection("ListTopics", codes.PermissionDenied, "denied"))
+	t.Setenv("PUBSUB_EMULATOR_HOST", srv.Addr)
+
+	running := goleak.IgnoreCurrent()
+
+	client, err := connect(Config{ProjectID: "test-project", SubscriptionName: "sub"},
+		logging.NewMockLogger(logging.FATAL))
+
+	require.Nil(t, client)
+	require.Equal(t, codes.PermissionDenied, grpcstatus.Code(err))
+
+	goleak.VerifyNone(t, running)
 }
 
 // closeClient closes a pubsub client created by the code under test, if any.
