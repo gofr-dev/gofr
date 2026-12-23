@@ -137,6 +137,12 @@ func (c *Client) SubscribeWithHandler(ctx context.Context, subject string, handl
 
 	// Create a new context for this subscription
 	subCtx, cancel := context.WithCancel(ctx)
+
+	// New leaves the map nil, so create it on first use (guarded by subMutex).
+	if c.subscriptions == nil {
+		c.subscriptions = make(map[string]context.CancelFunc)
+	}
+
 	c.subscriptions[subject] = cancel
 
 	go func() {
@@ -157,6 +163,16 @@ func (c *Client) cancelExistingSubscription(subject string) {
 
 // Close closes the Client.
 func (c *Client) Close(ctx context.Context) error {
+	// Stop the SubscribeWithHandler goroutines so they stop when the client closes.
+	c.subMutex.Lock()
+
+	for _, cancel := range c.subscriptions {
+		cancel()
+	}
+
+	c.subscriptions = nil
+	c.subMutex.Unlock()
+
 	c.subManager.Close()
 
 	if c.connManager != nil {
