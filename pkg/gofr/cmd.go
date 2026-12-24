@@ -3,6 +3,7 @@ package gofr
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	cmd2 "gofr.dev/pkg/gofr/cmd"
@@ -128,15 +129,24 @@ func (cmd *cmd) handler(path string) *route {
 	// Trim leading dashes
 	path = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(path, "--"), "-"))
 
-	// Iterate over the routes to find a matching handler
-	for _, r := range cmd.routes {
-		if strings.HasPrefix(path, r.pattern) {
-			return &r
+	words := strings.Fields(path)
+	longest := -1
+
+	var matched *route
+
+	// Compare whole words, so "helloworld" does not run "hello", and keep the longest match,
+	// so "user add" does not run "user".
+	for i := range cmd.routes {
+		pattern := strings.Fields(cmd.routes[i].pattern)
+
+		if len(pattern) > longest && len(pattern) <= len(words) && slices.Equal(pattern, words[:len(pattern)]) {
+			matched = &cmd.routes[i]
+			longest = len(pattern)
 		}
 	}
 
-	// Return nil if no handler matches
-	return nil
+	// matched is nil if no handler matches
+	return matched
 }
 
 // AddDescription adds the description text for a specified subcommand.

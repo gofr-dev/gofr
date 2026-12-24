@@ -51,7 +51,7 @@ func main() {
 ## Key GoFr CLI Methods
 
 - **`gofr.NewCMD()`**: Initialize a CLI application
-- **`app.SubCommand(name, handler, options...)`**: Add a subcommand
+- **`app.SubCommand(name, handler, options...)`**: Add a subcommand. The name can have more than one word, such as `user add`. Names are matched by whole words, and the longest matching name runs, whatever the order of registration: `user add bob` runs `user add`, not `user`
 - **`gofr.AddDescription(desc)`**: Add help description
 - **`gofr.AddHelp(help)`**: Add detailed help text
 - **`ctx.Param(name)`**: Get command parameters

@@ -352,6 +352,50 @@ func Test_Run_handler_help(t *testing.T) {
 	assert.Equal(t, "this a helper string for hello sub command\n", out)
 }
 
+func Test_Run_MatchesLongestCommandByWholeWords(t *testing.T) {
+	testCases := []struct {
+		desc     string
+		patterns []string
+		args     []string
+		want     []string
+	}{
+		{"shorter command registered first", []string{"user", "user add"}, []string{"user", "add"}, []string{"user add"}},
+		{"longer command registered first", []string{"user add", "user"}, []string{"user", "add"}, []string{"user add"}},
+		{"shorter command alone", []string{"user", "user add"}, []string{"user"}, []string{"user"}},
+		{"flag between the words", []string{"user", "user add"}, []string{"user", "-v", "add"}, []string{"user add"}},
+		{"empty argument between the words", []string{"user", "user add"}, []string{"user", " ", "add"}, []string{"user add"}},
+		{"extra word after the command", []string{"user", "user add"}, []string{"user", "add", "bob"}, []string{"user add"}},
+		{"extra word after the shorter command", []string{"user", "user add"}, []string{"user", "bob"}, []string{"user"}},
+		{"extra word starting with a command word", []string{"user", "user add"}, []string{"user", "address"}, []string{"user"}},
+		{"word starting with a command", []string{"hello"}, []string{"helloworld"}, nil},
+		{"only the first word of a command", []string{"user add"}, []string{"user"}, nil},
+		{"same command registered twice runs the first", []string{"user", "user "}, []string{"user"}, []string{"user"}},
+		{"empty command runs when no other matches", []string{"", "user"}, []string{"other"}, []string{""}},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			os.Args = append([]string{""}, tc.args...)
+
+			c := cmd{}
+
+			var called []string
+
+			for _, pattern := range tc.patterns {
+				c.addRoute(pattern, func(*Context) (any, error) {
+					called = append(called, pattern)
+
+					return nil, nil
+				})
+			}
+
+			c.Run(container.NewContainer(config.NewEnvFile("", logging.NewMockLogger(logging.DEBUG))))
+
+			assert.Equal(t, tc.want, called)
+		})
+	}
+}
+
 // Test_Run_ReturnsErroredTrueOnHandlerError asserts cmd.Run reports failure when the
 // handler returns an error, which is what App.runCMD uses to set a non-zero exit code.
 func Test_Run_ReturnsErroredTrueOnHandlerError(t *testing.T) {
