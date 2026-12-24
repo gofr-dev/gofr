@@ -13,11 +13,13 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/term"
 
+	"gofr.dev/pkg/gofr/internal/requestlog"
 	"gofr.dev/pkg/gofr/testutil"
 )
 
@@ -1079,4 +1081,132 @@ func TestLogger_CloseWithoutFile(t *testing.T) {
 			assert.Equal(t, tc.expErr, closer.Close())
 		})
 	}
+}
+
+// fakeRequestLog stands in for middleware.RequestLog, which this package cannot import.
+type fakeRequestLog struct {
+	URI      string `json:"uri,omitempty"`
+	Response int    `json:"response,omitempty"`
+}
+
+func (r *fakeRequestLog) AppendJSON(b []byte) ([]byte, bool) {
+	if !utf8.ValidString(r.URI) {
+		return b, false
+	}
+
+	j, err := json.Marshal(r)
+
+	return append(b, j...), err == nil
+}
+
+// useFakeEncoder installs the encoder hook for fakeRequestLog and counts the entries it was asked for.
+func useFakeEncoder(t *testing.T) *int {
+	t.Helper()
+
+	calls := new(int)
+	prev := requestlog.EncoderFor
+	requestlog.EncoderFor = func(msg any) (requestlog.Encoder, bool) {
+		rl, ok := msg.(*fakeRequestLog)
+		if ok {
+			*calls++
+		}
+
+		return rl, ok
+	}
+
+	t.Cleanup(func() { requestlog.EncoderFor = prev })
+
+	return calls
+}
+
+// Test_WriteAppended_MatchesEncodeJSON pins the hand-assembled envelope to the line encodeJSON writes
+// for the same entry: level names, time zones and fractional seconds, the version, the newline.
+func Test_WriteAppended_MatchesEncodeJSON(t *testing.T) {
+	zones := []*time.Location{time.UTC, time.FixedZone("UTC+5:30", 5*3600+30*60), time.FixedZone("UTC-3:30", -(3*3600 + 30*60))}
+	times := []time.Time{
+		time.Date(2024, 3, 1, 12, 34, 56, 0, time.UTC),
+		time.Date(2024, 3, 1, 12, 34, 56, 123456789, time.UTC),
+		time.Date(2024, 3, 1, 12, 34, 56, 120000000, time.UTC),
+		time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(9999, 12, 30, 23, 59, 59, 999999999, time.UTC),
+	}
+
+	for _, level := range []Level{DEBUG, INFO, NOTICE, WARN, ERROR, FATAL, Level(0), Level(99)} {
+		for _, tm := range times {
+			for _, z := range zones {
+				msg := &fakeRequestLog{URI: "/a?<&>\u2028", Response: 200}
+				entry := &logEntry{Level: level, Time: tm.In(z), GofrVersion: "v1.2.3-<&>", Message: msg}
+
+				var want, got bytes.Buffer
+
+				(&logger{}).encodeJSON(entry, &want)
+
+				assert.True(t, appendableTime(entry.Time))
+				assert.True(t, writeAppended(&got, entry, msg))
+				assert.Equal(t, want.String(), got.String(), "level %d time %s", level, entry.Time)
+			}
+		}
+	}
+}
+
+// Test_WriteAppended_DeclinesInvalidUTF8 pins that a request log with invalid UTF-8 writes nothing
+// on the appended path, leaving the line to encodeJSON.
+func Test_WriteAppended_DeclinesInvalidUTF8(t *testing.T) {
+	var got bytes.Buffer
+
+	entry := &logEntry{Level: INFO, Time: time.Now(), GofrVersion: "v1"}
+
+	assert.False(t, writeAppended(&got, entry, &fakeRequestLog{URI: "/\xff"}))
+	assert.Empty(t, got.String())
+}
+
+func Test_AppendableTime_RejectsWhatMarshalJSONRejects(t *testing.T) {
+	for _, tm := range []time.Time{
+		time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(-1, 1, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2024, 1, 1, 0, 0, 0, 0, time.FixedZone("far", 24*3600)),
+		time.Date(2024, 1, 1, 0, 0, 0, 0, time.FixedZone("far-west", -24*3600)),
+	} {
+		_, err := tm.MarshalJSON()
+
+		require.Error(t, err)
+		assert.False(t, appendableTime(tm), "%s", tm)
+	}
+}
+
+// Test_LogEntry_RequestLogTakesAppendedPathAndFallsBack checks LogEntry writes a request log through
+// the hand-written path, a request log with invalid UTF-8 and any other message through encoding/json,
+// each as one JSON object per line.
+func Test_LogEntry_RequestLogTakesAppendedPathAndFallsBack(t *testing.T) {
+	calls := useFakeEncoder(t)
+	buf := &bytes.Buffer{}
+	l := newBufLogger(buf)
+
+	l.LogEntry(&fakeRequestLog{URI: "/x", Response: 201})
+
+	assert.Equal(t, 1, *calls)
+
+	var viaAppender wireLog
+
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &viaAppender))
+	assert.Equal(t, "INFO", viaAppender.Level)
+	assert.Equal(t, map[string]any{"uri": "/x", "response": float64(201)}, viaAppender.Message)
+	assert.Equal(t, byte('\n'), buf.Bytes()[buf.Len()-1])
+
+	buf.Reset()
+	l.LogEntry(&fakeRequestLog{URI: "/\xff", Response: 200})
+
+	var invalid wireLog
+
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &invalid))
+	assert.Equal(t, map[string]any{"uri": "/\ufffd", "response": float64(200)}, invalid.Message)
+	assert.Equal(t, byte('\n'), buf.Bytes()[buf.Len()-1])
+
+	buf.Reset()
+	l.LogEntry(map[string]any{"k": "v"})
+
+	var generic wireLog
+
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &generic))
+	assert.Equal(t, map[string]any{"k": "v"}, generic.Message)
 }

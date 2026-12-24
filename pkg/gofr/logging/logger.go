@@ -5,11 +5,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/term"
 
+	"gofr.dev/pkg/gofr/internal/jsonenc"
+	"gofr.dev/pkg/gofr/internal/requestlog"
 	"gofr.dev/pkg/gofr/version"
 )
 
@@ -226,8 +230,96 @@ func (l *logger) logEntry(level Level, msg any) {
 		return
 	}
 
+	if rl, ok := requestLogEncoder(msg); ok && appendableTime(entry.Time) && utf8.ValidString(entry.GofrVersion) {
+		if writeAppended(out, &entry, rl) {
+			return
+		}
+	}
+
 	l.encodeJSON(&entry, out)
 }
+
+// requestLogEncoder returns the hand-written encoder for msg when msg is a request log. The hook is nil
+// in a program that does not import the middleware package, which then has no request logs.
+func requestLogEncoder(msg any) (requestlog.Encoder, bool) {
+	if requestlog.EncoderFor == nil {
+		return nil, false
+	}
+
+	return requestlog.EncoderFor(msg)
+}
+
+// lineBufPool holds the buffers request log lines are assembled in, so a line costs no allocation.
+//
+//nolint:gochecknoglobals // a pool is process-wide by nature
+var lineBufPool = sync.Pool{New: func() any {
+	b := make([]byte, 0, lineBufSize)
+
+	return &b
+}}
+
+const lineBufSize = 512
+
+// appendableTime reports whether t encodes through AppendFormat(RFC3339Nano) exactly as
+// time.Time.MarshalJSON does. MarshalJSON fails (and the line is then not written) for a year outside
+// 0..9999 and for a zone offset of 24 hours or more either way; such a time takes the reflective path
+// so the behavior stays identical. An offset that is not a whole number of minutes is fine: both
+// paths truncate it to minutes.
+func appendableTime(t time.Time) bool {
+	const secondsPerDay = 24 * 60 * 60
+
+	if y := t.Year(); y < 0 || y > 9999 {
+		return false
+	}
+
+	_, offset := t.Zone()
+
+	return -secondsPerDay < offset && offset < secondsPerDay
+}
+
+// writeAppended writes the same bytes encodeJSON writes for entry, assembled by hand in a pooled
+// buffer and sent with one Write. Field order and escaping mirror logEntry's struct tags; TraceID is
+// never set on this path (omitempty), so it is not written. It writes nothing and returns false when a
+// string in the line is not valid UTF-8; the caller then uses encodeJSON.
+func writeAppended(out io.Writer, entry *logEntry, msg requestlog.Encoder) bool {
+	bp, _ := lineBufPool.Get().(*[]byte)
+
+	b := (*bp)[:0]
+	b = append(b, `{"level":`...)
+	b = jsonenc.AppendString(b, entry.Level.String())
+	b = append(b, `,"time":"`...)
+	b = entry.Time.AppendFormat(b, time.RFC3339Nano)
+	b = append(b, `","message":`...)
+
+	b, ok := msg.AppendJSON(b)
+	if !ok {
+		*bp = b
+
+		lineBufPool.Put(bp)
+
+		return false
+	}
+
+	b = append(b, `,"gofrVersion":`...)
+	b = jsonenc.AppendString(b, entry.GofrVersion)
+	b = append(b, "}\n"...)
+
+	_, _ = out.Write(b)
+
+	// A line far larger than usual (a huge user agent, say) is not kept: pooling its buffer would pin
+	// that memory for the life of the process.
+	if cap(b) > maxPooledLineBuf {
+		return true
+	}
+
+	*bp = b
+
+	lineBufPool.Put(bp)
+
+	return true
+}
+
+const maxPooledLineBuf = 64 << 10
 
 func (l *logger) Logf(format string, args ...any) {
 	l.logf(INFO, format, args...)
