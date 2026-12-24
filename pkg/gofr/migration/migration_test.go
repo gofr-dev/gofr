@@ -1388,7 +1388,7 @@ func Test_runMigrations_PanicInUP_RollsBackAndStops(t *testing.T) {
 			mockContainer.Logger = logging.NewMockLogger(logging.DEBUG)
 
 			panicked = runRecovering(func() {
-				runMigrations(t.Context(), mockContainer, mockMigrator, &Datasource{}, migrationMap, []int64{1, 2}, 0)
+				runMigrations(t.Context(), mockContainer, mockMigrator, &Datasource{}, migrationMap, []int64{1, 2}, 0, "owner")
 			})
 		})
 	})
