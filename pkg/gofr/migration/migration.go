@@ -3,7 +3,9 @@ package migration
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
+	"runtime/debug"
 	"sort"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 var (
 	errLockAcquisitionFailed = errors.New("failed to acquire migration lock")
 	errLockReleaseFailed     = errors.New("failed to release migration lock")
+	errMigrationPanicked     = errors.New("migration panicked")
 )
 
 const (
@@ -214,6 +217,25 @@ func reportSkippedMigrations(c *container.Container, keys []int64, applied map[i
 		"Give them a key above %v.", skipped, last, last)
 }
 
+// runUP turns a panic in up into an error, so runMigrations rolls back and stops as it does for a returned error.
+func runUP(c *container.Container, up MigrateFunc, ds *Datasource) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			c.Errorf("migration panicked: %v\n%s", r, debug.Stack())
+
+			if rErr, ok := r.(error); ok {
+				err = fmt.Errorf("%w: %w", errMigrationPanicked, rErr)
+
+				return
+			}
+
+			err = fmt.Errorf("%w: %v", errMigrationPanicked, r)
+		}
+	}()
+
+	return up(*ds)
+}
+
 func runMigrations(ctx context.Context, c *container.Container, mg migrator, ds *Datasource, migrationsMap map[int64]Migrate,
 	keys []int64, lastMigration int64, ownerID string) {
 	for _, currentMigration := range keys {
@@ -268,7 +290,7 @@ func runMigrations(ctx context.Context, c *container.Container, mg migrator, ds 
 		migrationInfo.StartTime = time.Now().UTC()
 		migrationInfo.MigrationNumber = currentMigration
 
-		err = migrationsMap[currentMigration].UP(*ds)
+		err = runUP(c, migrationsMap[currentMigration].UP, ds)
 
 		// Record which datasources were used so commitMigration only
 		// writes migration records to the databases that were touched.
