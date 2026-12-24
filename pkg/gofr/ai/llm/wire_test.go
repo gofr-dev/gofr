@@ -222,7 +222,7 @@ func TestToWireMessages(t *testing.T) {
 				{ID: "call-1", Name: "get_user", Args: json.RawMessage(`{"id":1}`)},
 				{ID: "call-2", Name: "list_users"},
 			}}},
-			exp: []wireMessage{{Role: "assistant", ToolCalls: []wireRequestTool{
+			exp: []wireMessage{{Role: "assistant", Content: "", ToolCalls: []wireRequestTool{
 				{ID: "call-1", Type: functionType, Function: wireRequestFunc{Name: "get_user", Arguments: `{"id":1}`}},
 				{ID: "call-2", Type: functionType, Function: wireRequestFunc{Name: "list_users"}},
 			}}},
