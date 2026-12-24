@@ -75,8 +75,9 @@ func rootSampler(ratio float64) sdktrace.Sampler {
 	return healthCheckSampler{sdktrace.TraceIDRatioBased(ratio)}
 }
 
-// healthCheckSampler drops the root span of a request to GoFr's own health endpoints. Kubernetes
-// probes send no trace headers, so each one would otherwise start a trace that nobody reads.
+// healthCheckSampler drops the root span of a request to GoFr's own health endpoints, and of a
+// check GoFr marked with untraced.Skip. Kubernetes probes send no trace headers, so each one would
+// otherwise start a trace that nobody reads.
 //
 // It wraps only the root sampler: under ParentBased the spans below a dropped root (one per
 // registered HTTP service on the health endpoint) are dropped with it, and a request that arrives
@@ -88,6 +89,10 @@ type healthCheckSampler struct {
 
 //nolint:gocritic // the SDK's Sampler interface passes SamplingParameters by value.
 func (s healthCheckSampler) ShouldSample(p sdktrace.SamplingParameters) sdktrace.SamplingResult {
+	if untraced.Skipped(p.ParentContext) {
+		return sdktrace.SamplingResult{Decision: sdktrace.Drop}
+	}
+
 	for i := range p.Attributes {
 		if p.Attributes[i].Key == "http.route" && isHealthRoute(p.Attributes[i].Value.AsString()) {
 			return sdktrace.SamplingResult{Decision: sdktrace.Drop}

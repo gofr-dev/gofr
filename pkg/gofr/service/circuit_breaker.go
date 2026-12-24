@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"gofr.dev/pkg/gofr/internal/untraced"
 )
 
 // circuitBreaker states.
@@ -141,7 +143,7 @@ func (cb *circuitBreaker) startHealthChecks() {
 	for range ticker.C {
 		if cb.isOpen() {
 			go func() {
-				if cb.healthCheck(context.TODO()) {
+				if cb.healthCheck(untraced.Skip(context.TODO())) {
 					cb.mu.Lock()
 					defer cb.mu.Unlock()
 
@@ -245,7 +247,7 @@ func (cb *circuitBreaker) tryCircuitRecovery() bool {
 		cb.lastChecked = time.Now()
 		cb.mu.Unlock()
 
-		if cb.healthCheck(context.TODO()) {
+		if cb.healthCheck(untraced.Skip(context.TODO())) {
 			cb.mu.Lock()
 			defer cb.mu.Unlock()
 

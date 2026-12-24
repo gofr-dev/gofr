@@ -87,3 +87,13 @@ func (p Propagator) Inject(ctx context.Context, carrier propagation.TextMapCarri
 
 	p.TextMapPropagator.Inject(ctx, carrier)
 }
+
+type skipKey struct{}
+
+// Skip marks ctx so that a trace which would start below it is not recorded. It is for the calls
+// GoFr makes to check health, which have no request to belong to and would otherwise each start a
+// trace of their own.
+func Skip(ctx context.Context) context.Context { return context.WithValue(ctx, skipKey{}, true) }
+
+// Skipped reports whether ctx was marked by Skip.
+func Skipped(ctx context.Context) bool { return ctx != nil && ctx.Value(skipKey{}) != nil }

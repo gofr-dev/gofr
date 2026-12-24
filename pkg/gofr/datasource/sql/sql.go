@@ -18,6 +18,7 @@ import (
 
 	"gofr.dev/pkg/gofr/config"
 	"gofr.dev/pkg/gofr/datasource"
+	"gofr.dev/pkg/gofr/internal/untraced"
 )
 
 const (
@@ -374,6 +375,9 @@ func retryConnection(ctx context.Context, database *DB) {
 	const connRetryFrequencyInSeconds = 10
 
 	retryDuration := connRetryFrequencyInSeconds * time.Second
+
+	// The pings below check the health of the connection. They belong to no request.
+	ctx = untraced.Skip(ctx)
 
 	for {
 		select {

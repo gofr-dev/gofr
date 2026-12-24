@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"gofr.dev/pkg/gofr/datasource"
+	"gofr.dev/pkg/gofr/internal/untraced"
 )
 
 type DBStats struct {
@@ -36,7 +37,7 @@ func (d *DB) HealthCheck() *datasource.Health {
 		return &h
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(untraced.Skip(context.Background()), time.Second)
 	defer cancel()
 
 	err := d.PingContext(ctx)
