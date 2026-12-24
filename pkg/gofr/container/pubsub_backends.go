@@ -133,6 +133,7 @@ func (c *Container) kafkaConfigFromEnv(conf config.Config) *kafka.Config {
 	}
 
 	return &kafka.Config{
+		KeyFields:        conf.Get("PUBSUB_KEY_FIELDS"),
 		Brokers:          strings.Split(conf.Get("PUBSUB_BROKER"), ","),
 		Partition:        partition,
 		ConsumerGroupID:  conf.Get("CONSUMER_ID"),
