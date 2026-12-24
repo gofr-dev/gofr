@@ -49,14 +49,16 @@ type messageHandler func(context.Context, jetstream.Msg) error
 
 // Connect establishes a connection to NATS and sets up jStream.
 func (c *Client) Connect() error {
-	c.logger.Debugf("connecting to NATS server at %v", c.Config.Server)
+	server := redactServerURL(c.Config.Server)
+
+	c.logger.Debugf("connecting to NATS server at %v", server)
 
 	if err := validateAndPrepare(c.Config, c.logger); err != nil {
 		return err
 	}
 
 	if err := c.establishConnection(); err != nil {
-		c.logger.Errorf("failed to connect to NATS server at %v: %v", c.Config.Server, err)
+		c.logger.Errorf("failed to connect to NATS server at %v: %v", server, redactServerError(err, c.Config.Server))
 
 		go c.retryConnect()
 

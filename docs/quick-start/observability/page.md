@@ -204,7 +204,7 @@ GoFr publishes metrics to port: _2121_ on _/metrics_ endpoint in Prometheus form
 
 - app_file_stats
 - histogram
-- Response time of file-store operations in microseconds, labeled by `type` (the operation), `provider` and `status` (`SUCCESS`, `ERROR`, or `NOT_FOUND` when the object does not exist)
+- Response time of file-store operations in microseconds, labeled by `type` (the operation), `provider` (the store, such as `GCS`, `Azure` or `FTP`, also for reads and writes on an open file) and `status` (`SUCCESS`, `ERROR`, or `NOT_FOUND` when the object does not exist)
 
 ---
 
@@ -371,7 +371,9 @@ Static files are recorded under their own path until each process has seen 500 d
 METRICS_UNMATCHED_LIMIT=0
 ```
 
-A route registered at `/` is a registered route and keeps its own series, with an empty `path` label.
+A route registered at `/` is a registered route and keeps its own series, with an empty `path` label. So does a
+route registered with a path template, such as `/reports/{id}` serving `/reports/1.pdf`: its label is the template
+whatever the file extension.
 
 ### Example Dashboard
 
