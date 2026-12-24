@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync"
 	"time"
 
 	"github.com/gocql/gocql"
@@ -30,7 +31,17 @@ type cassandra struct {
 	clusterConfig clusterConfig
 	session       session
 	query         query
-	batches       map[string]batch
+	// batchMu guards the batches map only. Each entry carries its own lock for the batch it holds.
+	// It does not guard the session, which is safe for concurrent use.
+	batchMu sync.Mutex
+	batches map[string]*namedBatch
+}
+
+// namedBatch is one entry of the batches map. Its lock serializes the appends and the runs of that
+// batch, so different names never wait on each other.
+type namedBatch struct {
+	mu sync.Mutex
+	b  batch
 }
 
 type Client struct {
@@ -236,19 +247,38 @@ func (c *Client) ExecCASWithCtx(ctx context.Context, dest any, stmt string, valu
 	return applied, err
 }
 
+// NewBatchWithCtx creates a named batch of the given type, replacing any batch of the same name.
+// Names are shared by every caller of the client, so use a name that is unique to each in-flight batch.
 func (c *Client) NewBatchWithCtx(_ context.Context, name string, batchType int) error {
 	gocqlBatchType, ok := toGocqlBatchType(batchType)
 	if !ok {
 		return errUnsupportedBatchType
 	}
 
-	if len(c.cassandra.batches) == 0 {
-		c.cassandra.batches = make(map[string]batch)
+	// the session call stays outside the lock, so the lock only covers map access.
+	b := c.cassandra.session.newBatch(gocqlBatchType)
+
+	c.cassandra.batchMu.Lock()
+	defer c.cassandra.batchMu.Unlock()
+
+	if c.cassandra.batches == nil {
+		c.cassandra.batches = make(map[string]*namedBatch)
 	}
 
-	c.cassandra.batches[name] = c.cassandra.session.newBatch(gocqlBatchType)
+	c.cassandra.batches[name] = &namedBatch{b: b}
 
 	return nil
+}
+
+// lookupBatch returns the named batch without removing it, so a batch stays on the client
+// after it runs, as it always has.
+func (c *cassandra) lookupBatch(name string) (*namedBatch, bool) {
+	c.batchMu.Lock()
+	defer c.batchMu.Unlock()
+
+	nb, ok := c.batches[name]
+
+	return nb, ok
 }
 
 // toGocqlBatchType maps one of the package's batch type constants to its gocql.BatchType,
@@ -377,7 +407,11 @@ func (c *Client) sendOperationStats(ql *QueryLog, startTime time.Time, method st
 	c.metrics.RecordHistogram(context.Background(), "app_cassandra_stats", float64(duration), "hostname", c.config.Hosts,
 		"keyspace", c.config.Keyspace)
 
-	c.cassandra.query = nil
+	// nothing in production ever sets query, so this write is skipped; an unconditional write here
+	// would be a data race between concurrent requests that share the client.
+	if c.cassandra.query != nil {
+		c.cassandra.query = nil
+	}
 }
 
 type Health struct {
