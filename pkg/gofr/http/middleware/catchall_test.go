@@ -76,8 +76,8 @@ func TestUnmatchedRouteLabelMatchesRBAC(t *testing.T) {
 }
 
 // TestTracer_CatchAllIsNotARouteAtRoot is gofr#4457: the catch-all and a route at "/" share the
-// template "/", so http.route must come from which route matched, not from the template. The span
-// name is the requested path for all of them.
+// template "/", so the span name and http.route must come from which route matched, not from
+// the template.
 func TestTracer_CatchAllIsNotARouteAtRoot(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -88,10 +88,10 @@ func TestTracer_CatchAllIsNotARouteAtRoot(t *testing.T) {
 		wantRoute string
 	}{
 		{"route at / keeps its template", withRootRoute, "/", http.StatusOK, "GET /", "/"},
-		{"templated route is unaffected", withRootRoute, "/users/42", http.StatusOK, "GET /users/42", "/users/{id}"},
+		{"templated route is unaffected", withRootRoute, "/users/42", http.StatusOK, "GET /users/{id}", "/users/{id}"},
 		{"catch-all reports unmatched", withRootRoute, "/nowhere", http.StatusNotFound,
-			"GET /nowhere", unmatchedRouteLabelLiteral},
-		{"static directory at / keeps its template", withStaticRoot, "/readme", http.StatusOK, "GET /readme", "/"},
+			"GET " + unmatchedRouteLabelLiteral, unmatchedRouteLabelLiteral},
+		{"static directory at / keeps its template", withStaticRoot, "/readme", http.StatusOK, "GET /", "/"},
 	}
 
 	for _, matcher := range []string{gofrHTTP.MatcherMux, gofrHTTP.MatcherTrie} {
