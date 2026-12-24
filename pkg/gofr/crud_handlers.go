@@ -307,9 +307,35 @@ func (e *entity) Update(c *Context) (any, error) {
 
 	stmt := sql.UpdateByQuery(c.SQL.Dialect(), e.tableName, fieldNames[1:], e.primaryKey)
 
-	_, err = c.SQL.ExecContext(c, stmt, append(fieldValues[1:], id)...)
+	result, err := c.SQL.ExecContext(c, stmt, append(fieldValues[1:], id)...)
 	if err != nil {
 		return nil, err
+	}
+
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+
+	// MySQL reports changed rows rather than matched rows, so 0 also means "values already current".
+	// Look the row up to tell a missing id (404) from an unchanged one.
+	if rowsAffected == 0 {
+		query := sql.SelectByQuery(c.SQL.Dialect(), e.tableName, e.primaryKey)
+
+		rows, err := c.SQL.QueryContext(c, query, id)
+		if err != nil {
+			return nil, err
+		}
+
+		defer rows.Close()
+
+		if !rows.Next() {
+			if err := rows.Err(); err != nil {
+				return nil, err
+			}
+
+			return nil, gofrHTTP.ErrorEntityNotFound{Name: e.primaryKey, Value: id}
+		}
 	}
 
 	return fmt.Sprintf("%s successfully updated with id: %s", e.name, id), nil
