@@ -9,6 +9,7 @@ import (
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
+	"gofr.dev/pkg/gofr/internal/untraced"
 	"gofr.dev/pkg/gofr/logging"
 	"gofr.dev/pkg/gofr/traces/exporters"
 )
@@ -29,9 +30,9 @@ func (a *App) initTracer() {
 	// default OTel propagator by its empty Fields() — every user-configured
 	// propagator advertises at least one header field.
 	if existing := otel.GetTextMapPropagator(); len(existing.Fields()) == 0 {
-		otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
+		otel.SetTextMapPropagator(untraced.Propagator{TextMapPropagator: propagation.NewCompositeTextMapPropagator(
 			propagation.TraceContext{}, propagation.Baggage{},
-		))
+		)})
 	} else {
 		a.container.Logger.Warnf(
 			"custom OTel TextMap propagator already installed (fields=%v); GoFr will not override it",

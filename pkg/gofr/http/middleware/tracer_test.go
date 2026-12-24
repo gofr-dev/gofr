@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -26,6 +25,7 @@ import (
 	"go.opentelemetry.io/otel/trace/noop"
 
 	gofrHTTP "gofr.dev/pkg/gofr/http"
+	"gofr.dev/pkg/gofr/internal/headercarrier"
 	"gofr.dev/pkg/gofr/version"
 )
 
@@ -272,9 +272,8 @@ func TestTracePropagation_BaggageRoundTrip(t *testing.T) {
 // (http.method, http.status_code) breaks downstream dashboards built
 // against the current semconv and must fail this test.
 //
-// We also assert the span name follows the OTel HTTP convention
-// "METHOD /route-template" (was the static "gofr-router" before this
-// stack removed the otelhttp.NewHandler wrap).
+// We also assert the span is named after the requested path while http.route
+// keeps the route template.
 func TestTracer_EmitsOTelHTTPSemconvAttributes(t *testing.T) {
 	rec := tracetest.NewSpanRecorder()
 	tp := trace.NewTracerProvider(trace.WithSpanProcessor(rec))
@@ -295,10 +294,7 @@ func TestTracer_EmitsOTelHTTPSemconvAttributes(t *testing.T) {
 
 	got := spans[0]
 
-	// Span name must follow "METHOD /route-template" semconv guidance —
-	// concrete URL (/users/42) would explode cardinality.
-	assert.Equal(t, "GET /users/{id}", got.Name(),
-		"span name must follow OTel HTTP semconv 'METHOD /route'")
+	assert.Equal(t, "GET /users/42", got.Name(), "span name must show the requested path")
 
 	attrs := make(map[attribute.Key]attribute.Value, len(got.Attributes()))
 	for _, kv := range got.Attributes() {
@@ -322,7 +318,7 @@ func TestTracer_EmitsOTelHTTPSemconvAttributes(t *testing.T) {
 	assert.Equal(t, int64(http.StatusCreated), attrs[attribute.Key("http.response.status_code")].AsInt64())
 }
 
-// TestBuildSpanName pins the OTel HTTP semconv span-name format. The
+// TestBuildSpanName pins the span-name format. The
 // construction changes; the content must not.
 func TestBuildSpanName(t *testing.T) {
 	tests := []struct {
@@ -366,7 +362,7 @@ func TestBuildSpanNameAllocs(t *testing.T) {
 }
 
 // TestTracerSpanNameEndToEnd proves the span actually emitted through the
-// middleware still carries the route-template name, not a concrete path.
+// middleware carries the requested path, and http.route the template.
 func TestTracerSpanNameEndToEnd(t *testing.T) {
 	exporter := tracetest.NewInMemoryExporter()
 	otel.SetTracerProvider(trace.NewTracerProvider(trace.WithSyncer(exporter)))
@@ -381,7 +377,7 @@ func TestTracerSpanNameEndToEnd(t *testing.T) {
 
 	spans := exporter.GetSpans()
 	require.Len(t, spans, 1)
-	require.Equal(t, "GET /users/{id}", spans[0].Name)
+	require.Equal(t, "GET /users/42", spans[0].Name)
 
 	var route string
 
@@ -631,7 +627,7 @@ func TestHeaderCarrierMatchesHeaderCarrier(t *testing.T) {
 	h.Set("Baggage", "k=v")
 	h.Set("X-Custom-Propagator", "custom")
 
-	ours := headerCarrier(h)
+	ours := headercarrier.Carrier(h)
 	theirs := propagation.HeaderCarrier(h)
 
 	for _, key := range []string{"traceparent", "tracestate", "baggage", "X-Custom-Propagator", "absent"} {
@@ -749,7 +745,7 @@ func BenchmarkTracer_Recording(b *testing.B) {
 // TestHeaderCarrierIsAFaithfulValuesGetter is the regression test for silent
 // baggage loss.
 //
-// headerCarrier replaces propagation.HeaderCarrier to avoid canonicalizing the
+// headercarrier.Carrier replaces propagation.HeaderCarrier to avoid canonicalizing the
 // lookup key on every request. The stdlib type it replaces satisfies
 // propagation.ValuesGetter, and propagation.Baggage.Extract type-asserts to that
 // interface to combine ALL values of the Baggage header. Implementing only
@@ -761,7 +757,7 @@ func BenchmarkTracer_Recording(b *testing.B) {
 // The pre-existing equivalence test only compared Get and Keys, so it could not
 // catch this.
 func TestHeaderCarrierIsAFaithfulValuesGetter(t *testing.T) {
-	require.Implements(t, (*propagation.ValuesGetter)(nil), headerCarrier{},
+	require.Implements(t, (*propagation.ValuesGetter)(nil), headercarrier.Carrier{},
 		"a carrier replacing propagation.HeaderCarrier must satisfy every interface it does")
 
 	tests := []struct {
@@ -785,11 +781,11 @@ func TestHeaderCarrierIsAFaithfulValuesGetter(t *testing.T) {
 			prop := propagation.Baggage{}
 
 			std := baggage.FromContext(prop.Extract(t.Context(), propagation.HeaderCarrier(h)))
-			got := baggage.FromContext(prop.Extract(t.Context(), headerCarrier(h)))
+			got := baggage.FromContext(prop.Extract(t.Context(), headercarrier.Carrier(h)))
 
 			require.Len(t, std.Members(), tt.wantLen, "sanity: the stdlib carrier must see every member")
 			assert.Len(t, got.Members(), tt.wantLen,
-				"headerCarrier must extract exactly what the stdlib carrier does")
+				"the carrier must extract exactly what the stdlib carrier does")
 
 			// Compare member-by-member, since Baggage.String() ordering is not stable.
 			for _, m := range std.Members() {
@@ -810,14 +806,14 @@ func TestHeaderCarrierValuesMatchesStdlib(t *testing.T) {
 	h.Add("X-Custom", "one")
 	h.Add("X-Custom", "two")
 
-	for _, key := range []string{headerBaggage, headerTraceparent, headerTracestate, "x-custom", "absent"} {
-		assert.Equal(t, propagation.HeaderCarrier(h).Values(key), headerCarrier(h).Values(key),
+	for _, key := range []string{"baggage", "traceparent", "tracestate", "x-custom", "absent"} {
+		assert.Equal(t, propagation.HeaderCarrier(h).Values(key), headercarrier.Carrier(h).Values(key),
 			"Values(%q) must match the stdlib carrier", key)
 	}
 }
 
 // BenchmarkTracer_WithPropagationHeaders is the variant that actually exercises
-// headerCarrier.
+// headercarrier.Carrier.
 //
 // BenchmarkTracer and BenchmarkTracer_Recording send a bare request, so the
 // propagators find nothing and the canonicalization this PR avoids never runs --
@@ -979,8 +975,8 @@ func Test_TracerContract_InstrumentationScopeName(t *testing.T) {
 	assert.Empty(t, spans[0].InstrumentationScope().SchemaURL)
 }
 
-// Test_TracerContract_SpanName pins "METHOD /route-template" across the mux
-// route-resolution paths.
+// Test_TracerContract_SpanName pins "METHOD /requested/path", and http.route,
+// across the mux route-resolution paths.
 func Test_TracerContract_SpanName(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -989,30 +985,34 @@ func Test_TracerContract_SpanName(t *testing.T) {
 		method string
 		target string
 		want   string
+		// wantRoute is http.route when it is not the path of the request.
+		wantRoute string
 	}{
 		{
-			name: "mux matched route uses path template",
+			name: "mux matched route",
 			build: func(h http.Handler) http.Handler {
 				r := mux.NewRouter()
 				r.Handle("/users/{id}", h).Methods(http.MethodGet)
 
 				return r
 			},
-			method: http.MethodGet,
-			target: "/users/42",
-			want:   "GET /users/{id}",
+			method:    http.MethodGet,
+			target:    "/users/42",
+			want:      "GET /users/42",
+			wantRoute: "/users/{id}",
 		},
 		{
-			name: "mux PathPrefix-only route still yields a template",
+			name: "mux PathPrefix-only route",
 			build: func(h http.Handler) http.Handler {
 				r := mux.NewRouter()
 				r.PathPrefix("/static").Handler(h)
 
 				return r
 			},
-			method: http.MethodGet,
-			target: "/static/css/app.css",
-			want:   "GET /static",
+			method:    http.MethodGet,
+			target:    "/static/css/app.css",
+			want:      "GET /static/css/app.css",
+			wantRoute: "/static",
 		},
 		{
 			name: "mux route without any path matcher falls back to URL.Path",
@@ -1067,9 +1067,13 @@ func Test_TracerContract_SpanName(t *testing.T) {
 			spans := rec.Ended()
 			require.Len(t, spans, 1)
 			assert.Equal(t, tc.want, spans[0].Name())
-			// http.route always equals the route portion of the span name.
-			assert.Equal(t, strings.TrimPrefix(tc.want, strings.ToUpper(tc.method)+" "),
-				tracerCharAttrs(spans[0])[2].Value.AsString())
+
+			wantRoute := tc.wantRoute
+			if wantRoute == "" {
+				wantRoute = tc.target
+			}
+
+			assert.Equal(t, wantRoute, tracerCharAttrs(spans[0])[2].Value.AsString())
 		})
 	}
 }

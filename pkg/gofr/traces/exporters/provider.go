@@ -12,6 +12,7 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.17.0"
 	"go.opentelemetry.io/otel/trace"
 
+	"gofr.dev/pkg/gofr/internal/untraced"
 	"gofr.dev/pkg/gofr/version"
 )
 
@@ -48,7 +49,7 @@ func Build(ctx context.Context, cfg *Config, logger Logger) (ShutdownFunc, trace
 
 	name := exporterName(cfg.Exporter)
 	if name == "" {
-		return neverSampleProvider()
+		return neverSampleProvider(cfg.Ratio)
 	}
 
 	// Resolve the resource first and publish it on cfg: the builder runs after
@@ -57,16 +58,52 @@ func Build(ctx context.Context, cfg *Config, logger Logger) (ShutdownFunc, trace
 
 	exporter := spanExporter(ctx, name, cfg, logger)
 	if exporter == nil {
-		return neverSampleProvider()
+		return neverSampleProvider(cfg.Ratio)
 	}
 
 	tp := sdktrace.NewTracerProvider(
 		sdktrace.WithResource(cfg.Resource),
-		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(cfg.Ratio))),
+		sdktrace.WithSampler(sdktrace.ParentBased(rootSampler(cfg.Ratio))),
 		sdktrace.WithBatcher(exporter),
 	)
 
 	return shutdownFunc(tp), tp
+}
+
+// rootSampler decides on a trace that starts in this app.
+func rootSampler(ratio float64) sdktrace.Sampler {
+	return healthCheckSampler{sdktrace.TraceIDRatioBased(ratio)}
+}
+
+// healthCheckSampler drops the root span of a request to GoFr's own health endpoints, and of a
+// check GoFr marked with untraced.Skip. Kubernetes probes send no trace headers, so each one would
+// otherwise start a trace that nobody reads.
+//
+// It wraps only the root sampler: under ParentBased the spans below a dropped root (one per
+// registered HTTP service on the health endpoint) are dropped with it, and a request that arrives
+// with a trace context keeps following its caller. The dropped span still has a valid trace ID, so
+// X-Correlation-ID and the trace_id log field are unaffected.
+type healthCheckSampler struct {
+	sdktrace.Sampler
+}
+
+//nolint:gocritic // the SDK's Sampler interface passes SamplingParameters by value.
+func (s healthCheckSampler) ShouldSample(p sdktrace.SamplingParameters) sdktrace.SamplingResult {
+	if untraced.Skipped(p.ParentContext) {
+		return sdktrace.SamplingResult{Decision: sdktrace.Drop}
+	}
+
+	for i := range p.Attributes {
+		if p.Attributes[i].Key == "http.route" && isHealthRoute(p.Attributes[i].Value.AsString()) {
+			return sdktrace.SamplingResult{Decision: sdktrace.Drop}
+		}
+	}
+
+	return s.Sampler.ShouldSample(p)
+}
+
+func isHealthRoute(route string) bool {
+	return route == "/.well-known/alive" || route == "/.well-known/health"
 }
 
 // neverSampleProvider is the degrade path and the no-exporter default: a minimal
@@ -76,8 +113,11 @@ func Build(ctx context.Context, cfg *Config, logger Logger) (ShutdownFunc, trace
 // processor, no exporter. A previous attempt to install a pure noop provider
 // here zeroed out correlation IDs across every request on the default
 // (no-exporter) deployment.
-func neverSampleProvider() (ShutdownFunc, trace.TracerProvider) {
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.NeverSample()))
+//
+// The sampler records nothing, as sdktrace.NeverSample does, but it keeps the decision a tracing app
+// would have made for the services this one calls; see the untraced package.
+func neverSampleProvider(ratio float64) (ShutdownFunc, trace.TracerProvider) {
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(untraced.Sampler(rootSampler(ratio))))
 
 	return shutdownFunc(tp), tp
 }

@@ -2,7 +2,6 @@ package middleware
 
 import (
 	"net/http"
-	"net/textproto"
 	"strings"
 
 	"go.opentelemetry.io/otel"
@@ -10,6 +9,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	gofrhttp "gofr.dev/pkg/gofr/http"
+	"gofr.dev/pkg/gofr/internal/headercarrier"
 	"gofr.dev/pkg/gofr/internal/routemark"
 	"gofr.dev/pkg/gofr/version"
 )
@@ -30,7 +30,7 @@ func methodKV(method string) attribute.KeyValue {
 	return attribute.String("http.request.method", method)
 }
 
-// buildSpanName renders the OTel HTTP semconv span name ("GET /users/{id}").
+// buildSpanName renders the span name ("GET /users/42").
 //
 // Concatenation rather than fmt.Sprintf. Both cost the one unavoidable
 // allocation for the result string, so this is a CPU saving only, not an
@@ -50,15 +50,15 @@ func buildSpanName(method, route string) string {
 const unmatchedRouteLabel = "<unmatched>"
 
 // routeTemplate returns the matched route template (e.g. "/users/{id}") for the request, otherwise
-// the raw URL path. Used for the span name and http.route attribute so tracing cardinality stays
-// bounded by route count, not request count.
+// the raw URL path. Used for the http.route attribute, so that attribute stays bounded by route
+// count, not request count, whatever paths are requested. The span name has the requested path.
 //
 // The bool reports whether a template was resolved, which is what makes the span-name cache safe:
 // only a templated route may be cached, since a raw path is unbounded and would grow the cache once
 // per distinct request. gofrhttp.RouteTemplate resolves the template under both the trie and the
 // default mux router.
 //
-// A request GoFr's 404 catch-all served reports unmatchedRouteLabel ("GET <unmatched>"), not the
+// A request GoFr's 404 catch-all served reports unmatchedRouteLabel ("<unmatched>"), not the
 // catch-all's template "/", so it is not mistaken for an application route at "/" (gofr#4457). The
 // catch-all is recognized by its registration mark, never by its template: a route at "/" and a
 // static directory served from "/" share that template and keep reporting "/". The label is a
@@ -75,8 +75,8 @@ func routeTemplate(r *http.Request) (route string, templated bool) {
 	return r.URL.Path, false
 }
 
-// spanMeta is the immutable per-route span data: the semconv span name and the
-// start options carrying its attributes. Both are pure functions of (method,
+// spanMeta is the immutable per-route span data: the name the span starts with and
+// the start options carrying its attributes. Both are pure functions of (method,
 // route), so they are provider-independent and safe to share process wide even
 // across TracerProvider replacement.
 type spanMeta struct {
@@ -141,96 +141,15 @@ func newSpanMeta(method, route string) *spanMeta {
 	}
 }
 
-// The lowercase header names the W3C propagators look up. They are the keys the
-// propagators pass to the carrier, not the spellings that go on the wire.
-const (
-	headerTraceparent = "traceparent"
-	headerTracestate  = "tracestate"
-	headerBaggage     = "baggage"
-)
-
-// canonicalPropagationKeys maps the lowercase header names the W3C propagators
-// look up to their canonical spellings.
-//
-// http.Header.Get canonicalizes whatever key it is handed, and none of these
-// names is already canonical, so each lookup allocated the canonical string --
-// on every request, whether or not the header was even present. The spellings
-// are constants, so they are resolved once here.
-//
-//nolint:gochecknoglobals // immutable, process-wide header constants.
-var canonicalPropagationKeys = map[string]string{
-	headerTraceparent: textproto.CanonicalMIMEHeaderKey(headerTraceparent),
-	headerTracestate:  textproto.CanonicalMIMEHeaderKey(headerTracestate),
-	headerBaggage:     textproto.CanonicalMIMEHeaderKey(headerBaggage),
-}
-
-// headerCarrier adapts http.Header for the OTel propagators without paying to
-// canonicalize the lookup key on every request.
-//
-// A key it does not recognize falls through to the ordinary lookup, so a custom
-// propagator using its own header names keeps working unchanged.
-type headerCarrier http.Header
-
-func (c headerCarrier) Get(key string) string {
-	canonical, ok := canonicalPropagationKeys[key]
-	if !ok {
-		return http.Header(c).Get(key)
-	}
-
-	if v := c[canonical]; len(v) > 0 {
-		return v[0]
-	}
-
-	return ""
-}
-
-func (c headerCarrier) Set(key, value string) { http.Header(c).Set(key, value) }
-
-// Values returns every value for key, satisfying propagation.ValuesGetter.
-//
-// Not optional. propagation.Baggage.Extract type-asserts the carrier to
-// ValuesGetter and, when it matches, combines ALL values of the Baggage header;
-// the stdlib propagation.HeaderCarrier this type replaces satisfies it. Without
-// this method the assertion fails and Extract silently falls back to the
-// single-value Get, dropping every baggage member after the first whenever a
-// request carries more than one Baggage header -- which is legal per W3C and is
-// what proxies and service meshes commonly emit.
-//
-// Measured against the stdlib carrier with three Baggage headers: stdlib
-// extracted 3 members, this carrier extracted 1 before the method existed.
-//
-// It uses the same canonical-key table Get does. http.Header.Values
-// canonicalizes whatever key it is handed, and "baggage" is not already
-// canonical, so going through it allocated the canonical string on every
-// request -- for the one header the propagators always ask about.
-func (c headerCarrier) Values(key string) []string {
-	if canonical, ok := canonicalPropagationKeys[key]; ok {
-		return c[canonical]
-	}
-
-	return http.Header(c).Values(key)
-}
-
-func (c headerCarrier) Keys() []string {
-	keys := make([]string, 0, len(c))
-	for k := range c {
-		keys = append(keys, k)
-	}
-
-	return keys
-}
-
 // Tracer is a middleware that starts a new OpenTelemetry trace span for each
 // request and records http.request.method, http.route, and
 // http.response.status_code attributes on it, following the current OTel
 // HTTP semantic conventions (≥ v1.21).
 //
-// Behavioral change vs prior versions: GoFr used to wrap routes in
-// otelhttp.NewHandler("gofr-router") which produced spans with the static
-// name "gofr-router". Spans are now named "METHOD /route-template" (e.g.
-// "GET /users/{id}") per the OTel HTTP semconv span-name guidance. Users
-// with dashboards or alerts filtering on span.name == "gofr-router" must
-// update their filters.
+// The span is named after the method and the requested path ("GET /users/42").
+// http.route has the route template ("/users/{id}"), to group requests by. The
+// "gofr-router" span the router adds around the handler describes the request
+// and the response in full.
 //
 // The tracer is resolved once at chain-build time (after App.New has installed
 // the real provider via initTracer; see factory.go) and captured in the
@@ -246,14 +165,14 @@ func Tracer(inner http.Handler) http.Handler {
 		// extract the traceID and spanID from the headers and create a new context for the same
 		// this context will make a new span using the traceID and link the incoming SpanID as
 		// its parentID, thus connecting two spans
-		ctx = otel.GetTextMapPropagator().Extract(ctx, headerCarrier(r.Header))
+		ctx = otel.GetTextMapPropagator().Extract(ctx, headercarrier.Carrier(r.Header))
 
 		method := strings.ToUpper(r.Method)
 		// Prefer the gorilla/mux route template (e.g. "/users/{id}") so the
-		// span name and http.route attribute do not explode to one unique
-		// value per concrete path (e.g. "/users/42"). A request GoFr's 404
-		// catch-all served reports "<unmatched>"; with no matched route at
-		// all (no GoFr router), fall back to URL.Path.
+		// http.route attribute does not explode to one unique value per
+		// concrete path (e.g. "/users/42"). A request GoFr's 404 catch-all
+		// served reports "<unmatched>"; with no matched route at all (no GoFr
+		// router), fall back to URL.Path.
 		route, templated := routeTemplate(r)
 		meta := spanMetaFor(method, route, templated)
 
@@ -269,8 +188,8 @@ func Tracer(inner http.Handler) http.Handler {
 		// Tracer is the outermost middleware, so the wrapper Logging installs
 		// does not exist yet and this type assertion always failed -- meaning a
 		// StatusResponseWriter was allocated on every request and, on the
-		// default deployment, never read. GoFr installs an SDK provider with
-		// NeverSample when no TRACE_EXPORTER is configured, so no span records.
+		// default deployment, never read. GoFr installs a provider that never
+		// records when no TRACE_EXPORTER is configured, so no span records.
 		//
 		// Recording spans are unaffected: they still get the wrapper and the
 		// attribute, pinned by TestTracerStatusAttributeStillRecorded.
@@ -283,6 +202,12 @@ func Tracer(inner http.Handler) http.Handler {
 		// unsampled one. That is a hard bug to find from the symptom, so it is worth
 		// knowing before inserting anything at that position.
 		if span.IsRecording() {
+			// The span is named after the path as it was requested. Set here and not at the start,
+			// because the name is a new string per path, which a span nobody records does not need.
+			if r.URL.Path != route {
+				span.SetName(buildSpanName(method, r.URL.Path))
+			}
+
 			srw, ok := w.(*StatusResponseWriter)
 			if !ok {
 				srw = &StatusResponseWriter{ResponseWriter: w}

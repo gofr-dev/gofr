@@ -171,9 +171,9 @@ func Metrics(metrics metrics, opts ...MetricsOption) func(inner http.Handler) ht
 // A histogram retains one datapoint per distinct attribute set for the life of
 // the process, and the set is keyed on the (path, method, status) triple. Both
 // halves of that key come off the request for anything that does not resolve to
-// a route template: net/http accepts any RFC 7230 token as a method, and GoFr's
-// PathPrefix("/") catch-all -- registered with no .Methods() restriction -- means
-// an unmatched request still runs this middleware rather than being turned away.
+// a route template, such as a static file's path; net/http also accepts any RFC 7230
+// token as a method. Requests GoFr's catch-all served never carry their own path here:
+// metricsPath gives them all the __unmatched__ label.
 //
 // The meter provider caps datapoints per instrument: the SDK default of 2000,
 // OTEL_GO_X_CARDINALITY_LIMIT, or METRICS_CARDINALITY_LIMIT, which takes
@@ -287,9 +287,8 @@ func metricLabels(path, method string, status int, templated bool, limit int64) 
 //
 // The label itself is unchanged. What is new is the second return value, which
 // decides whether the result may be used as a cache key. Every branch that falls
-// back to r.URL.Path yields a caller-controlled string: an unmatched route, a
-// static-asset extension, /static, a static directory served from "/", and -
-// crucially - every request GoFr's PathPrefix("/") catch-all serves. Without
+// back to r.URL.Path yields a caller-controlled string: a request with no route, a
+// static-asset extension, /static, or a static directory served from "/". Without
 // this distinction a stream of unique unmatched paths filled the shared cache to
 // its ceiling, after which every first-seen LEGITIMATE route could never be
 // stored and rebuilt its measurement option per request forever. Memory stayed
@@ -300,9 +299,10 @@ func metricLabels(path, method string, status int, templated bool, limit int64) 
 // bounded route: it is templated, so it never spends the untemplated budget and
 // is never folded into __unmatched__. Its label is still "" after the trailing
 // slash is trimmed (Test_MetricsContractTrailingSlashTrimming).
+// Requests the catch-all served are all labeled __unmatched__, which is bounded.
 //
 // The static-asset extension and "/static" fallbacks apply to prefix routes
-// only (static directories, the catch-all). An exact Path route such as
+// only (static directories). An exact Path route such as
 // /reports/{id} keeps its template even for /reports/1.pdf (gofr#4861), so it
 // stays one bounded series instead of one per URL.
 func metricsPath(r *http.Request) (path string, templated bool) {
@@ -336,8 +336,15 @@ func metricsPath(r *http.Request) (path string, templated bool) {
 	// route at "/" answers only "/".
 	rootPrefix := path == "/" && !isExact
 
-	if routemark.IsCatchAll(route) || rootPrefix || (!exact && strings.HasPrefix(path, "/static")) {
+	if rootPrefix || (!exact && strings.HasPrefix(path, "/static")) {
 		path, templated = r.URL.Path, false
+	}
+
+	// A request GoFr's catch-all served matches no route, so there is no template to group it under.
+	// All of them share one label, or every unknown URL would be a series of its own. /graphql keeps
+	// its path, which the middleware skips.
+	if routemark.IsCatchAll(route) && strings.TrimSuffix(r.URL.Path, "/") != graphqlPath {
+		return unmatchedPathLabel, true
 	}
 
 	return strings.TrimSuffix(path, "/"), templated

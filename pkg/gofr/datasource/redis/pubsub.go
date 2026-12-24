@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"gofr.dev/pkg/gofr/datasource/pubsub"
+	"gofr.dev/pkg/gofr/internal/untraced"
 )
 
 // Publish publishes a message to a Redis channel or stream.
@@ -1174,7 +1175,7 @@ func (ps *PubSub) parseQueryArgs(args ...any) (timeout time.Duration, limit int)
 
 // isConnected checks if the Redis client is connected.
 func (ps *PubSub) isConnected() bool {
-	ctx, cancel := context.WithTimeout(context.Background(), redisPingTimeout)
+	ctx, cancel := context.WithTimeout(untraced.Skip(context.Background()), redisPingTimeout)
 	defer cancel()
 
 	return ps.client.Ping(ctx).Err() == nil

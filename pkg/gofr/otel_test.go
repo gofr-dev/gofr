@@ -4,17 +4,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace/noop"
 
 	"gofr.dev/pkg/gofr/config"
 	"gofr.dev/pkg/gofr/container"
+	gofrHTTP "gofr.dev/pkg/gofr/http"
+	"gofr.dev/pkg/gofr/http/middleware"
 	"gofr.dev/pkg/gofr/logging"
+	"gofr.dev/pkg/gofr/service"
+	"gofr.dev/pkg/gofr/traces/exporters"
 )
 
 func Test_App_tracerInsecure(t *testing.T) {
@@ -361,8 +368,7 @@ func BenchmarkSpanStart_Noop(b *testing.B) {
 }
 
 // BenchmarkSpanStart_NeverSampleSDK measures the cost of starting a span
-// under the actual configuration initTracer installs when no
-// TRACE_EXPORTER is set: SDK provider with NeverSample. Spans get unique
+// under the SDK provider with NeverSample. Spans get unique
 // TraceID/SpanID (needed for correlation IDs) but the SDK short-circuits
 // at the sampler — no attributes, events, batch processor, or exporter.
 //
@@ -440,4 +446,42 @@ func TestOtelErrorHandler_RedactsTheEndpoint(t *testing.T) {
 	require.Len(t, cl.loggedErrors, 1)
 	require.NotContains(t, cl.loggedErrors[0], secret)
 	require.Contains(t, cl.loggedErrors[0], "http://REDACTED@collector:9411/api/v2/spans")
+}
+
+// Drives GoFr's own health routes through the Tracer middleware and the provider initTracer
+// installs, so renaming a route or the span attribute the sampler reads fails here (gofr#4904).
+func Test_healthEndpointsAreNotTraced(t *testing.T) {
+	exp := tracetest.NewInMemoryExporter()
+
+	exporters.Register("test-health-endpoints", func(context.Context, *exporters.Config, exporters.Logger,
+	) (sdktrace.SpanExporter, error) {
+		return exp, nil
+	})
+
+	prev := otel.GetTracerProvider()
+
+	t.Cleanup(func() { otel.SetTracerProvider(prev) })
+
+	_, tp := exporters.Build(t.Context(), &exporters.Config{Exporter: "test-health-endpoints", Ratio: 1}, nil)
+	otel.SetTracerProvider(tp)
+
+	router := gofrHTTP.NewRouter()
+	router.UseMiddleware(middleware.Tracer)
+
+	for _, path := range []string{service.AlivePath, service.HealthPath, "/hello"} {
+		router.Add(http.MethodGet, path, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+
+		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody))
+	}
+
+	flusher, ok := tp.(*sdktrace.TracerProvider)
+	require.True(t, ok)
+	require.NoError(t, flusher.ForceFlush(t.Context()))
+
+	spans := exp.GetSpans()
+	require.Len(t, spans, 2)
+	require.Equal(t, "gofr-router", spans[0].Name)
+	require.Equal(t, "GET /hello", spans[1].Name)
 }
