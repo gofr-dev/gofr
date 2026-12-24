@@ -1,10 +1,15 @@
 package logging
 
 import (
+	"encoding"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -117,8 +122,138 @@ func (l *logger) logf(level Level, format string, args ...any) {
 // &entry escapes into Encode's any exactly as a boxed copy would, and the
 // allocation count is identical either way -- measured at 4 for Log and 6 for
 // Infof, before and after. encoding/json produces the same bytes for both.
+//
+// An error message (or an error element of a multi-argument message) that
+// encoding/json would write as {} is written as its Error() text instead.
 func (*logger) encodeJSON(entry *logEntry, out io.Writer) {
+	entry.Message = jsonMessage(entry.Message)
+
 	_ = json.NewEncoder(out).Encode(entry)
+}
+
+// emptyJSONTypes caches hasNoJSONFields per error type, because walking a type's
+// fields allocates. It holds one entry per error type the application logs.
+//
+//nolint:gochecknoglobals // a process-wide cache of a property of types
+var emptyJSONTypes sync.Map // reflect.Type -> bool
+
+// hasNoJSONFields reports whether t is a struct, or a pointer to one, with no
+// field encoding/json writes, so that it encodes as {}.
+func hasNoJSONFields(t reflect.Type) bool {
+	if empty, ok := emptyJSONTypes.Load(t); ok {
+		return empty.(bool)
+	}
+
+	empty := !writesJSONFields(t)
+	emptyJSONTypes.Store(t, empty)
+
+	return empty
+}
+
+func writesJSONFields(t reflect.Type) bool {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+
+	if t.Kind() != reflect.Struct {
+		return true
+	}
+
+	for _, f := range reflect.VisibleFields(t) {
+		tag := f.Tag.Get("json")
+		if !f.IsExported() || tag == "-" {
+			continue
+		}
+
+		ft := f.Type
+		if ft.Kind() == reflect.Pointer {
+			ft = ft.Elem()
+		}
+
+		// encoding/json inlines an untagged embedded struct, and VisibleFields
+		// lists its fields as well, so the struct itself is not a field.
+		if f.Anonymous && ft.Kind() == reflect.Struct && strings.Split(tag, ",")[0] == "" {
+			continue
+		}
+
+		return true
+	}
+
+	return false
+}
+
+// safeErrorText returns err.Error(). If Error() panics (e.g. an error with a nil
+// field), ok is false and the caller keeps the value as it is.
+func safeErrorText(err error) (text string, ok bool) {
+	defer func() {
+		if recover() != nil {
+			text, ok = "", false
+		}
+	}()
+
+	return err.Error(), true
+}
+
+// errorText returns the Error() text of v when v is an error that encoding/json
+// would write as {}. Every other error keeps the JSON it has: one with exported
+// fields, one that implements json.Marshaler or encoding.TextMarshaler, one that
+// is not a struct, a typed-nil pointer (null), and one whose Error() panics.
+func errorText(v any) (string, bool) {
+	err, ok := v.(error)
+	if !ok {
+		return "", false
+	}
+
+	switch v.(type) {
+	case json.Marshaler, encoding.TextMarshaler:
+		return "", false
+	}
+
+	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer && rv.IsNil() {
+		return "", false
+	}
+
+	if !hasNoJSONFields(reflect.TypeOf(v)) {
+		return "", false
+	}
+
+	return safeErrorText(err)
+}
+
+// jsonMessage replaces errors in msg that would be written as {} with their text. A []any is cloned
+// before its first change, so the caller's slice is never written; a message
+// with no error is returned as-is, without allocating.
+func jsonMessage(msg any) any {
+	if text, ok := errorText(msg); ok {
+		return text
+	}
+
+	items, ok := msg.([]any)
+	if !ok {
+		return msg
+	}
+
+	cloned := false
+
+	for i, item := range items {
+		text, isErr := errorText(item)
+		if !isErr {
+			continue
+		}
+
+		if !cloned {
+			items = slices.Clone(items)
+			cloned = true
+		}
+
+		items[i] = text
+	}
+
+	if !cloned {
+		return msg
+	}
+
+	return items
 }
 
 func (l *logger) Debug(args ...any) {

@@ -24,6 +24,7 @@ func TestLogEntryOutputMatchesLog(t *testing.T) {
 		}{1, "two"},
 		42,
 		nil,
+		errBoom,
 	}
 
 	for _, msg := range msgs {
