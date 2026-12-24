@@ -389,21 +389,42 @@ func Test_MongoBeginTransaction_DelegatesToInnerMigrator(t *testing.T) {
 }
 
 func Test_MongoRollback_RollsBackInnerMigratorAndLogsFailure(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	mockMigrator := NewMockmigrator(ctrl)
-	mockContainer, _ := container.NewMockContainer(t)
-	mockLogger := container.NewMockLogger(ctrl)
-	mockContainer.Logger = mockLogger
-	m := mongoMigrator{migrator: mockMigrator}
+	tests := []struct {
+		desc    string
+		deleted int64
+		err     error
+	}{
+		{desc: "lock owned by this process is released", deleted: 1},
+		{desc: "lock held by another process is left alone", deleted: 0},
+		{desc: "release error does not stop the exit", err: errMongoConn},
+	}
 
-	data := transactionData{MigrationNumber: 7}
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			mockMigrator := NewMockmigrator(ctrl)
+			mockContainer, mocks := container.NewMockContainer(t)
+			mockLogger := container.NewMockLogger(ctrl)
+			mockContainer.Logger = mockLogger
+			m := mongoMigrator{Mongo: mockContainer.Mongo, migrator: mockMigrator}
 
-	gomock.InOrder(
-		mockMigrator.EXPECT().rollback(mockContainer, &data),
-		mockLogger.EXPECT().Fatalf("Migration %v failed.", int64(7)),
-	)
+			data := transactionData{MigrationNumber: 7, OwnerID: "owner-1"}
 
-	m.rollback(mockContainer, &data)
+			// Fatalf exits the process and skips defers, so the lock must be released before it runs.
+			gomock.InOrder(
+				mocks.Mongo.EXPECT().DeleteOne(gomock.Any(), mongoLockCollection, map[string]any{
+					mongoFieldID:       mongoLockDocumentID,
+					mongoFieldLockedBy: "owner-1",
+				}).Return(tc.deleted, tc.err),
+				mockMigrator.EXPECT().rollback(mockContainer, &data),
+				mockLogger.EXPECT().Fatalf("Migration %v failed.", int64(7)),
+			)
+			mockLogger.EXPECT().Debug(gomock.Any()).AnyTimes()
+			mockLogger.EXPECT().Errorf(gomock.Any(), gomock.Any()).AnyTimes()
+
+			m.rollback(mockContainer, &data)
+		})
+	}
 }
 
 func Test_MongoName(t *testing.T) {

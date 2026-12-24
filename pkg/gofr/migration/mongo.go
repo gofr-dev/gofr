@@ -118,6 +118,10 @@ func (mg mongoMigrator) commitMigration(c *container.Container, data *transactio
 }
 
 func (mg mongoMigrator) rollback(c *container.Container, data *transactionData) {
+	// Fatalf below exits the process and skips the deferred unlock, so release the lock here;
+	// otherwise the next start waits for the lock TTL to expire.
+	_ = mg.releaseLock(c, data.OwnerID)
+
 	mg.migrator.rollback(c, data)
 	c.Fatalf("Migration %v failed.", data.MigrationNumber)
 }
@@ -218,23 +222,34 @@ func (mg mongoMigrator) lock(ctx context.Context, cancel context.CancelFunc, c *
 }
 
 func (mg mongoMigrator) unlock(c *container.Container, ownerID string) error {
+	if err := mg.releaseLock(c, ownerID); err != nil {
+		return err
+	}
+
+	return mg.migrator.unlock(c, ownerID)
+}
+
+// releaseLock deletes the lock document only if ownerID still holds it.
+func (mg mongoMigrator) releaseLock(c *container.Container, ownerID string) error {
 	deleted, err := mg.Mongo.DeleteOne(context.Background(), mongoLockCollection, map[string]any{
 		mongoFieldID:       mongoLockDocumentID,
 		mongoFieldLockedBy: ownerID,
 	})
 	if err != nil {
 		c.Errorf("unable to release MongoDB lock: %v", err)
+
 		return errLockReleaseFailed
 	}
 
 	if deleted == 0 {
 		c.Errorf("failed to release MongoDB lock: lock already released or owned by another instance")
+
 		return errLockReleaseFailed
 	}
 
 	c.Debug("Mongo lock released successfully")
 
-	return mg.migrator.unlock(c, ownerID)
+	return nil
 }
 
 func (mongoMigrator) name() string {
