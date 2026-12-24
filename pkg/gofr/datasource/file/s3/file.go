@@ -9,479 +9,339 @@ import (
 	"mime"
 	"os"
 	"path"
-	"path/filepath"
-	"strings"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"gofr.dev/pkg/gofr/datasource/file"
 )
 
-// S3File represents a file in an S3 bucket.
+// S3File is the handle returned by Open, OpenFile, Create and CreateWithOptions.
 //
-//nolint:revive // s3.S3File is repetitive. A better name could have been chosen, but it's too late as it's already exported.
+// It wraps the shared file.CommonFile. A handle from Open or OpenFile is also writable, as in
+// earlier releases: every Write and WriteAt replaces the object at once (see Write). A handle
+// from Create or CreateWithOptions streams its writes as a multipart upload and is unchanged.
+//
+//nolint:revive // s3.S3File is repetitive, but it is an existing exported name.
 type S3File struct {
-	conn         s3Client
-	name         string
-	offset       int64
-	logger       Logger
-	metrics      Metrics
-	size         int64
-	contentType  string
-	body         io.ReadCloser
-	lastModified time.Time
+	*file.CommonFile
+
+	// fs is set only on a handle from Open, which can be written; nil for a streaming handle.
+	fs *fileSystem
+
+	// offset is the position of the next Read or Write on a writable handle.
+	offset int64
+
+	// owned is the reader this wrapper opened; nil while the reader is the one Open made.
+	owned io.Closer
 }
 
-func (*S3File) Sys() any {
-	return nil
-}
-
-var (
-	ErrNilResponse = errors.New("response retrieved is nil ")
-	// ErrRangeNotHonored is returned when a byte-range read was requested but the
-	// backend answered with the whole object (no Content-Range header). Filling the
-	// caller's buffer from byte 0 in that case would silently serve the wrong bytes,
-	// so the read is refused instead.
-	ErrRangeNotHonored = errors.New("s3 backend did not honor the requested byte range")
-)
-
-// Close closes the response body returned in Open/Create methods if the response body is not nil.
-func (f *S3File) Close() error {
-	bucketName := getBucketName(f.name)
-
-	defer f.sendOperationStats(&FileLog{
-		Operation: "CLOSE",
-		Location:  getLocation(bucketName)}, time.Now())
-
-	if f.body != nil {
-		return f.body.Close()
+// wrapStreaming returns f as an *S3File that streams its writes. A nil f stays a nil interface,
+// so a failed open does not return a typed nil.
+func wrapStreaming(f file.File) file.File {
+	cf, ok := f.(*file.CommonFile)
+	if !ok {
+		return f
 	}
 
-	return nil
+	return &S3File{CommonFile: cf}
 }
 
-// closeBody closes a previously opened response body (if any) before it is
-// replaced by a fresh read, so a re-read on the same handle does not leak the
-// earlier HTTP connection.
-func (f *S3File) closeBody() {
-	if f.body != nil {
-		_ = f.body.Close()
+// wrapOpened returns a handle from the shared Open as a writable *S3File.
+func (f *fileSystem) wrapOpened(opened file.File) file.File {
+	cf, ok := opened.(*file.CommonFile)
+	if !ok {
+		return opened
 	}
+
+	return &S3File{CommonFile: cf, fs: f}
 }
 
-// relativeKey returns the object key relative to the bucket, i.e. f.name with the
-// leading "<bucket>/" stripped. It is the shared path-resolution step used by the
-// read/write methods.
-func (f *S3File) relativeKey() string {
-	index := strings.Index(f.name, string(filepath.Separator))
-	if index != -1 {
-		return f.name[index+1:]
+// Open opens an existing object. The handle can be read, sought and written.
+func (f *fileSystem) Open(name string) (file.File, error) {
+	opened, err := f.CommonFileSystem.Open(name)
+	if opened == nil {
+		return nil, err
 	}
 
-	return ""
+	return f.wrapOpened(opened), err
 }
 
-// normalizeReadFull fills p from r and folds a short fill (io.ErrUnexpectedEOF or
-// io.EOF) into io.EOF, so callers see the real byte count alongside io.EOF instead
-// of a partially filled buffer reported as a full read.
-func normalizeReadFull(r io.Reader, p []byte) (int, error) {
-	n, err := io.ReadFull(r, p)
-	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
-		return n, io.EOF
+// OpenFile opens name with flag. Earlier releases ignored the flags and always returned what
+// Open does, so an existing object keeps that: a handle that can be read and written, unless
+// os.O_TRUNC asks for a fresh object. A missing object with os.O_CREATE or os.O_APPEND is
+// created and streams like Create; a missing one without them is file.ErrFileNotFound.
+func (f *fileSystem) OpenFile(name string, flag int, perm os.FileMode) (file.File, error) {
+	writing := flag&(os.O_WRONLY|os.O_RDWR|os.O_CREATE|os.O_APPEND) != 0
+
+	if writing && flag&os.O_TRUNC == 0 {
+		existing, err := f.CommonFileSystem.Open(name)
+		if err == nil {
+			return f.wrapOpened(existing), nil
+		}
+
+		if !errors.Is(err, file.ErrFileNotFound) || flag&(os.O_CREATE|os.O_APPEND) == 0 {
+			return nil, err
+		}
 	}
+
+	opened, err := f.CommonFileSystem.OpenFile(name, flag, perm)
+	if opened == nil {
+		return nil, err
+	}
+
+	if flag&(os.O_WRONLY|os.O_RDWR) == 0 {
+		return f.wrapOpened(opened), err
+	}
+
+	return wrapStreaming(opened), err
+}
+
+// Create creates an object for writing; it exists once Close succeeds.
+func (f *fileSystem) Create(name string) (file.File, error) {
+	created, err := f.CommonFileSystem.Create(name)
+	if created == nil {
+		return nil, err
+	}
+
+	return wrapStreaming(created), err
+}
+
+// CreateWithOptions is Create with a Content-Type, Content-Disposition and user metadata.
+func (f *fileSystem) CreateWithOptions(ctx context.Context, name string, opts *file.FileOptions) (file.File, error) {
+	created, err := f.CommonFileSystem.CreateWithOptions(ctx, name, opts)
+	if created == nil {
+		return nil, err
+	}
+
+	return wrapStreaming(created), err
+}
+
+// Read reads from the current offset.
+func (s *S3File) Read(p []byte) (int, error) {
+	n, err := s.CommonFile.Read(p)
+	s.offset += int64(n)
 
 	return n, err
 }
 
-// Read reads data into the provided byte slice.
-//
-// It attempts to fill the entire slice with data from the file. If the number of bytes read is less than the length of the slice,
-// it returns an io.EOF error to indicate that the end of the file has been reached before the slice was completely filled.
-//
-// Additionally, this method updates the file offset to reflect the next position that will be used for subsequent read or write operations.
-func (f *S3File) Read(p []byte) (n int, err error) {
-	var msg string
-
-	bucketName := getBucketName(f.name)
-	fileName := f.relativeKey()
-
-	st := statusErr
-
-	defer f.sendOperationStats(&FileLog{
-		Operation: "READ",
-		Location:  getLocation(bucketName),
-		Status:    &st,
-		Message:   &msg,
-	}, time.Now())
-
-	// Once the offset has reached (or passed) a known object size there is
-	// nothing left to read. Returning io.EOF here also keeps io.Copy from
-	// issuing an unsatisfiable Range request when the object size is an exact
-	// multiple of the caller's buffer.
-	if f.size > 0 && f.offset >= f.size {
-		st = statusSuccess
-		return 0, io.EOF
+// Seek sets the offset for the next Read or Write and returns it. Like the shared layer, the
+// valid range is [0, size].
+func (s *S3File) Seek(offset int64, whence int) (int64, error) {
+	if s.fs == nil {
+		return s.CommonFile.Seek(offset, whence)
 	}
-
-	input := &s3.GetObjectInput{
-		Bucket: aws.String(bucketName),
-		Key:    aws.String(fileName),
-	}
-
-	// Ask S3 for only the bytes from the current offset onward instead of
-	// downloading the whole object and discarding the prefix on every call.
-	// That keeps a full-file read linear in the object size rather than
-	// quadratic. A zero offset fetches the whole object (no Range header), so
-	// empty objects and backends that reject "bytes=0-" behave as before.
-	if f.offset > 0 {
-		input.Range = aws.String(fmt.Sprintf("bytes=%d-", f.offset))
-	}
-
-	res, err := f.conn.GetObject(context.TODO(), input)
-	if err != nil {
-		msg = fmt.Sprintf("Failed to retrieve %q: %v", fileName, err)
-		return 0, err
-	}
-
-	// Close the body from any previous read before replacing it, otherwise the
-	// earlier HTTP connection leaks.
-	f.closeBody()
-
-	f.body = res.Body
-	if f.body == nil {
-		msg = fmt.Sprintf("File %q is nil", fileName)
-		return 0, fmt.Errorf("%w: S3 file is empty", ErrNilResponse)
-	}
-
-	// If a byte range was requested (offset > 0) but the backend replied with the
-	// whole object (no Content-Range), io.ReadFull would fill p from byte 0 and
-	// silently serve the wrong bytes. Refuse rather than corrupt the read.
-	if f.offset > 0 && res.ContentRange == nil {
-		f.closeBody()
-		f.body = nil
-		msg = fmt.Sprintf("Range request for %q not honored by backend", fileName)
-
-		return 0, ErrRangeNotHonored
-	}
-
-	// normalizeReadFull fills p completely unless the object ends first, reporting
-	// a short fill as io.EOF along with the real byte count — honoring the io.Reader
-	// contract that n reflects the number of bytes actually read.
-	n, err = normalizeReadFull(f.body, p)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return n, err
-	}
-
-	f.offset += int64(n)
-
-	st = statusSuccess
-	msg = fmt.Sprintf("Read %v bytes from file at path %q in bucket %q", n, fileName, bucketName)
-
-	f.logger.Logf("%v bytes read successfully", n)
-
-	return n, err
-}
-
-// ReadAt reads data from the file at a specified offset into the provided byte slice.
-//
-// This method reads up to len(p) bytes from the file, starting at the given offset. It does not alter the current file offset
-// used for other read or write operations. The number of bytes read is returned, along with any error encountered.
-func (f *S3File) ReadAt(p []byte, offset int64) (n int, err error) {
-	bucketName := getBucketName(f.name)
-	fileName := f.relativeKey()
 
 	var msg string
 
-	st := statusErr
+	st := file.StatusError
+	start := time.Now()
 
-	defer f.sendOperationStats(&FileLog{
-		Operation: "READAT",
-		Location:  getLocation(bucketName),
-		Status:    &st,
-		Message:   &msg,
-	}, time.Now())
+	defer s.observe(file.OpSeek, start, &st, &msg)
 
-	// A negative offset is never valid. Reject it before spending a request.
-	if offset < 0 {
-		msg = fmt.Sprintf("Negative offset %v", offset)
-		return 0, fmt.Errorf("%w: negative offset %d", ErrOutOfRange, offset)
-	}
+	size := s.CommonFile.Size()
 
-	// An empty destination reads nothing; return without a request.
-	if len(p) == 0 {
-		st = statusSuccess
-		return 0, nil
-	}
-
-	// A read that starts at or past EOF has nothing to return. Guard here so it
-	// costs no request and, importantly, so io.ReaderAt callers see io.EOF rather
-	// than an unsatisfiable Range (bytes=<size>-...) turning into an HTTP 416.
-	// A read that merely straddles EOF (offset < size <= offset+len(p)) is valid:
-	// S3 returns the available bytes and io.ReadFull below surfaces the short fill
-	// as io.EOF along with the real count, honoring the io.ReaderAt contract.
-	if offset >= f.size {
-		st = statusSuccess
-		return 0, io.EOF
-	}
-
-	var res *s3.GetObjectOutput
-
-	// Request exactly the [offset, offset+len(p)-1] byte range instead of the
-	// whole object, so ReadAt is linear in len(p) rather than in the object size.
-	res, err = f.conn.GetObject(context.TODO(), &s3.GetObjectInput{
-		Bucket: aws.String(bucketName),
-		Key:    aws.String(fileName),
-		Range:  aws.String(fmt.Sprintf("bytes=%d-%d", offset, offset+int64(len(p))-1)),
-	})
-	if err != nil {
-		msg = fmt.Sprintf("Failed to retrieve file %q: %v", fileName, err)
-		return 0, err
-	}
-
-	// Close the body from any previous read before replacing it to avoid leaking
-	// the earlier HTTP connection.
-	f.closeBody()
-
-	f.body = res.Body
-	if f.body == nil {
-		msg = fmt.Sprintf("File %q is nil", fileName)
-		return 0, io.EOF
-	}
-
-	// ReadAt always sends a Range header. If the backend ignored it and returned
-	// the whole object (no Content-Range), io.ReadFull would serve bytes from 0
-	// instead of from offset. Refuse rather than silently return the wrong bytes.
-	if res.ContentRange == nil {
-		f.closeBody()
-		f.body = nil
-		msg = fmt.Sprintf("Range request for %q not honored by backend", fileName)
-
-		return 0, ErrRangeNotHonored
-	}
-
-	// normalizeReadFull reports the count actually read; a short fill (a read that
-	// straddles EOF) surfaces as io.EOF instead of silently claiming len(p) bytes.
-	n, err = normalizeReadFull(f.body, p)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return n, err
-	}
-
-	st = statusSuccess
-	msg = fmt.Sprintf("Read %v bytes at an offset of %v from file at path %q in bucket %q", n, offset, fileName, bucketName)
-
-	f.logger.Logf("%v bytes read successfully.", n)
-
-	return n, err
-}
-
-// Write writes data to the file at the current offset and updates the file offset.
-//
-// This method writes up to len(p) bytes from the provided byte slice to the file, starting at the current offset.
-// It updates the file offset after the write operation to reflect the new position for subsequent read or write operations.
-func (f *S3File) Write(p []byte) (n int, err error) {
-	bucketName := getBucketName(f.name)
-
-	var fileName, msg string
-
-	st := statusErr
-
-	defer f.sendOperationStats(&FileLog{
-		Operation: "WRITE",
-		Location:  getLocation(bucketName),
-		Status:    &st,
-		Message:   &msg,
-	}, time.Now())
-
-	fileName = f.relativeKey()
-
-	buffer := p
-
-	var res *s3.GetObjectOutput
-
-	// if f.offset is not 0, we need to fetch the contents of the file till the offset and then write into the file
-	if f.offset != 0 {
-		res, err = f.conn.GetObject(context.TODO(), &s3.GetObjectInput{
-			Bucket: aws.String(bucketName),
-			Key:    aws.String(fileName),
-		})
-		if err != nil {
-			msg = fmt.Sprintf("Failed to retrieve file %q: %v", fileName, err)
-			return 0, err
-		}
-
-		f.body = res.Body
-
-		buffer, err = io.ReadAll(f.body)
-		if err != nil && !errors.Is(err, io.EOF) {
-			msg = fmt.Sprintf("Failed to read file %q to perform write at offset of %v: %v", fileName, f.offset, err)
-			return 0, err
-		}
-
-		var contentBeforeOffset, contentAfterBufferBytes []byte
-
-		contentBeforeOffset = buffer[:f.offset]
-
-		if f.offset+int64(len(p)) < f.size {
-			contentAfterBufferBytes = buffer[f.offset+int64(len(p)):]
-		}
-
-		contentBeforeOffset = append(contentBeforeOffset, p...)
-		buffer = contentBeforeOffset
-		buffer = append(buffer, contentAfterBufferBytes...)
-	}
-
-	_, err = f.conn.PutObject(context.TODO(), &s3.PutObjectInput{
-		Bucket:      aws.String(bucketName),
-		Key:         aws.String(fileName),
-		Body:        bytes.NewReader(buffer),
-		ContentType: aws.String(mime.TypeByExtension(path.Ext(f.name))),
-		// this specifies the file must be downloaded before being opened
-		ContentDisposition: aws.String("attachment"),
-	})
-	if err != nil {
-		msg = fmt.Sprintf("Failed to put file %q: %v", fileName, err)
-		return 0, err
-	}
-
-	f.offset += int64(len(p))
-	f.size = int64(len(buffer))
-
-	st = statusSuccess
-	msg = fmt.Sprintf("Wrote %v bytes to file at path %q in bucket %q", n, fileName, bucketName)
-
-	f.logger.Logf("%v bytes written successfully", len(p))
-
-	return len(p), nil
-}
-
-// WriteAt writes data to the file at a specified offset without altering the current file offset.
-//
-// This method writes up to len(p) bytes from the provided byte slice to the file, starting at the given offset.
-// It does not modify the file's current offset used for other read or write operations.
-// The number of bytes written and any error encountered during the operation are returned.
-func (f *S3File) WriteAt(p []byte, offset int64) (n int, err error) {
-	bucketName := getBucketName(f.name)
-
-	var fileName, msg string
-
-	st := statusErr
-
-	defer f.sendOperationStats(&FileLog{Operation: "WRITEAT", Location: getLocation(bucketName), Status: &st, Message: &msg}, time.Now())
-
-	fileName = f.relativeKey()
-
-	res, err := f.conn.GetObject(context.TODO(), &s3.GetObjectInput{
-		Bucket: aws.String(bucketName),
-		Key:    aws.String(fileName),
-	})
-	if err != nil {
-		msg = fmt.Sprintf("Failed to retrieve file %q: %v", fileName, err)
-		return 0, err
-	}
-
-	f.body = res.Body
-
-	var contentAfterBufferBytes []byte
-
-	buffer, err := io.ReadAll(f.body)
-
-	contentBeforeOffset := buffer[:offset]
-
-	if offset+int64(len(p)) < f.size {
-		contentAfterBufferBytes = buffer[offset+int64(len(p)):]
-	}
-
-	contentBeforeOffset = append(contentBeforeOffset, p...)
-	buffer = contentBeforeOffset
-	buffer = append(buffer, contentAfterBufferBytes...)
-
-	_, err = f.conn.PutObject(context.TODO(), &s3.PutObjectInput{
-		Bucket:      aws.String(bucketName),
-		Key:         aws.String(fileName),
-		Body:        bytes.NewReader(buffer),
-		ContentType: aws.String(mime.TypeByExtension(path.Ext(f.name))),
-		// this specifies the file must be downloaded before being opened
-		ContentDisposition: aws.String("attachment"),
-	})
-	if err != nil {
-		msg = fmt.Sprintf("Failed to put file %q: %v", fileName, err)
-		return 0, err
-	}
-
-	f.size = int64(len(buffer))
-
-	st = statusSuccess
-	msg = fmt.Sprintf("Wrote %v bytes at an offset of %v to file at path %q in bucket %q", n, offset, fileName, bucketName)
-
-	return len(p), nil
-}
-
-// check validates the provided arguments for the Seek method and updates the file offset.
-//
-// This method performs validation on the arguments provided to the Seek operation. If the arguments are valid, it sets
-// the file offset to the specified position. If there are any validation errors, it returns an appropriate error.
-func (f *S3File) check(whence int, offset, length int64, msg *string) (int64, error) {
 	switch whence {
 	case io.SeekStart:
-	case io.SeekEnd:
-		offset += length
 	case io.SeekCurrent:
-		offset += f.offset
+		offset += s.offset
+	case io.SeekEnd:
+		offset += size
 	default:
 		return 0, os.ErrInvalid
 	}
 
-	if offset < 0 || offset > length {
-		*msg = fmt.Sprintf("Offset %v out of bounds %v", offset, length)
-		return 0, ErrOutOfRange
+	if offset < 0 || offset > size {
+		msg = fmt.Sprintf("offset %d out of bounds [0, %d]", offset, size)
+
+		return 0, fmt.Errorf("%w: %s", file.ErrOutOfRange, msg)
 	}
 
-	f.offset = offset
-
-	return f.offset, nil
-}
-
-// Seek sets the file offset to a specified position and returns the new offset.
-//
-// This method changes the file's current offset to the given position based on the reference point specified by the `whence` parameter.
-// It uses the provided offset and whence values to determine the new file position. The method returns the new offset
-// and any error encountered during the operation.
-//
-// Parameters:
-//
-//	offset int64: The desired position to seek to in the file.
-//	whence int: The reference point for the new offset. It can be one of the following:
-//	  - `io.SeekStart` (0): Offset is relative to the start of the file.
-//	  - `io.SeekCurrent` (1): Offset is relative to the current position in the file.
-//	  - `io.SeekEnd` (2): Offset is relative to the end of the file.
-func (f *S3File) Seek(offset int64, whence int) (int64, error) {
-	var msg string
-
-	status := statusErr
-
-	defer f.sendOperationStats(&FileLog{Operation: "SEEK", Location: f.name, Status: &status, Message: &msg}, time.Now())
-
-	n := f.Size()
-
-	res, err := f.check(whence, offset, n, &msg)
+	// The shared Seek asks for an open-ended range, which this adapter reads as empty, so the
+	// range is stated here.
+	reader, err := s.fs.adapter.NewRangeReader(context.Background(), s.Name(), offset, size-offset)
 	if err != nil {
-		f.logger.Errorf("Seek failed. Error: %v", err)
+		msg = fmt.Sprintf("failed to read %q from %d: %v", s.Name(), offset, err)
 		return 0, err
 	}
 
-	status = statusSuccess
-	msg = fmt.Sprintf("Offset set to %v for file with path %q", res, f.name)
+	s.reopen(s.info(size), reader, offset)
 
-	f.logger.Logf("Set file offset at %v", f.offset)
+	st = file.StatusSuccess
+	msg = fmt.Sprintf("Sought to position %d in %q", offset, s.Name())
 
-	return res, nil
+	return offset, nil
 }
 
-// sendOperationStats logs the FileLog of any file operations performed in S3.
-func (f *S3File) sendOperationStats(fl *FileLog, startTime time.Time) {
-	duration := time.Since(startTime).Microseconds()
+// Write replaces the object at once, as earlier releases did. At offset 0 the object becomes
+// p; at any other offset the bytes before the offset and the bytes after the written ones are
+// kept. The offset moves past p, and a later Read starts there and sees the new bytes.
+func (s *S3File) Write(p []byte) (int, error) {
+	if s.fs == nil {
+		return s.CommonFile.Write(p)
+	}
 
-	fl.Duration = duration
+	var msg string
 
-	f.logger.Debug(fl)
+	st := file.StatusError
+	start := time.Now()
+
+	defer s.observe(file.OpWrite, start, &st, &msg)
+
+	buffer := p
+
+	if s.offset != 0 {
+		current, err := s.fetch()
+		if err != nil {
+			msg = fmt.Sprintf("failed to read %q before writing: %v", s.Name(), err)
+			return 0, err
+		}
+
+		if buffer, err = splice(current, s.offset, p); err != nil {
+			msg = err.Error()
+			return 0, err
+		}
+	}
+
+	if err := s.put(buffer); err != nil {
+		msg = fmt.Sprintf("failed to write %q: %v", s.Name(), err)
+		return 0, err
+	}
+
+	s.offset += int64(len(p))
+	s.replace(buffer)
+
+	st = file.StatusSuccess
+	msg = fmt.Sprintf("Wrote %d bytes to %q", len(p), s.Name())
+
+	return len(p), nil
+}
+
+// WriteAt replaces the object at once with p written at off, keeping the other bytes. The
+// offset does not move.
+func (s *S3File) WriteAt(p []byte, off int64) (int, error) {
+	if s.fs == nil {
+		return s.CommonFile.WriteAt(p, off)
+	}
+
+	var msg string
+
+	st := file.StatusError
+	start := time.Now()
+
+	defer s.observe(file.OpWriteAt, start, &st, &msg)
+
+	current, err := s.fetch()
+	if err != nil {
+		msg = fmt.Sprintf("failed to read %q before writing: %v", s.Name(), err)
+		return 0, err
+	}
+
+	buffer, err := splice(current, off, p)
+	if err != nil {
+		msg = err.Error()
+		return 0, err
+	}
+
+	if err := s.put(buffer); err != nil {
+		msg = fmt.Sprintf("failed to write %q: %v", s.Name(), err)
+		return 0, err
+	}
+
+	s.replace(buffer)
+
+	st = file.StatusSuccess
+	msg = fmt.Sprintf("WriteAt %d bytes to %q at offset %d", len(p), s.Name(), off)
+
+	return len(p), nil
+}
+
+// splice returns current with p written at off. An offset outside [0, len(current)] is
+// file.ErrOutOfRange.
+func splice(current []byte, off int64, p []byte) ([]byte, error) {
+	if off < 0 || off > int64(len(current)) {
+		return nil, fmt.Errorf("%w: offset %d out of bounds [0, %d]", file.ErrOutOfRange, off, len(current))
+	}
+
+	out := make([]byte, 0, max(int64(len(current)), off+int64(len(p))))
+	out = append(out, current[:off]...)
+	out = append(out, p...)
+
+	if end := off + int64(len(p)); end < int64(len(current)) {
+		out = append(out, current[end:]...)
+	}
+
+	return out, nil
+}
+
+// fetch reads the whole object.
+func (s *S3File) fetch() ([]byte, error) {
+	r, err := s.fs.adapter.NewReader(context.Background(), s.Name())
+	if err != nil {
+		return nil, err
+	}
+
+	defer r.Close()
+
+	return io.ReadAll(r)
+}
+
+// put stores body as the whole object.
+func (s *S3File) put(body []byte) error {
+	w := s.fs.adapter.NewWriter(context.Background(), s.Name())
+
+	if _, err := w.Write(body); err != nil {
+		_ = w.Close()
+
+		return err
+	}
+
+	return w.Close()
+}
+
+// replace points the handle at body, the object as just written, positioned at the offset, so
+// reads and Size see the new bytes without another request.
+func (s *S3File) replace(body []byte) {
+	info := s.info(int64(len(body)))
+	info.LastModified = time.Now()
+
+	// Another client may have shrunk the object since the offset was set.
+	offset := min(s.offset, int64(len(body)))
+
+	s.reopen(info, io.NopCloser(bytes.NewReader(body[offset:])), offset)
+}
+
+func (s *S3File) info(size int64) *file.ObjectInfo {
+	return &file.ObjectInfo{
+		Name:         s.Name(),
+		Size:         size,
+		ContentType:  mime.TypeByExtension(path.Ext(s.Name())),
+		LastModified: s.ModTime(),
+	}
+}
+
+// reopen swaps in a fresh shared file around reader and moves the offset to offset.
+func (s *S3File) reopen(info *file.ObjectInfo, reader io.ReadCloser, offset int64) {
+	if s.owned != nil {
+		_ = s.owned.Close()
+	} else {
+		_ = s.CommonFile.Close()
+	}
+
+	s.owned = reader
+	s.offset = offset
+	s.CommonFile = file.NewCommonFile(s.fs.adapter, info.Name, info, reader,
+		s.fs.Logger, s.fs.Metrics, s.fs.Location)
+}
+
+func (s *S3File) observe(operation string, start time.Time, status, message *string) {
+	file.ObserveOperation(&file.OperationObservability{
+		Context:   context.Background(),
+		Logger:    s.fs.Logger,
+		Metrics:   s.fs.Metrics,
+		Operation: operation,
+		Location:  s.fs.Location,
+		Provider:  "FILE",
+		StartTime: start,
+		Status:    status,
+		Message:   message,
+	})
 }
