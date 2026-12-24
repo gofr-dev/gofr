@@ -117,6 +117,34 @@ resp, err := c.LLM().Chat(c, []ai.Message{
 The returned `*ai.Response` carries `Content`, `ToolCalls`, `Usage` (prompt and completion tokens)
 and the resolved `Model`.
 
+## Images and documents
+
+To send images or PDFs with a prompt, add them as `Parts` of a user message. Each part has a `MediaType`
+and either the bytes in `Data` or a `URL`:
+
+```go
+resp, err := c.LLM().Chat(c, []ai.Message{{
+	Role:    ai.RoleUser,
+	Content: "Does the photo match the invoice?",
+	Parts: []ai.Part{
+		{MediaType: "image/png", URL: "https://example.com/photo.png"},
+		{MediaType: "application/pdf", Data: pdfBytes, Name: "invoice.pdf"},
+	},
+}})
+```
+
+- **Images** (`image/...`) can be sent as bytes or by URL. The provider downloads the URL, so it must be able
+  to reach it.
+- **PDFs** (`application/pdf`) can be sent as bytes only, because the Chat Completions API takes no file URL.
+  Set `Name` to the file name.
+- `Content` is sent first, then the parts in order. `Content` may be empty.
+- A part that cannot be sent is an error, and no request is made: another media type, both or neither of
+  `Data` and `URL`, a PDF by URL, or parts on a message that is not from the user.
+- Support differs by provider and model. When a model does not accept a part, you get the provider's own
+  error.
+- Bytes are sent base64-encoded inside the request, which makes them about a third larger. The client sets
+  no size limit; the provider does.
+
 ## Streaming responses
 
 For a chat UI, stream tokens to the client as the model produces them. `ctx.LLM().Stream(...)`
@@ -242,7 +270,7 @@ since embeddings bill input alone.
 ### Logs
 
 A structured line per call with provider, model, operation, token counts (including cached and
-reasoning when reported) and status. Prompt and completion text are never logged, and the API key
+reasoning when reported) and status. Prompt text, attachments and completion text are never logged, and the API key
 never appears in a log, error, span or health detail.
 
 ### Health

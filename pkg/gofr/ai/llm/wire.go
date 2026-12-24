@@ -1,14 +1,26 @@
 package llm
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"math"
+	"mime"
 	"strings"
 
 	"gofr.dev/pkg/gofr/ai"
 )
 
 const functionType = "function"
+
+const (
+	partTypeText  = "text"
+	partTypeImage = "image_url"
+	partTypeFile  = "file"
+
+	mediaTypePDF     = "application/pdf"
+	mediaPrefixImage = "image/"
+)
 
 // emptyJSONObject is the normalized value for empty or invalid tool-call arguments.
 const emptyJSONObject = "{}"
@@ -34,9 +46,25 @@ type streamOptions struct {
 
 type wireMessage struct {
 	Role       string            `json:"role"`
-	Content    string            `json:"content"`
+	Content    any               `json:"content"` // a string, or []wirePart when the message has parts
 	ToolCallID string            `json:"tool_call_id,omitempty"`
 	ToolCalls  []wireRequestTool `json:"tool_calls,omitempty"`
+}
+
+type wirePart struct {
+	Type     string        `json:"type"`
+	Text     string        `json:"text,omitempty"`
+	ImageURL *wireImageURL `json:"image_url,omitempty"`
+	File     *wireFile     `json:"file,omitempty"`
+}
+
+type wireImageURL struct {
+	URL string `json:"url"`
+}
+
+type wireFile struct {
+	FileData string `json:"file_data"`
+	Filename string `json:"filename,omitempty"`
 }
 
 type wireRequestTool struct {
@@ -282,19 +310,83 @@ type streamToolCallDelta struct {
 	} `json:"function"`
 }
 
-func toWireMessages(messages []ai.Message) []wireMessage {
+func toWireMessages(messages []ai.Message) ([]wireMessage, error) {
 	out := make([]wireMessage, len(messages))
 
 	for i := range messages {
+		content, err := toWireContent(&messages[i])
+		if err != nil {
+			return nil, fmt.Errorf("%w: message %d", err, i)
+		}
+
 		out[i] = wireMessage{
 			Role:       messages[i].Role,
-			Content:    messages[i].Content,
+			Content:    content,
 			ToolCallID: messages[i].ToolCallID,
 			ToolCalls:  toWireRequestTools(messages[i].ToolCalls),
 		}
 	}
 
-	return out
+	return out, nil
+}
+
+// toWireContent returns a plain string for a message without parts, because some OpenAI-compatible
+// servers accept only a string.
+func toWireContent(msg *ai.Message) (any, error) {
+	if len(msg.Parts) == 0 {
+		return msg.Content, nil
+	}
+
+	if msg.Role != ai.RoleUser {
+		return nil, errPartRole
+	}
+
+	out := make([]wirePart, 0, len(msg.Parts)+1)
+
+	if msg.Content != "" {
+		out = append(out, wirePart{Type: partTypeText, Text: msg.Content})
+	}
+
+	for i := range msg.Parts {
+		part, err := toWirePart(&msg.Parts[i])
+		if err != nil {
+			// Name the part by position and media type only: its contents and URL are prompt content.
+			return nil, fmt.Errorf("%w: part %d (media type %q)", err, i, msg.Parts[i].MediaType)
+		}
+
+		out = append(out, part)
+	}
+
+	return out, nil
+}
+
+func toWirePart(p *ai.Part) (wirePart, error) {
+	mediaType, _, err := mime.ParseMediaType(p.MediaType)
+	if err != nil {
+		return wirePart{}, errPartMediaType
+	}
+
+	isImage := strings.HasPrefix(mediaType, mediaPrefixImage)
+
+	switch {
+	case !isImage && mediaType != mediaTypePDF:
+		return wirePart{}, errPartMediaType
+	case (len(p.Data) == 0) == (p.URL == ""):
+		return wirePart{}, errPartSource
+	case !isImage && p.URL != "":
+		return wirePart{}, errPartPDFURL
+	}
+
+	url := p.URL
+	if url == "" {
+		url = "data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(p.Data)
+	}
+
+	if isImage {
+		return wirePart{Type: partTypeImage, ImageURL: &wireImageURL{URL: url}}, nil
+	}
+
+	return wirePart{Type: partTypeFile, File: &wireFile{FileData: url, Filename: p.Name}}, nil
 }
 
 func toWireRequestTools(calls []ai.ToolCall) []wireRequestTool {

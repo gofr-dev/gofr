@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"gofr.dev/pkg/gofr/ai"
 )
@@ -235,7 +236,62 @@ func TestToWireMessages(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.desc, func(t *testing.T) {
-			assert.Equal(t, tc.exp, toWireMessages(tc.messages))
+			got, err := toWireMessages(tc.messages)
+			require.NoError(t, err)
+			assert.Equal(t, tc.exp, got)
+		})
+	}
+}
+
+func TestToWireMessages_JSON(t *testing.T) {
+	tests := []struct {
+		desc string
+		msg  ai.Message
+		exp  string
+	}{
+		{
+			desc: "no parts keeps content a string",
+			msg:  ai.Message{Role: ai.RoleUser, Content: "hi"},
+			exp:  `[{"role":"user","content":"hi"}]`,
+		},
+		{
+			desc: "no parts and no content keeps an empty string",
+			msg:  ai.Message{Role: ai.RoleAssistant, Parts: []ai.Part{}},
+			exp:  `[{"role":"assistant","content":""}]`,
+		},
+		{
+			desc: "text comes before an image by URL",
+			msg: ai.Message{Role: ai.RoleUser, Content: "what is this?", Parts: []ai.Part{
+				{MediaType: "image/png", URL: "https://example.com/a.png?x=1&y=2"},
+			}},
+			exp: `[{"role":"user","content":[{"type":"text","text":"what is this?"},` +
+				`{"type":"image_url","image_url":{"url":"https://example.com/a.png?x=1&y=2"}}]}]`,
+		},
+		{
+			desc: "image by bytes without text, media type normalized",
+			msg:  ai.Message{Role: ai.RoleUser, Parts: []ai.Part{{MediaType: "Image/JPEG; q=1", Data: []byte("img")}}},
+			exp:  `[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,aW1n"}}]}]`,
+		},
+		{
+			desc: "PDFs by bytes, with and without a name",
+			msg: ai.Message{Role: ai.RoleUser, Parts: []ai.Part{
+				{MediaType: "application/pdf", Data: []byte("pdf"), Name: "invoice.pdf"},
+				{MediaType: "application/pdf", Data: []byte("pdf")},
+			}},
+			exp: `[{"role":"user","content":[` +
+				`{"type":"file","file":{"file_data":"data:application/pdf;base64,cGRm","filename":"invoice.pdf"}},` +
+				`{"type":"file","file":{"file_data":"data:application/pdf;base64,cGRm"}}]}]`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			wire, err := toWireMessages([]ai.Message{tc.msg})
+			require.NoError(t, err)
+
+			got, err := json.Marshal(wire)
+			require.NoError(t, err)
+			assert.JSONEq(t, tc.exp, string(got))
 		})
 	}
 }
