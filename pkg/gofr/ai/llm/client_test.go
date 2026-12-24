@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -128,6 +129,111 @@ func TestClient_BuildRequest_StreamRequestsUsage(t *testing.T) {
 	plain, err := c.buildRequest([]ai.Message{{Role: ai.RoleUser, Content: "hi"}}, nil, false)
 	require.NoError(t, err)
 	assert.NotContains(t, string(plain), "stream_options")
+}
+
+// recordingServer answers every request with reply and stores the last request body in gotBody.
+func recordingServer(reply string, gotBody *string) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		*gotBody = string(b)
+
+		_, _ = io.WriteString(w, reply)
+	}))
+}
+
+func TestClient_ResponseSchema_RequestBody(t *testing.T) {
+	const (
+		chatReply = `{"choices":[{"message":{"content":"{}"}}]}`
+		messages  = `"model":"test-model","messages":[{"role":"user","content":"hi"}]`
+		format    = `"response_format":{"type":"json_schema","json_schema":` +
+			`{"name":"invoice","schema":{"type":"object"},"strict":true}}`
+		streaming = `"stream":true,"stream_options":{"include_usage":true}`
+	)
+
+	msgs := []ai.Message{{Role: ai.RoleUser, Content: "hi"}}
+
+	chat := func(ctx context.Context, m ai.LLM, opts ...ai.Option) error {
+		_, err := m.Chat(ctx, msgs, opts...)
+		return err
+	}
+	generate := func(ctx context.Context, m ai.LLM, opts ...ai.Option) error {
+		_, err := m.Generate(ctx, "hi", opts...)
+		return err
+	}
+	stream := func(ctx context.Context, m ai.LLM, opts ...ai.Option) error {
+		s, err := m.Stream(ctx, msgs, opts...)
+		if err != nil {
+			return err
+		}
+
+		return s.Close()
+	}
+
+	withSchema := []ai.Option{ai.WithResponseSchema("invoice", json.RawMessage(`{"type":"object"}`))}
+
+	tests := []struct {
+		desc  string
+		call  func(ctx context.Context, m ai.LLM, opts ...ai.Option) error
+		opts  []ai.Option
+		reply string
+		exp   string
+	}{
+		{"chat with schema", chat, withSchema, chatReply, "{" + messages + "," + format + "}"},
+		{"generate with schema", generate, withSchema, chatReply, "{" + messages + "," + format + "}"},
+		{"stream with schema", stream, withSchema, "data: [DONE]\n", "{" + messages + "," + format + "," + streaming + "}"},
+		{"chat without schema", chat, nil, chatReply, "{" + messages + "}"},
+		{"stream without schema", stream, nil, "data: [DONE]\n", "{" + messages + "," + streaming + "}"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			var got string
+
+			srv := recordingServer(tc.reply, &got)
+			defer srv.Close()
+
+			m := ai.NewLLM(testClient(t, OpenAI, srv.URL), ai.Deps{})
+
+			require.NoError(t, tc.call(t.Context(), m, tc.opts...))
+			assert.JSONEq(t, tc.exp, got)
+		})
+	}
+}
+
+func TestClient_ResponseSchema_InvalidSendsNothing(t *testing.T) {
+	var count atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { count.Add(1) }))
+	defer srv.Close()
+
+	c := testClient(t, OpenAI, srv.URL)
+	msgs := []ai.Message{{Role: ai.RoleUser, Content: "hi"}}
+
+	tests := []struct {
+		desc   string
+		name   string
+		schema json.RawMessage
+		exp    error
+	}{
+		{"empty name", "", json.RawMessage(`{}`), errResponseSchema},
+		{"nil schema", "invoice", nil, errResponseSchema},
+		{"empty schema", "invoice", json.RawMessage{}, errResponseSchema},
+		{"schema is not valid JSON", "invoice", json.RawMessage(`{"type":`), errEncodeRequest},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			opt := ai.WithResponseSchema(tc.name, tc.schema)
+
+			_, err := c.Chat(t.Context(), msgs, opt)
+			require.ErrorIs(t, err, tc.exp)
+
+			_, err = c.Stream(t.Context(), msgs, opt)
+			require.ErrorIs(t, err, tc.exp)
+
+			assert.Zero(t, count.Load(), "no request may be sent")
+		})
+	}
 }
 
 func TestClient_Chat_MissingUsage(t *testing.T) {

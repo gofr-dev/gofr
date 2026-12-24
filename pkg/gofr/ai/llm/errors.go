@@ -11,4 +11,5 @@ var (
 	errStreamRead       = errors.New("llm: stream read failed")
 	errProvider         = errors.New("llm: provider returned an error")
 	errUnknownProvider  = errors.New("llm: unknown provider and no BaseURL set")
+	errResponseSchema   = errors.New("llm: response schema needs a name and a schema")
 )
