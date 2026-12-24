@@ -27,17 +27,19 @@ func (c *Client) establishConnection() error {
 	c.streamManager = newStreamManager(js, c.logger)
 	c.subManager = newSubscriptionManager(batchSize)
 
-	c.logger.Logf("connected to NATS server '%s'", c.Config.Server)
+	c.logger.Logf("connected to NATS server '%s'", redactServerURL(c.Config.Server))
 
 	return nil
 }
 
 func (c *Client) retryConnect() {
+	server := redactServerURL(c.Config.Server)
+
 	for {
-		c.logger.Debugf("connecting to NATS server at %v", c.Config.Server)
+		c.logger.Debugf("connecting to NATS server at %v", server)
 
 		if err := c.establishConnection(); err != nil {
-			c.logger.Errorf("failed to connect to NATS server at %v: %v", c.Config.Server, err)
+			c.logger.Errorf("failed to connect to NATS server at %v: %v", server, redactServerError(err, c.Config.Server))
 
 			time.Sleep(defaultRetryTimeout)
 

@@ -67,7 +67,9 @@ func (c *Client) UseTracer(tracer any) {
 
 // Connect establishes a connection to NATS-KV and registers metrics using the provided configuration when the client is created.
 func (c *Client) Connect() {
-	c.logger.Debugf("connecting to NATS-KV Store at %v with bucket %q", c.configs.Server, c.configs.Bucket)
+	server := redactServerURL(c.configs.Server)
+
+	c.logger.Debugf("connecting to NATS-KV Store at %v with bucket %q", server, c.configs.Bucket)
 
 	natsBuckets := []float64{
 		.05, .075, .1, .125, .15, .2, .3, .5, .75, 1, 2, 3, 5, 7.5, 10, // 50µs-10ms
@@ -77,7 +79,7 @@ func (c *Client) Connect() {
 
 	nc, err := nats.Connect(c.configs.Server)
 	if err != nil {
-		c.logger.Errorf("error while connecting to NATS: %v", err)
+		c.logger.Errorf("error while connecting to NATS: %v", redactServerError(err, c.configs.Server))
 		return
 	}
 
@@ -103,7 +105,7 @@ func (c *Client) Connect() {
 	}
 
 	c.kv = kv
-	c.logger.Infof("successfully connected to NATS-KV Store at %s:%s ", c.configs.Server, c.configs.Bucket)
+	c.logger.Infof("successfully connected to NATS-KV Store at %s:%s ", server, c.configs.Bucket)
 }
 
 func (c *Client) Get(ctx context.Context, key string) (string, error) {
@@ -163,7 +165,9 @@ func (c *Client) HealthCheck(ctx context.Context) (any, error) {
 		Details: make(map[string]any),
 	}
 
-	h.Details["url"] = c.configs.Server
+	server := redactServerURL(c.configs.Server)
+
+	h.Details["url"] = server
 	h.Details["bucket"] = c.configs.Bucket
 
 	_, err := c.js.AccountInfo()
@@ -173,7 +177,7 @@ func (c *Client) HealthCheck(ctx context.Context) (any, error) {
 		c.logger.Debug(&Log{
 			Type:     opHealthCheck,
 			Key:      "health",
-			Value:    fmt.Sprintf("Connection failed for bucket '%s' at '%s'", c.configs.Bucket, c.configs.Server),
+			Value:    fmt.Sprintf("Connection failed for bucket '%s' at '%s'", c.configs.Bucket, server),
 			Duration: time.Since(start).Microseconds(),
 		})
 
@@ -189,7 +193,7 @@ func (c *Client) HealthCheck(ctx context.Context) (any, error) {
 	c.logger.Debug(&Log{
 		Type:     opHealthCheck,
 		Key:      "health",
-		Value:    fmt.Sprintf("Checking connection status for bucket '%s' at '%s'", c.configs.Bucket, c.configs.Server),
+		Value:    fmt.Sprintf("Checking connection status for bucket '%s' at '%s'", c.configs.Bucket, server),
 		Duration: time.Since(start).Microseconds(),
 	})
 
