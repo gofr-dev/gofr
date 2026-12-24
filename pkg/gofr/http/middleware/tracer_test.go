@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -273,9 +272,8 @@ func TestTracePropagation_BaggageRoundTrip(t *testing.T) {
 // (http.method, http.status_code) breaks downstream dashboards built
 // against the current semconv and must fail this test.
 //
-// We also assert the span name follows the OTel HTTP convention
-// "METHOD /route-template" (was the static "gofr-router" before this
-// stack removed the otelhttp.NewHandler wrap).
+// We also assert the span is named after the requested path while http.route
+// keeps the route template.
 func TestTracer_EmitsOTelHTTPSemconvAttributes(t *testing.T) {
 	rec := tracetest.NewSpanRecorder()
 	tp := trace.NewTracerProvider(trace.WithSpanProcessor(rec))
@@ -296,10 +294,7 @@ func TestTracer_EmitsOTelHTTPSemconvAttributes(t *testing.T) {
 
 	got := spans[0]
 
-	// Span name must follow "METHOD /route-template" semconv guidance —
-	// concrete URL (/users/42) would explode cardinality.
-	assert.Equal(t, "GET /users/{id}", got.Name(),
-		"span name must follow OTel HTTP semconv 'METHOD /route'")
+	assert.Equal(t, "GET /users/42", got.Name(), "span name must show the requested path")
 
 	attrs := make(map[attribute.Key]attribute.Value, len(got.Attributes()))
 	for _, kv := range got.Attributes() {
@@ -323,7 +318,7 @@ func TestTracer_EmitsOTelHTTPSemconvAttributes(t *testing.T) {
 	assert.Equal(t, int64(http.StatusCreated), attrs[attribute.Key("http.response.status_code")].AsInt64())
 }
 
-// TestBuildSpanName pins the OTel HTTP semconv span-name format. The
+// TestBuildSpanName pins the span-name format. The
 // construction changes; the content must not.
 func TestBuildSpanName(t *testing.T) {
 	tests := []struct {
@@ -367,7 +362,7 @@ func TestBuildSpanNameAllocs(t *testing.T) {
 }
 
 // TestTracerSpanNameEndToEnd proves the span actually emitted through the
-// middleware still carries the route-template name, not a concrete path.
+// middleware carries the requested path, and http.route the template.
 func TestTracerSpanNameEndToEnd(t *testing.T) {
 	exporter := tracetest.NewInMemoryExporter()
 	otel.SetTracerProvider(trace.NewTracerProvider(trace.WithSyncer(exporter)))
@@ -382,7 +377,7 @@ func TestTracerSpanNameEndToEnd(t *testing.T) {
 
 	spans := exporter.GetSpans()
 	require.Len(t, spans, 1)
-	require.Equal(t, "GET /users/{id}", spans[0].Name)
+	require.Equal(t, "GET /users/42", spans[0].Name)
 
 	var route string
 
@@ -980,8 +975,8 @@ func Test_TracerContract_InstrumentationScopeName(t *testing.T) {
 	assert.Empty(t, spans[0].InstrumentationScope().SchemaURL)
 }
 
-// Test_TracerContract_SpanName pins "METHOD /route-template" across the mux
-// route-resolution paths.
+// Test_TracerContract_SpanName pins "METHOD /requested/path", and http.route,
+// across the mux route-resolution paths.
 func Test_TracerContract_SpanName(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -990,30 +985,34 @@ func Test_TracerContract_SpanName(t *testing.T) {
 		method string
 		target string
 		want   string
+		// wantRoute is http.route when it is not the path of the request.
+		wantRoute string
 	}{
 		{
-			name: "mux matched route uses path template",
+			name: "mux matched route",
 			build: func(h http.Handler) http.Handler {
 				r := mux.NewRouter()
 				r.Handle("/users/{id}", h).Methods(http.MethodGet)
 
 				return r
 			},
-			method: http.MethodGet,
-			target: "/users/42",
-			want:   "GET /users/{id}",
+			method:    http.MethodGet,
+			target:    "/users/42",
+			want:      "GET /users/42",
+			wantRoute: "/users/{id}",
 		},
 		{
-			name: "mux PathPrefix-only route still yields a template",
+			name: "mux PathPrefix-only route",
 			build: func(h http.Handler) http.Handler {
 				r := mux.NewRouter()
 				r.PathPrefix("/static").Handler(h)
 
 				return r
 			},
-			method: http.MethodGet,
-			target: "/static/css/app.css",
-			want:   "GET /static",
+			method:    http.MethodGet,
+			target:    "/static/css/app.css",
+			want:      "GET /static/css/app.css",
+			wantRoute: "/static",
 		},
 		{
 			name: "mux route without any path matcher falls back to URL.Path",
@@ -1068,9 +1067,13 @@ func Test_TracerContract_SpanName(t *testing.T) {
 			spans := rec.Ended()
 			require.Len(t, spans, 1)
 			assert.Equal(t, tc.want, spans[0].Name())
-			// http.route always equals the route portion of the span name.
-			assert.Equal(t, strings.TrimPrefix(tc.want, strings.ToUpper(tc.method)+" "),
-				tracerCharAttrs(spans[0])[2].Value.AsString())
+
+			wantRoute := tc.wantRoute
+			if wantRoute == "" {
+				wantRoute = tc.target
+			}
+
+			assert.Equal(t, wantRoute, tracerCharAttrs(spans[0])[2].Value.AsString())
 		})
 	}
 }

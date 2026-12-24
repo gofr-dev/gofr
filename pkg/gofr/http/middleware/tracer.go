@@ -30,7 +30,7 @@ func methodKV(method string) attribute.KeyValue {
 	return attribute.String("http.request.method", method)
 }
 
-// buildSpanName renders the OTel HTTP semconv span name ("GET /users/{id}").
+// buildSpanName renders the span name ("GET /users/42").
 //
 // Concatenation rather than fmt.Sprintf. Both cost the one unavoidable
 // allocation for the result string, so this is a CPU saving only, not an
@@ -50,15 +50,15 @@ func buildSpanName(method, route string) string {
 const unmatchedRouteLabel = "<unmatched>"
 
 // routeTemplate returns the matched route template (e.g. "/users/{id}") for the request, otherwise
-// the raw URL path. Used for the span name and http.route attribute so tracing cardinality stays
-// bounded by route count, not request count.
+// the raw URL path. Used for the http.route attribute, so that attribute stays bounded by route
+// count, not request count, whatever paths are requested. The span name has the requested path.
 //
 // The bool reports whether a template was resolved, which is what makes the span-name cache safe:
 // only a templated route may be cached, since a raw path is unbounded and would grow the cache once
 // per distinct request. gofrhttp.RouteTemplate resolves the template under both the trie and the
 // default mux router.
 //
-// A request GoFr's 404 catch-all served reports unmatchedRouteLabel ("GET <unmatched>"), not the
+// A request GoFr's 404 catch-all served reports unmatchedRouteLabel ("<unmatched>"), not the
 // catch-all's template "/", so it is not mistaken for an application route at "/" (gofr#4457). The
 // catch-all is recognized by its registration mark, never by its template: a route at "/" and a
 // static directory served from "/" share that template and keep reporting "/". The label is a
@@ -75,8 +75,8 @@ func routeTemplate(r *http.Request) (route string, templated bool) {
 	return r.URL.Path, false
 }
 
-// spanMeta is the immutable per-route span data: the semconv span name and the
-// start options carrying its attributes. Both are pure functions of (method,
+// spanMeta is the immutable per-route span data: the name the span starts with and
+// the start options carrying its attributes. Both are pure functions of (method,
 // route), so they are provider-independent and safe to share process wide even
 // across TracerProvider replacement.
 type spanMeta struct {
@@ -202,6 +202,12 @@ func Tracer(inner http.Handler) http.Handler {
 		// unsampled one. That is a hard bug to find from the symptom, so it is worth
 		// knowing before inserting anything at that position.
 		if span.IsRecording() {
+			// The span is named after the path as it was requested. Set here and not at the start,
+			// because the name is a new string per path, which a span nobody records does not need.
+			if r.URL.Path != route {
+				span.SetName(buildSpanName(method, r.URL.Path))
+			}
+
 			srw, ok := w.(*StatusResponseWriter)
 			if !ok {
 				srw = &StatusResponseWriter{ResponseWriter: w}
