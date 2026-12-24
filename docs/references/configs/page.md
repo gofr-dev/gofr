@@ -269,6 +269,11 @@ This document lists all the configuration options supported by the GoFr framewor
 - KEY_FILE
 - Set the path to your PEM key file for the HTTPS server to establish a secure connection.
 
+---
+
+- WS_MAX_MESSAGE_BYTES
+- Set the largest incoming WebSocket message, in bytes. A larger message closes the connection with close code 1009. If unset or `0`, messages are not limited. A negative or non-numeric value logs a warning and applies no limit. See [Message Size Limit](/docs/advanced-guide/websocket#message-size-limit).
+
 {% /table %}
 
 ### CORS
@@ -557,7 +562,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 - REDIS_REDACT_ARGS
-- Set to `true` to hide command arguments (keys and values): each one becomes `*****` in the debug query log, and trace spans drop the `db.statement` attribute but are still named after the command. Redis pub/sub message bodies are masked in the debug log too.
+- Set to `true` to hide command arguments (keys and values): each one becomes `*****` in the debug query log, and trace spans drop the `db.statement` attribute but are still named after the command. Redis pub/sub message bodies are masked in the debug log too. Passwords are always masked, whatever this is set to.
 -  false
 
 ---
@@ -719,7 +724,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  PUBSUB_OFFSET
--  Where a consumer group starts reading a partition that has no committed offset. Must be a number: `0` for the earliest message, `-1` for the latest (only messages published after the consumer starts). A value that is not a number is logged as an error and the default is used.
+-  Where a consumer group starts reading a partition that has no committed offset. Must be a number: `0` for the earliest message, `-1` for the latest (only messages published after the consumer starts). A value that is not a number is logged as an error and the default is used. Any number other than `0`, `-1` or `-2` is logged as an error and `-1` is used.
 -  -1
 
 ---
@@ -898,8 +903,17 @@ This document lists all the configuration options supported by the GoFr framewor
 -  MQTT_KEEP_ALIVE
 -  Sends regular messages to check the link is active. May not work as expected if handling func is blocking execution
 
-- MQTT_RETRIEVE_RETAINED
-- Retrieve retained messages on subscription
+---
+
+-  MQTT_PUBLISH_RETAINED
+-  Publish every message with the MQTT retain flag set. The broker keeps the last message on each topic and delivers it to subscribers that connect later, including the app's own subscribers after a restart. It stays until an empty retained message is published to that topic; turning this key off does not remove it.
+-  false
+
+---
+
+-  MQTT_RETRIEVE_RETAINED
+-  Deprecated: use MQTT_PUBLISH_RETAINED. Despite its name, it sets the retain flag on every published message. It does not control receiving retained messages: MQTT 3.1.1 brokers always deliver them to new subscribers. When MQTT_HOST is set, it also enables paho's ResumeSubs option, which MQTT_PUBLISH_RETAINED does not. If either key is true, messages are retained.
+-  false
 
 {% /table %}
 
