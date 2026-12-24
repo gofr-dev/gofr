@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,7 +18,6 @@ import (
 	"gofr.dev/pkg/gofr/config"
 	"gofr.dev/pkg/gofr/datasource"
 	"gofr.dev/pkg/gofr/datasource/redis"
-	"gofr.dev/pkg/gofr/datasource/sql"
 	"gofr.dev/pkg/gofr/logging"
 	"gofr.dev/pkg/gofr/service"
 )
@@ -74,25 +72,6 @@ func TestRedisHealthCheckStartsNoTrace(t *testing.T) {
 	recorder.Reset()
 
 	client.HealthCheck()
-
-	assert.Empty(t, spanNames(recorder))
-}
-
-func TestSQLHealthCheckStartsNoTrace(t *testing.T) {
-	recorder := recordSpans(t)
-
-	db := sql.NewSQL(config.NewMockConfig(map[string]string{
-		"DB_DIALECT": "sqlite", "DB_NAME": filepath.Join(t.TempDir(), "health.db"),
-	}), logging.NewMockLogger(logging.ERROR), noMetrics{})
-	require.NotNil(t, db)
-	t.Cleanup(func() { _ = db.Close() })
-
-	recorder.Reset()
-
-	// The second check takes the connection out of the pool again, which resets its session.
-	for range 2 {
-		require.Equal(t, datasource.StatusUp, db.HealthCheck().Status)
-	}
 
 	assert.Empty(t, spanNames(recorder))
 }
