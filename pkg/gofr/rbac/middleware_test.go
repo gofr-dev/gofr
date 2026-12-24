@@ -1822,6 +1822,12 @@ func TestMiddleware_TraceRouteLabels(t *testing.T) {
 	}
 }
 
+// TestUnknownRouteLabelLiteral pins the label the HTTP tracer span also uses for a request GoFr's
+// catch-all served (middleware.unmatchedRouteLabel), so one search finds a 404 in both spans.
+func TestUnknownRouteLabelLiteral(t *testing.T) {
+	assert.Equal(t, "<unmatched>", unknownRouteLabel)
+}
+
 func TestMiddleware_LiteralPatternDoesNotBypassProtectedHandler(t *testing.T) {
 	// A request whose URL-encoded path matches a pattern rule's literal string (e.g. "/reports/%7Bid:%5B0-9%5D+%7D")
 	// must not bypass authentication when a narrower protected route covers it.
