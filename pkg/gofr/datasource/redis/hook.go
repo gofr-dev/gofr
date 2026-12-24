@@ -89,12 +89,7 @@ func (r *redisHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 		start := time.Now()
 		err := next(ctx, cmd)
 
-		args := cmd.Args()
-		if r.config.hideArgs {
-			args = maskCmdArgs(args)
-		}
-
-		r.sendOperationStats(start, cmd.Name(), args...)
+		r.sendOperationStats(start, cmd.Name(), logArgs(cmd.Args(), r.config.hideArgs)...)
 
 		return err
 	}
@@ -118,7 +113,8 @@ func (r *redisHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.Pr
 	}
 }
 
-// pipelineCmds logs each pipelined command with its reply, e.g. "get key: value".
+// pipelineCmds logs each pipelined command with its reply, e.g. "get key: value"
+// (a credential command logs only its masked arguments).
 // The text is built only when the entry is written, so a Debug entry that the
 // logger drops (LOG_LEVEL above DEBUG) costs nothing per command. A redis.Cmder
 // has no exported fields, so logging the commands themselves would print each
@@ -139,6 +135,15 @@ func (p pipelineCmds) texts() []string {
 	logged := make([]string, len(p))
 
 	for i, cmd := range p {
+		if secret := credentialArgs(cmd.Args()); secret != nil {
+			// cmd.String() prints every argument and cannot be split safely, so a
+			// credential command logs its masked arguments and drops the reply and
+			// the error text, which can repeat the arguments back.
+			logged[i] = maskedText(cmd.Args(), secret)
+
+			continue
+		}
+
 		logged[i] = cmd.String()
 	}
 

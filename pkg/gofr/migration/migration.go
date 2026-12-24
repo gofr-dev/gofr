@@ -67,6 +67,10 @@ type transactionData struct {
 	// during the migration UP function execution. Only datasources
 	// present in this map will have their migration records committed.
 	UsedDatasources map[string]bool
+
+	// OwnerID identifies the migration lock held by this run, so a datasource that exits
+	// on failure can release the lock first.
+	OwnerID string
 }
 
 func Run(migrationsMap map[int64]Migrate, c *container.Container) {
@@ -161,7 +165,7 @@ func acquireLockAndRun(c *container.Container, mg migrator, ds *Datasource, migr
 		return
 	}
 
-	runMigrations(ctx, c, mg, ds, migrationsMap, keys, lastMigration)
+	runMigrations(ctx, c, mg, ds, migrationsMap, keys, lastMigration, ownerID)
 }
 
 func hasNewMigrations(keys []int64, lastMigration int64) bool {
@@ -233,7 +237,7 @@ func runUP(c *container.Container, up MigrateFunc, ds *Datasource) (err error) {
 }
 
 func runMigrations(ctx context.Context, c *container.Container, mg migrator, ds *Datasource, migrationsMap map[int64]Migrate,
-	keys []int64, lastMigration int64) {
+	keys []int64, lastMigration int64, ownerID string) {
 	for _, currentMigration := range keys {
 		if currentMigration <= lastMigration {
 			c.Infof("skipping migration %v", currentMigration)
@@ -258,6 +262,8 @@ func runMigrations(ctx context.Context, c *container.Container, mg migrator, ds 
 
 			return
 		}
+
+		migrationInfo.OwnerID = ownerID
 
 		// Check if lock refresh failed after starting the transaction but before execution
 		select {

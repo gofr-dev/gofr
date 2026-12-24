@@ -107,6 +107,8 @@ app.Logger().Fatal("Startup Failure: Mandatory SSL certificate missing.", "path"
 
 Logs are well-structured, they are of type JSON when exported to a file, such that they can be pushed to logging systems such as {% new-tab-link title="Loki" href="https://grafana.com/oss/loki/" /%}, Elasticsearch, etc.
 
+An `error` argument whose type has no exported fields is written as its `Error()` text, so with `err := errors.New("disk full")`, `ctx.Error("save failed:", err)` produces `"message":["save failed:","disk full"]`. Errors made with `fmt.Errorf` and `errors.Join` are written the same way. An error type with exported fields, such as `*url.Error`, or one that implements `json.Marshaler` or `encoding.TextMarshaler`, keeps its JSON encoding. To log the text of such an error, pass `err.Error()`.
+
 ## Metrics
 
 Metrics enable performance monitoring by providing insights into response times, latency, throughput, resource utilization, tracking CPU, memory, and disk I/O consumption across services, facilitating capacity planning and scalability efforts.
@@ -368,7 +370,8 @@ first one, while registered routes keep their own series:
 METRICS_UNMATCHED_LIMIT=0
 ```
 
-At `0`, a route registered at `/` and static files are also recorded as `__unmatched__`.
+At `0`, static files are also recorded as `__unmatched__`. A route registered at `/` is a registered route and
+keeps its own series, with an empty `path` label.
 
 ### Example Dashboard
 
@@ -398,6 +401,14 @@ the intricate interactions between components.
 GoFr automatically exports traces for all requests and responses. GoFr uses
 {% new-tab-link title="OpenTelemetry" href="https://opentelemetry.io/docs/concepts/what-is-opentelemetry/" /%} , a popular tracing framework, to
 automatically add traces to all requests and responses.
+
+**HTTP Span Names:**
+
+Each HTTP request span is named after its method and the route template it matched, for example
+`GET /users/{id}`, and carries the same template in the `http.route` attribute. A request that matches no
+route, which GoFr answers with 404, is named after its method and `<unmatched>`, for example
+`GET <unmatched>`, with `http.route` set to `<unmatched>`, the same label the RBAC span uses. A route
+registered at `/` keeps `GET /`.
 
 **Automatic Correlation ID Propagation:**
 

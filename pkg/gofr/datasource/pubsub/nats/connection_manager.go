@@ -79,15 +79,23 @@ func NewConnectionManager(
 
 // Connect establishes a connection to NATS and sets up JetStream.
 func (cm *ConnectionManager) Connect() error {
-	opts := []nats.Option{nats.Name("GoFr NATS JetStreamClient")}
+	// nats.go gives up after 60 reconnect attempts, about two minutes, and then closes the connection for
+	// good. Keep reconnecting, so a longer broker outage does not need an application restart.
+	opts := []nats.Option{nats.Name("GoFr NATS JetStreamClient"), nats.MaxReconnects(-1)}
 
 	if cm.config.CredsFile != "" {
 		opts = append(opts, nats.UserCredentials(cm.config.CredsFile))
 	}
 
+	server := redactServerURL(cm.config.Server)
+
 	connInterface, err := cm.natsConnector.Connect(cm.config.Server, opts...)
 	if err != nil {
-		cm.logger.Debugf("Failed to connect to NATS server at %v: %v", cm.config.Server, err)
+		// The error is returned to callers that log it, so it must not carry the credentials either.
+		err = redactError(err, cm.config.Server)
+
+		cm.logger.Debugf("Failed to connect to NATS server at %v: %v", server, err)
+
 		return err
 	}
 
@@ -101,7 +109,7 @@ func (cm *ConnectionManager) Connect() error {
 
 	cm.conn = connInterface
 	cm.jStream = js
-	cm.logger.Logf("Successfully connected to NATS server at %v", cm.config.Server)
+	cm.logger.Logf("Successfully connected to NATS server at %v", server)
 
 	return nil
 }
@@ -161,12 +169,14 @@ func (cm *ConnectionManager) Health() datasource.Health {
 		}
 	}
 
+	server := redactServerURL(cm.config.Server)
+
 	status := cm.conn.Status()
 	if status == nats.CONNECTED {
 		return datasource.Health{
 			Status: datasource.StatusUp,
 			Details: map[string]any{
-				"server": cm.config.Server,
+				"server": server,
 			},
 		}
 	}
@@ -174,7 +184,7 @@ func (cm *ConnectionManager) Health() datasource.Health {
 	return datasource.Health{
 		Status: datasource.StatusDown,
 		Details: map[string]any{
-			"server": cm.config.Server,
+			"server": server,
 		},
 	}
 }
