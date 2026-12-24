@@ -993,7 +993,7 @@ func Test_acquireLockAndRun_RollbackGetsLockOwner(t *testing.T) {
 	assert.Equal(t, lockOwner, rollbackOwner)
 }
 
-// A panic inside a migration unwinds through the deferred unlock, so the lock is released.
+// A panic inside a migration is rolled back like a returned error. If rollback returns, the deferred unlock releases the lock.
 func Test_acquireLockAndRun_PanicReleasesLock(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	mockMigrator := NewMockmigrator(ctrl)
@@ -1007,9 +1007,10 @@ func Test_acquireLockAndRun_PanicReleasesLock(t *testing.T) {
 	mockMigrator.EXPECT().lock(gomock.Any(), gomock.Any(), mockContainer, gomock.Any()).Return(nil)
 	mockMigrator.EXPECT().getAppliedMigrations(mockContainer).Return(map[int64]struct{}{}, nil)
 	mockMigrator.EXPECT().beginTransaction(mockContainer).Return(transactionData{}, nil)
+	mockMigrator.EXPECT().rollback(mockContainer, gomock.Any()).Times(1)
 	mockMigrator.EXPECT().unlock(mockContainer, gomock.Any()).Return(nil).Times(1)
 
-	assert.PanicsWithValue(t, "boom", func() {
+	assert.NotPanics(t, func() {
 		acquireLockAndRun(mockContainer, mockMigrator, &Datasource{}, migrationMap, []int64{1})
 	})
 }
