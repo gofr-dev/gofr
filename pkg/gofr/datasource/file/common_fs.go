@@ -245,8 +245,18 @@ func (c *CommonFileSystem) RemoveAll(dirPath string) error {
 		return err
 	}
 
-	// Delete each object
+	// Delete each object in the directory. Object stores list by plain string
+	// prefix, so "logs" also returns "logs.txt" and "logs-archive/..." (#4725):
+	// keep only the directory itself and what is under "<dir>/". The path is
+	// cleaned because FTP lists "logs/a.txt" for "./logs" and "logs//" too. The
+	// root ("", "." or "/") has no such boundary and keeps everything listed.
+	dir := strings.TrimSuffix(path.Clean(dirPath), "/")
+
 	for _, obj := range objects {
+		if dir != "" && dir != "." && obj != dir && !strings.HasPrefix(obj, dir+"/") {
+			continue
+		}
+
 		if err := c.Provider.DeleteObject(ctx, obj); err != nil {
 			msg = fmt.Sprintf("failed to delete %q: %v", obj, err)
 			return err
@@ -435,7 +445,7 @@ func (c *CommonFileSystem) Create(name string) (File, error) {
 		return nil, errWriterNil
 	}
 
-	f := NewCommonFileWriter(c.Provider, name, writer, c.Logger, c.Metrics, c.Location)
+	f := c.newFileWriter(name, writer)
 
 	if err := writerStartError(writer); err != nil {
 		msg = fmt.Sprintf("failed to create %q: %v", name, err)
@@ -446,6 +456,14 @@ func (c *CommonFileSystem) Create(name string) (File, error) {
 	msg = fmt.Sprintf("Created %q for writing", name)
 
 	return f, nil
+}
+
+// newFileWriter returns a file for writing whose operations are recorded under the store's provider name.
+func (c *CommonFileSystem) newFileWriter(name string, writer io.WriteCloser) *CommonFile {
+	f := NewCommonFileWriter(c.Provider, name, writer, c.Logger, c.Metrics, c.Location)
+	f.providerName = c.ProviderName
+
+	return f
 }
 
 // writerStartError returns the error that a writer from StorageProvider.NewWriter or
@@ -501,7 +519,7 @@ func (c *CommonFileSystem) Open(name string) (File, error) {
 	st = StatusSuccess
 	msg = fmt.Sprintf("Opened %q for reading", name)
 
-	return NewCommonFile(
+	f := NewCommonFile(
 		c.Provider,
 		name,
 		info,
@@ -509,7 +527,10 @@ func (c *CommonFileSystem) Open(name string) (File, error) {
 		c.Logger,
 		c.Metrics,
 		c.Location,
-	), nil
+	)
+	f.providerName = c.ProviderName
+
+	return f, nil
 }
 
 // OpenFile opens a file with the specified flags and permissions.
@@ -598,11 +619,12 @@ func (c *CommonFileSystem) handleWriteFlags(name string, flag int) (File, error)
 		}
 
 		return &CommonFile{
-			name:     name,
-			writer:   writer,
-			logger:   c.Logger,
-			metrics:  c.Metrics,
-			location: c.Location,
+			name:         name,
+			writer:       writer,
+			logger:       c.Logger,
+			metrics:      c.Metrics,
+			location:     c.Location,
+			providerName: c.ProviderName,
 		}, nil
 	}
 
@@ -726,7 +748,7 @@ func (c *CommonFileSystem) CreateWithOptions(ctx context.Context, name string, o
 			return nil, errWriterNil
 		}
 
-		f := NewCommonFileWriter(c.Provider, name, writer, c.Logger, c.Metrics, c.Location)
+		f := c.newFileWriter(name, writer)
 
 		if err := writerStartError(writer); err != nil {
 			msg = fmt.Sprintf("failed to create %q: %v", name, err)
@@ -751,7 +773,7 @@ func (c *CommonFileSystem) CreateWithOptions(ctx context.Context, name string, o
 		return nil, errWriterNil
 	}
 
-	f := NewCommonFileWriter(c.Provider, name, writer, c.Logger, c.Metrics, c.Location)
+	f := c.newFileWriter(name, writer)
 
 	if err := writerStartError(writer); err != nil {
 		msg = fmt.Sprintf("failed to create %q: %v", name, err)

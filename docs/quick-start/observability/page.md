@@ -107,6 +107,8 @@ app.Logger().Fatal("Startup Failure: Mandatory SSL certificate missing.", "path"
 
 Logs are well-structured, they are of type JSON when exported to a file, such that they can be pushed to logging systems such as {% new-tab-link title="Loki" href="https://grafana.com/oss/loki/" /%}, Elasticsearch, etc.
 
+An `error` argument whose type has no exported fields is written as its `Error()` text, so with `err := errors.New("disk full")`, `ctx.Error("save failed:", err)` produces `"message":["save failed:","disk full"]`. Errors made with `fmt.Errorf` and `errors.Join` are written the same way. An error type with exported fields, such as `*url.Error`, or one that implements `json.Marshaler` or `encoding.TextMarshaler`, keeps its JSON encoding. To log the text of such an error, pass `err.Error()`.
+
 ## Metrics
 
 Metrics enable performance monitoring by providing insights into response times, latency, throughput, resource utilization, tracking CPU, memory, and disk I/O consumption across services, facilitating capacity planning and scalability efforts.
@@ -202,7 +204,7 @@ GoFr publishes metrics to port: _2121_ on _/metrics_ endpoint in Prometheus form
 
 - app_file_stats
 - histogram
-- Response time of file-store operations in microseconds, labeled by `type` (the operation), `provider` and `status` (`SUCCESS`, `ERROR`, or `NOT_FOUND` when the object does not exist)
+- Response time of file-store operations in microseconds, labeled by `type` (the operation), `provider` (the store, such as `GCS`, `Azure` or `FTP`, also for reads and writes on an open file) and `status` (`SUCCESS`, `ERROR`, or `NOT_FOUND` when the object does not exist)
 
 ---
 
@@ -369,7 +371,8 @@ METRICS_UNMATCHED_LIMIT=0
 ```
 
 At `0`, static files are also recorded as `__unmatched__`. A route registered at `/` is a registered route and
-keeps its own series, with an empty `path` label.
+keeps its own series, with an empty `path` label. So does a route registered with a path template, such as
+`/reports/{id}` serving `/reports/1.pdf`: its label is the template whatever the file extension.
 
 ### Example Dashboard
 

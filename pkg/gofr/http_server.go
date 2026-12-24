@@ -41,6 +41,9 @@ type httpServer struct {
 	certFile    string
 	keyFile     string
 	staticFiles map[string]string
+
+	// wsMaxMessageBytes is WS_MAX_MESSAGE_BYTES; zero means no limit.
+	wsMaxMessageBytes int64
 }
 
 var (

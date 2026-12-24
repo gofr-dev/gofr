@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"gofr.dev/pkg/gofr/config"
 	"gofr.dev/pkg/gofr/container"
 )
 
@@ -307,25 +308,34 @@ func TestRedisMigrator_Unlock(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+// newRedisContainer returns a container whose Redis client points at the given miniredis.
+func newRedisContainer(t *testing.T, s *miniredis.Miniredis) *container.Container {
+	t.Helper()
+
+	c := container.NewContainer(config.NewMockConfig(map[string]string{
+		"REDIS_HOST": s.Host(),
+		"REDIS_PORT": s.Port(),
+	}))
+
+	t.Cleanup(func() { _ = c.Close() })
+
+	return c
+}
+
 func TestRedisMigrator_CommitMigration(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	t.Cleanup(ctrl.Finish)
 
-	c, _ := container.NewMockContainer(t)
+	s := miniredis.RunT(t)
+	c := newRedisContainer(t, s)
 	mockMigrator := NewMockmigrator(ctrl)
 
-	s, _ := miniredis.Run()
-	defer s.Close()
-
-	client := goRedis.NewClient(&goRedis.Options{Addr: s.Addr()})
-	m := redisMigrator{Redis: client, migrator: mockMigrator}
-
-	pipeliner := client.TxPipeline()
+	m := redisMigrator{Redis: c.Redis, migrator: mockMigrator}
 
 	data := transactionData{
 		MigrationNumber: 1,
 		StartTime:       time.Now().Add(-1 * time.Second),
-		RedisTx:         pipeliner,
+		RedisTx:         c.Redis.TxPipeline(),
 		UsedDatasources: map[string]bool{dsRedis: true},
 	}
 
@@ -337,6 +347,52 @@ func TestRedisMigrator_CommitMigration(t *testing.T) {
 	// Verify data was written to miniredis
 	val := s.HGet("gofr_migrations", "1")
 	assert.NotEmpty(t, val)
+}
+
+func TestRedisMigrator_CommitMigration_CommandFailsInsideExec_NotRecorded(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	t.Cleanup(ctrl.Finish)
+
+	s := miniredis.RunT(t)
+	require.NoError(t, s.Set("counter", "abc"))
+
+	c := newRedisContainer(t, s)
+	mockLogger := container.NewMockLogger(ctrl)
+	c.Logger = mockLogger
+
+	// the inner migrator must not be asked to commit a migration that failed
+	m := redisMigrator{Redis: c.Redis, migrator: NewMockmigrator(ctrl)}
+
+	data := transactionData{
+		MigrationNumber: 1,
+		StartTime:       time.Now(),
+		RedisTx:         c.Redis.TxPipeline(),
+		UsedDatasources: map[string]bool{dsRedis: true},
+	}
+
+	data.RedisTx.Set(t.Context(), "feature:flag", "on", 0)
+	data.RedisTx.Incr(t.Context(), "counter")
+
+	mockLogger.EXPECT().Errorf("migration %v for Redis failed with err: %v", "1", gomock.Any())
+
+	err := m.commitMigration(c, &data)
+
+	require.ErrorContains(t, err, "not an integer")
+	assert.Empty(t, s.HGet("gofr_migrations", "1"), "a failed migration must not be recorded")
+
+	// control: Redis does not roll back, the command before the failing one was applied
+	got, getErr := s.Get("feature:flag")
+	require.NoError(t, getErr)
+	assert.Equal(t, "on", got)
+
+	// the failed migration is not skipped on the next start
+	base := NewMockmigrator(ctrl)
+	base.EXPECT().getAppliedMigrations(c).Return(map[int64]struct{}{}, nil)
+	mockLogger.EXPECT().Debugf("Redis applied migrations fetched: %v", gomock.Any())
+
+	applied, err := redisMigrator{Redis: c.Redis, migrator: base}.getAppliedMigrations(c)
+	require.NoError(t, err)
+	assert.NotContains(t, applied, int64(1))
 }
 
 func TestRedisMigrator_CommitMigration_ExecError(t *testing.T) {
@@ -361,6 +417,10 @@ func TestRedisMigrator_CommitMigration_ExecError(t *testing.T) {
 		UsedDatasources: map[string]bool{dsRedis: true},
 	}
 
+	// Queue one of the migration's own commands: an empty pipeline never reaches the server,
+	// so EXEC must have work to do for the closed miniredis below to make it fail.
+	data.RedisTx.Set(context.Background(), "key", "value", 0)
+
 	// We close the miniredis to simulate an execution error
 	s.Close()
 	mockLogger.EXPECT().Errorf(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
@@ -370,29 +430,49 @@ func TestRedisMigrator_CommitMigration_ExecError(t *testing.T) {
 }
 
 func TestRedisMigrator_Rollback(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	t.Cleanup(ctrl.Finish)
-
-	c, _ := container.NewMockContainer(t)
-	mockMigrator := NewMockmigrator(ctrl)
-	mockLogger := container.NewMockLogger(ctrl)
-	c.Logger = mockLogger
-
-	s, _ := miniredis.Run()
-	defer s.Close()
-
-	client := goRedis.NewClient(&goRedis.Options{Addr: s.Addr()})
-	m := redisMigrator{Redis: client, migrator: mockMigrator}
-
-	data := transactionData{
-		MigrationNumber: 1,
-		RedisTx:         client.TxPipeline(),
+	tests := []struct {
+		desc   string
+		result *goRedis.Cmd
+	}{
+		{desc: "lock owned by this process is released", result: goRedis.NewCmdResult(int64(1), nil)},
+		{desc: "lock held by another process is left alone", result: goRedis.NewCmdResult(int64(0), nil)},
+		{desc: "release error does not stop the exit", result: goRedis.NewCmdResult(nil, errEval)},
 	}
 
-	mockMigrator.EXPECT().rollback(c, &data)
-	mockLogger.EXPECT().Fatalf(gomock.Any(), gomock.Any())
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
 
-	m.rollback(c, &data)
+			c, mocks := container.NewMockContainer(t)
+			mockMigrator := NewMockmigrator(ctrl)
+			mockLogger := container.NewMockLogger(ctrl)
+			c.Logger = mockLogger
+
+			s, _ := miniredis.Run()
+			defer s.Close()
+
+			client := goRedis.NewClient(&goRedis.Options{Addr: s.Addr()})
+			m := redisMigrator{Redis: client, migrator: mockMigrator}
+
+			data := transactionData{
+				MigrationNumber: 1,
+				OwnerID:         "owner-1",
+				RedisTx:         client.TxPipeline(),
+			}
+
+			// The lock is released before Fatalf, because Fatalf exits the process and skips any defer.
+			gomock.InOrder(
+				mocks.Redis.EXPECT().Eval(gomock.Any(), gomock.Any(), []string{lockKey}, "owner-1").Return(tc.result),
+				mockMigrator.EXPECT().rollback(c, &data),
+				mockLogger.EXPECT().Fatalf(gomock.Any(), gomock.Any()),
+			)
+			mockLogger.EXPECT().Debug(gomock.Any()).AnyTimes()
+			mockLogger.EXPECT().Errorf(gomock.Any()).AnyTimes()
+			mockLogger.EXPECT().Errorf(gomock.Any(), gomock.Any()).AnyTimes()
+
+			m.rollback(c, &data)
+		})
+	}
 }
 
 func TestRedisMigrator_UnlockError(t *testing.T) {
@@ -500,56 +580,45 @@ func TestRedisMigrator_Unlock_NotOwned(t *testing.T) {
 	}
 }
 
-type hsetErrPipeliner struct {
-	goRedis.Pipeliner
-	err error
-}
-
-func (p hsetErrPipeliner) HSet(ctx context.Context, _ string, _ ...any) *goRedis.IntCmd {
-	cmd := goRedis.NewIntCmd(ctx)
-	cmd.SetErr(p.err)
-
-	return cmd
-}
-
 func TestRedisMigrator_CommitMigration_RecordErrors(t *testing.T) {
 	tests := []struct {
 		name      string
 		startTime time.Time
-		pipeline  func(client *goRedis.Client) goRedis.Pipeliner
+		setup     func(s *miniredis.Miniredis)
 		expErr    string
 	}{
 		{
 			name:      "record that cannot be marshaled",
 			startTime: time.Date(10000, time.January, 1, 0, 0, 0, 0, time.UTC),
-			pipeline:  func(client *goRedis.Client) goRedis.Pipeliner { return client.TxPipeline() },
+			setup:     func(*miniredis.Miniredis) {},
 			expErr:    "year outside of range",
 		},
 		{
 			name:      "hset failure",
 			startTime: time.Now(),
-			pipeline: func(*goRedis.Client) goRedis.Pipeliner {
-				return hsetErrPipeliner{err: errRedis}
-			},
-			expErr: errRedis.Error(),
+			// a string at the hash key makes HSET fail with WRONGTYPE
+			setup:  func(s *miniredis.Miniredis) { _ = s.Set("gofr_migrations", "x") },
+			expErr: "WRONGTYPE",
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
-			c, _ := container.NewMockContainer(t)
+
+			s := miniredis.RunT(t)
+			tc.setup(s)
+
+			c := newRedisContainer(t, s)
 			mockLogger := container.NewMockLogger(ctrl)
 			c.Logger = mockLogger
 
-			s := miniredis.RunT(t)
-			client := goRedis.NewClient(&goRedis.Options{Addr: s.Addr()})
-			m := redisMigrator{Redis: client, migrator: NewMockmigrator(ctrl)}
+			m := redisMigrator{Redis: c.Redis, migrator: NewMockmigrator(ctrl)}
 
 			data := transactionData{
 				MigrationNumber: 1,
 				StartTime:       tc.startTime,
-				RedisTx:         tc.pipeline(client),
+				RedisTx:         c.Redis.TxPipeline(),
 				UsedDatasources: map[string]bool{dsRedis: true},
 			}
 

@@ -111,7 +111,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  METRICS_UNMATCHED_LIMIT
--  Most distinct (path, method, status) label sets that HTTP metrics record verbatim, per process, for requests that match no route, including a known path called with a method it does not serve (405), and for unknown methods before recording them as `__unmatched__` / `__other__`. It only ever lowers the budget: the effective value is the smallest of this, a quarter of METRICS_CARDINALITY_LIMIT, and 500. Set 0 to collapse from the first request, which suits short-lived or autoscaled instances (Cloud Run, serverless) where each instance would otherwise add its own scanner paths at the backend. A negative or non-integer value is treated as 0 and logged as a warning. At 0, requests for static files are also recorded as `__unmatched__`; a route registered at `/` keeps its own series.
+-  Most distinct (path, method, status) label sets that HTTP metrics record verbatim, per process, for requests that match no route, including a known path called with a method it does not serve (405), and for unknown methods before recording them as `__unmatched__` / `__other__`. It only ever lowers the budget: the effective value is the smallest of this, a quarter of METRICS_CARDINALITY_LIMIT, and 500. Set 0 to collapse from the first request, which suits short-lived or autoscaled instances (Cloud Run, serverless) where each instance would otherwise add its own scanner paths at the backend. A negative or non-integer value is treated as 0 and logged as a warning. At 0, requests for static files are also recorded as `__unmatched__`; a route registered at `/` keeps its own series. A request that matches a route registered with a path template, such as `/reports/{id}` serving `/reports/1.pdf`, is labeled with the template whatever its file extension; only static files served from a directory (a listed extension, or a path under `/static`) and the catch-all are labeled by URL path.
 -  500
 
 ---
@@ -268,6 +268,11 @@ This document lists all the configuration options supported by the GoFr framewor
 
 - KEY_FILE
 - Set the path to your PEM key file for the HTTPS server to establish a secure connection.
+
+---
+
+- WS_MAX_MESSAGE_BYTES
+- Set the largest incoming WebSocket message, in bytes. A larger message closes the connection with close code 1009. If unset or `0`, messages are not limited. A negative or non-numeric value logs a warning and applies no limit. See [Message Size Limit](/docs/advanced-guide/websocket#message-size-limit).
 
 {% /table %}
 
@@ -557,7 +562,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 - REDIS_REDACT_ARGS
-- Set to `true` to hide command arguments (keys and values): each one becomes `*****` in the debug query log, and trace spans drop the `db.statement` attribute but are still named after the command. Redis pub/sub message bodies are masked in the debug log too.
+- Set to `true` to hide command arguments (keys and values): each one becomes `*****` in the debug query log, and trace spans drop the `db.statement` attribute but are still named after the command. Redis pub/sub message bodies are masked in the debug log too. Passwords are always masked, whatever this is set to.
 -  false
 
 ---
@@ -719,7 +724,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  PUBSUB_OFFSET
--  Where a consumer group starts reading a partition that has no committed offset. Must be a number: `0` for the earliest message, `-1` for the latest (only messages published after the consumer starts). A value that is not a number is logged as an error and the default is used.
+-  Where a consumer group starts reading a partition that has no committed offset. Must be a number: `0` for the earliest message, `-1` for the latest (only messages published after the consumer starts). A value that is not a number is logged as an error and the default is used. Any number other than `0`, `-1` or `-2` is logged as an error and `-1` is used.
 -  -1
 
 ---
