@@ -12,6 +12,21 @@ import (
 	"gofr.dev/pkg/gofr/datasource/pubsub"
 )
 
+// normalizeStartOffset replaces a start offset that a consumer group cannot use with the
+// latest offset. kafka-go accepts only FirstOffset, LastOffset or 0 (earliest) there and
+// panics in NewReader for anything else.
+func normalizeStartOffset(conf *Config, logger pubsub.Logger) {
+	switch conf.OffSet {
+	case int(kafka.FirstOffset), int(kafka.LastOffset), 0:
+		return
+	}
+
+	logger.Errorf("unsupported PUBSUB_OFFSET %d: a consumer group can start only from 0 or -2 (earliest) "+
+		"or -1 (latest), using -1", conf.OffSet)
+
+	conf.OffSet = int(kafka.LastOffset)
+}
+
 func validateConfigs(conf *Config) error {
 	if err := validateRequiredFields(conf); err != nil {
 		return err
