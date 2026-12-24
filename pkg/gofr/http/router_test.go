@@ -1435,7 +1435,7 @@ func Test_Router_RouterSpanAttributes(t *testing.T) {
 // Which requests get the span, and where it hangs: below the span around it, or, when the request
 // carries a trace, below the caller's span.
 func Test_Router_RouterSpanParent(t *testing.T) {
-	const caller = "00f067aa0ba902b7"
+	const caller = "00f067aa0ba902b7" // spellchecker:disable-line
 
 	endsEarly := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
