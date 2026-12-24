@@ -880,33 +880,62 @@ func TestSQLMigrator_CommitMigration_CommitError(t *testing.T) {
 }
 
 func TestSQLMigrator_RollbackSuccess(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	t.Cleanup(ctrl.Finish)
-
-	mockContainer, mocks := container.NewMockContainer(t)
-	mockMigrator := NewMockmigrator(ctrl)
-	m := sqlMigrator{SQL: mockContainer.SQL, migrator: mockMigrator}
-
-	// Set mock logger to avoid os.Exit(1)
-	mockLogger := container.NewMockLogger(ctrl)
-	mockContainer.Logger = mockLogger
-
-	mocks.SQL.ExpectBegin()
-	tx, _ := mockContainer.SQL.Begin()
-
-	data := transactionData{
-		SQLTx: tx,
+	tests := []struct {
+		desc    string
+		result  driver.Result
+		execErr error
+	}{
+		{desc: "lock owned by this process is released", result: sqlmock.NewResult(0, 1)},
+		{desc: "lock held by another process is left alone", result: sqlmock.NewResult(0, 0)},
+		{desc: "release error does not stop the exit", execErr: errDB},
 	}
 
-	mocks.SQL.ExpectRollback()
-	mockMigrator.EXPECT().rollback(mockContainer, &data)
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			t.Cleanup(ctrl.Finish)
 
-	// Fatalf is expected on rollback
-	mockLogger.EXPECT().Fatalf(gomock.Any(), gomock.Any())
+			mockContainer, mocks := container.NewMockContainer(t)
+			mockMigrator := NewMockmigrator(ctrl)
+			m := sqlMigrator{SQL: mockContainer.SQL, migrator: mockMigrator}
 
-	assert.NotPanics(t, func() {
-		m.rollback(mockContainer, &data)
-	})
+			// Set mock logger to avoid os.Exit(1)
+			mockLogger := container.NewMockLogger(ctrl)
+			mockContainer.Logger = mockLogger
+
+			mocks.SQL.ExpectBegin()
+			tx, _ := mockContainer.SQL.Begin()
+
+			data := transactionData{
+				SQLTx:           tx,
+				MigrationNumber: 1,
+				OwnerID:         "owner-1",
+			}
+
+			mocks.SQL.ExpectRollback()
+			mocks.SQL.ExpectDialect().WillReturnString("mysql")
+
+			exec := mocks.SQL.ExpectExec("DELETE FROM gofr_migration_locks WHERE lock_key = ? AND owner_id = ?").
+				WithArgs("gofr_migrations_lock", "owner-1")
+			if tc.execErr != nil {
+				exec.WillReturnError(tc.execErr)
+			} else {
+				exec.WillReturnResult(tc.result)
+			}
+
+			// Fatalf exits the process and skips defers, so the lock must be released before it runs.
+			gomock.InOrder(
+				mockMigrator.EXPECT().rollback(mockContainer, &data),
+				mockLogger.EXPECT().Fatalf(gomock.Any(), gomock.Any()),
+			)
+			mockLogger.EXPECT().Debug(gomock.Any()).AnyTimes()
+			mockLogger.EXPECT().Errorf(gomock.Any(), gomock.Any()).AnyTimes()
+
+			assert.NotPanics(t, func() {
+				m.rollback(mockContainer, &data)
+			})
+		})
+	}
 }
 
 func TestSQLMigrator_UnlockError(t *testing.T) {

@@ -193,6 +193,10 @@ func (d sqlMigrator) rollback(c *container.Container, data *transactionData) {
 		c.Error("unable to rollback transaction: %v", err)
 	}
 
+	// Fatalf below exits the process and skips the deferred unlock, so release the lock here;
+	// otherwise the next start waits for the lock TTL to expire.
+	_ = d.releaseLock(c, data.OwnerID)
+
 	d.migrator.rollback(c, data)
 
 	c.Fatalf("Migration %v failed and rolled back", data.MigrationNumber)
@@ -303,6 +307,15 @@ func (sqlMigrator) startRefresh(ctx context.Context, cancel context.CancelFunc, 
 }
 
 func (d sqlMigrator) unlock(c *container.Container, ownerID string) error {
+	if err := d.releaseLock(c, ownerID); err != nil {
+		return err
+	}
+
+	return d.migrator.unlock(c, ownerID)
+}
+
+// releaseLock deletes the lock row only if ownerID still holds it.
+func (sqlMigrator) releaseLock(c *container.Container, ownerID string) error {
 	dialect := c.SQL.Dialect()
 
 	var deleteQuery string
@@ -323,17 +336,19 @@ func (d sqlMigrator) unlock(c *container.Container, ownerID string) error {
 	rowsAffected, err := result.RowsAffected()
 	if err != nil {
 		c.Errorf("unable to check SQL lock release status: %v", err)
+
 		return errLockReleaseFailed
 	}
 
 	if rowsAffected == 0 {
 		c.Errorf("failed to release SQL lock: lock was already released or stolen")
+
 		return errLockReleaseFailed
 	}
 
 	c.Debug("SQL lock released successfully")
 
-	return d.migrator.unlock(c, ownerID)
+	return nil
 }
 
 func (sqlMigrator) name() string {
