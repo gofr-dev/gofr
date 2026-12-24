@@ -64,6 +64,10 @@ type transactionData struct {
 	// during the migration UP function execution. Only datasources
 	// present in this map will have their migration records committed.
 	UsedDatasources map[string]bool
+
+	// OwnerID identifies the migration lock held by this run, so a datasource that exits
+	// on failure can release the lock first.
+	OwnerID string
 }
 
 func Run(migrationsMap map[int64]Migrate, c *container.Container) {
@@ -158,7 +162,7 @@ func acquireLockAndRun(c *container.Container, mg migrator, ds *Datasource, migr
 		return
 	}
 
-	runMigrations(ctx, c, mg, ds, migrationsMap, keys, lastMigration)
+	runMigrations(ctx, c, mg, ds, migrationsMap, keys, lastMigration, ownerID)
 }
 
 func hasNewMigrations(keys []int64, lastMigration int64) bool {
@@ -211,7 +215,7 @@ func reportSkippedMigrations(c *container.Container, keys []int64, applied map[i
 }
 
 func runMigrations(ctx context.Context, c *container.Container, mg migrator, ds *Datasource, migrationsMap map[int64]Migrate,
-	keys []int64, lastMigration int64) {
+	keys []int64, lastMigration int64, ownerID string) {
 	for _, currentMigration := range keys {
 		if currentMigration <= lastMigration {
 			c.Infof("skipping migration %v", currentMigration)
@@ -230,7 +234,14 @@ func runMigrations(ctx context.Context, c *container.Container, mg migrator, ds 
 
 		c.Infof("running migration %v", currentMigration)
 
-		migrationInfo := mg.beginTransaction(c)
+		migrationInfo, err := mg.beginTransaction(c)
+		if err != nil {
+			c.Fatalf("migration %v aborted: could not begin transaction: %v", currentMigration, err)
+
+			return
+		}
+
+		migrationInfo.OwnerID = ownerID
 
 		// Check if lock refresh failed after starting the transaction but before execution
 		select {
@@ -257,7 +268,7 @@ func runMigrations(ctx context.Context, c *container.Container, mg migrator, ds 
 		migrationInfo.StartTime = time.Now().UTC()
 		migrationInfo.MigrationNumber = currentMigration
 
-		err := migrationsMap[currentMigration].UP(*ds)
+		err = migrationsMap[currentMigration].UP(*ds)
 
 		// Record which datasources were used so commitMigration only
 		// writes migration records to the databases that were touched.
