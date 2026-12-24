@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -158,13 +160,12 @@ func (c *Client) registerMetrics() {
 func (c *Client) Connect() {
 	c.registerMetrics()
 
-	_, span := c.addTrace(context.Background(), "Connect")
+	ctx, span := c.addTrace(context.Background(), "Connect")
 
-	span := c.addTrace(ctx, "Connect")
 	if span != nil {
-		defer span.End()
+		span.SetAttributes(attribute.Int64(fmt.Sprintf("opentsdb.%v", "Connect"), 0))
 
-		ctx = trace.ContextWithSpan(ctx, span)
+		defer span.End()
 	}
 
 	c.logger.Debugf("connecting to OpenTSDB at host %s", c.config.Host)
@@ -179,7 +180,13 @@ func (c *Client) Connect() {
 
 	err := c.version(ctx, &res)
 	if err != nil {
+		if span != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		}
+
 		c.logger.Errorf("error while connecting to OpenTSDB: %v", err)
+
 		return
 	}
 

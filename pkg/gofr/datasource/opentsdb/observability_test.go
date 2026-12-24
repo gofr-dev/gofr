@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -83,17 +84,27 @@ func TestAddTracer_NilTracerReturnsNilSpan(t *testing.T) {
 type recSpan struct {
 	noop.Span
 
-	sc    trace.SpanContext
-	code  codes.Code
-	errs  []error
-	ended bool
+	sc     trace.SpanContext
+	parent trace.SpanContext
+	code   codes.Code
+	errs   []error
+	ended  bool
 }
 
 func (s *recSpan) SpanContext() trace.SpanContext { return s.sc }
 
-func (s *recSpan) RecordError(err error, _ ...trace.EventOption) { s.errs = append(s.errs, err) }
+// RecordError and SetStatus do nothing on an ended span, as in the OpenTelemetry SDK.
+func (s *recSpan) RecordError(err error, _ ...trace.EventOption) {
+	if !s.ended {
+		s.errs = append(s.errs, err)
+	}
+}
 
-func (s *recSpan) SetStatus(code codes.Code, _ string) { s.code = code }
+func (s *recSpan) SetStatus(code codes.Code, _ string) {
+	if !s.ended {
+		s.code = code
+	}
+}
 
 func (s *recSpan) End(...trace.SpanEndOption) { s.ended = true }
 
@@ -108,7 +119,7 @@ type recTracer struct {
 func (r *recTracer) Start(ctx context.Context, _ string, _ ...trace.SpanStartOption) (context.Context, trace.Span) {
 	r.next++
 
-	sp := &recSpan{sc: trace.NewSpanContext(trace.SpanContextConfig{
+	sp := &recSpan{parent: trace.SpanContextFromContext(ctx), sc: trace.NewSpanContext(trace.SpanContextConfig{
 		TraceID:    trace.TraceID{1},
 		SpanID:     trace.SpanID{r.next},
 		TraceFlags: trace.FlagsSampled,
@@ -184,6 +195,49 @@ func TestOpenTSDB_FailedCallMarksSpanError(t *testing.T) {
 			assert.Equal(t, codes.Error, sp.code)
 			require.Len(t, sp.errs, 1)
 			require.ErrorIs(t, sp.errs[0], tc.wantErr)
+		})
+	}
+}
+
+func TestOpenTSDB_ConnectSpan(t *testing.T) {
+	tests := []struct {
+		desc     string
+		status   int
+		wantCode codes.Code
+		wantErrs int
+	}{
+		{desc: "server answers", status: http.StatusOK, wantCode: codes.Unset, wantErrs: 0},
+		{desc: "server fails", status: http.StatusInternalServerError, wantCode: codes.Error, wantErrs: 1},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, `{"version":"2.4.0"}`)
+			}))
+			defer server.Close()
+
+			logger := NewMockLogger(gomock.NewController(t))
+			logger.EXPECT().Debug(gomock.Any()).AnyTimes()
+			logger.EXPECT().Debugf(gomock.Any(), gomock.Any()).AnyTimes()
+			logger.EXPECT().Logf(gomock.Any(), gomock.Any()).AnyTimes()
+			logger.EXPECT().Errorf(gomock.Any(), gomock.Any()).AnyTimes()
+
+			rec := &recTracer{}
+
+			client := New(Config{Host: server.Listener.Addr().String()})
+			client.UseLogger(logger)
+			client.UseTracer(rec)
+			client.Connect()
+
+			require.Len(t, rec.spans, 2, "Connect and Version")
+
+			sp := rec.spans[0]
+			assert.True(t, sp.ended)
+			assert.Equal(t, tc.wantCode, sp.code)
+			assert.Len(t, sp.errs, tc.wantErrs)
+			assert.Equal(t, sp.sc, rec.spans[1].parent, "Version is a child of Connect")
 		})
 	}
 }
