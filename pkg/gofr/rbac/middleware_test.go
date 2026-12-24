@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -28,6 +29,7 @@ import (
 	"gofr.dev/pkg/gofr/http/middleware"
 	"gofr.dev/pkg/gofr/internal/routemark"
 	"gofr.dev/pkg/gofr/logging"
+	"gofr.dev/pkg/gofr/testutil"
 )
 
 func TestMiddleware_NilConfig(t *testing.T) {
@@ -1907,4 +1909,212 @@ func TestMiddleware_ProtectedOnlyLiteralPatternRetainsUnauthorized(t *testing.T)
 
 	assert.True(t, reached, "authenticated request must reach handler")
 	assert.Equal(t, http.StatusOK, recAuth.Code)
+}
+
+// serve sends one request through Middleware(config) and reports the status and whether the handler ran.
+func serve(config *Config, method, path, role string) (status int, reached bool) {
+	handler := Middleware(config)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached = true
+
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequestWithContext(context.Background(), method, path, http.NoBody)
+	if role != "" {
+		req.Header.Set("X-User-Role", role)
+	}
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+
+	return w.Code, reached
+}
+
+func TestMiddleware_ConfigBuiltInCode_EnforcesRules(t *testing.T) {
+	tests := []struct {
+		desc        string
+		method      string
+		path        string
+		role        string
+		wantStatus  int
+		wantReached bool
+	}{
+		{"no role header is unauthorized", http.MethodPost, "/users", "", http.StatusUnauthorized, false},
+		{"role without the permission is forbidden", http.MethodPost, "/users", "viewer", http.StatusForbidden, false},
+		{"role with the permission is served", http.MethodPost, "/users", "admin", http.StatusOK, true},
+		{"route no rule matches is served", http.MethodGet, "/other", "", http.StatusOK, true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			config := &Config{
+				Roles: []RoleDefinition{
+					{Name: "admin", Permissions: []string{"users:write"}},
+					{Name: "viewer", Permissions: []string{"users:read"}},
+				},
+				Endpoints: []EndpointMapping{
+					{Path: "/users", Methods: []string{http.MethodPost}, RequiredPermissions: []string{"users:write"}},
+				},
+				RoleHeader: "X-User-Role",
+			}
+
+			status, reached := serve(config, tc.method, tc.path, tc.role)
+
+			assert.Equal(t, tc.wantStatus, status)
+			assert.Equal(t, tc.wantReached, reached)
+		})
+	}
+}
+
+func TestMiddleware_InvalidConfigBuiltInCode_RefusesApplicationRoutes(t *testing.T) {
+	tests := []struct {
+		desc    string
+		config  Config
+		wantLog string
+	}{
+		{
+			desc: "endpoint without required permissions",
+			config: Config{
+				Endpoints:  []EndpointMapping{{Path: "/users", Methods: []string{http.MethodPost}}},
+				RoleHeader: "X-User-Role",
+			},
+			wantLog: ErrEndpointMissingPermissions.Error(),
+		},
+		{
+			desc: "both claim paths set",
+			config: Config{
+				Endpoints: []EndpointMapping{
+					{Path: "/users", Methods: []string{http.MethodPost}, RequiredPermissions: []string{"users:write"}},
+				},
+				JWTClaimPath:         "role",
+				PermissionsClaimPath: "scope",
+			},
+			wantLog: errBothClaimPaths.Error(),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			logger := &mockLogger{}
+			config := tc.config
+			config.Logger = logger
+
+			handler := Middleware(&config)
+
+			for _, path := range []string{"/users", "/unruled"} {
+				reached := false
+				h := handler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, http.NoBody)
+				req.Header.Set("X-User-Role", "admin")
+
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, req)
+
+				assert.Equal(t, http.StatusForbidden, w.Code, path)
+				assert.False(t, reached, path)
+			}
+
+			require.Len(t, logger.errorLogs, 1)
+			assert.Contains(t, logger.errorLogs[0], tc.wantLog)
+		})
+	}
+}
+
+// An invalid config must not take the health checks or GoFr's own 404 and 405 answers down with it.
+func TestMiddleware_InvalidConfigBuiltInCode_ServesGoFrRoutes(t *testing.T) {
+	tests := []struct {
+		desc       string
+		path       string
+		mark       func(*mux.Route) *mux.Route
+		wantStatus int
+	}{
+		{"built-in alive route", "/.well-known/alive", routemark.MarkBuiltIn, http.StatusOK},
+		{"built-in health route", "/health", routemark.MarkBuiltIn, http.StatusOK},
+		{"catch-all", "/nope", routemark.MarkCatchAll, http.StatusOK},
+		{
+			"application route under /.well-known", "/.well-known/app",
+			func(r *mux.Route) *mux.Route { return r }, http.StatusForbidden,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			config := &Config{
+				Endpoints:  []EndpointMapping{{Path: "/users", Methods: []string{http.MethodPost}}},
+				RoleHeader: "X-User-Role",
+				Logger:     &mockLogger{},
+			}
+
+			handler := Middleware(config)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, http.NoBody)
+			req = routemark.With(req, tc.mark(mux.NewRouter().NewRoute().Path(tc.path)))
+
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+
+			assert.Equal(t, tc.wantStatus, w.Code)
+		})
+	}
+}
+
+// Without a Logger the cause goes to GoFr's default logger, so the 403s are not unexplained.
+func TestMiddleware_InvalidConfigBuiltInCode_LogsCauseWithoutLogger(t *testing.T) {
+	logs := testutil.StderrOutputForFunc(func() {
+		Middleware(&Config{
+			Endpoints:  []EndpointMapping{{Path: "/users", Methods: []string{http.MethodPost}}},
+			RoleHeader: "X-User-Role",
+		})
+	})
+
+	assert.Contains(t, logs, ErrEndpointMissingPermissions.Error())
+}
+
+// A config LoadPermissions already built is not built again by Middleware, so EnableRBAC logs and
+// behaves as before.
+func TestMiddleware_ProcessedConfigIsNotRebuilt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rbac.json")
+	body := `{"roleHeader":"X-User-Role","roles":[{"name":"admin","permissions":["users:write"]}],` +
+		`"endpoints":[{"path":"/users","methods":["POST"],"requiredPermissions":["users:write"]}]}`
+
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+
+	logger := &mockLogger{}
+
+	config, err := LoadPermissions(path, logger, nil, nil)
+	require.NoError(t, err)
+
+	mapBefore := reflect.ValueOf(config.endpointMap).Pointer()
+	logsBefore := len(logger.infoLogs)
+
+	Middleware(config)
+
+	assert.Equal(t, mapBefore, reflect.ValueOf(config.endpointMap).Pointer())
+	assert.Len(t, logger.infoLogs, logsBefore)
+}
+
+// A second Middleware call on an invalid config must refuse too: validation runs again, so the
+// config never looks processed after a failed build.
+func TestMiddleware_InvalidConfigStaysInvalidOnSecondCall(t *testing.T) {
+	config := &Config{
+		Endpoints: []EndpointMapping{
+			{Path: "/ok", Methods: []string{http.MethodGet}, Public: true},
+			{Path: "/users", Methods: []string{http.MethodPost}},
+		},
+		RoleHeader: "X-User-Role",
+	}
+
+	for call := 1; call <= 2; call++ {
+		reached := false
+		handler := Middleware(config)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/ok", http.NoBody))
+
+		assert.Equal(t, http.StatusForbidden, w.Code, "call %d", call)
+		assert.False(t, reached, "call %d", call)
+	}
 }
