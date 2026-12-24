@@ -295,11 +295,13 @@ func TestMetricsPath(t *testing.T) {
 		// stay uncacheable -- see TestMetrics_CatchAllIsNotARouteAtRoot.
 		{"route at root is cacheable", "/", []string{"/"}, "", true},
 		{"root with no route is never cacheable", "/", nil, "", false},
-		{"/static prefix is never cacheable", "/static/app/x", []string{"/static/{rest}"}, "/static/app/x", false},
-		// The two below MATCH a route, so the template would win were the
-		// extension not checked -- that is the branch they exist to pin.
-		{"static extension beats the template", "/assets/logo.css", []string{"/assets/{f}"}, "/assets/logo.css", false},
-		{"uppercase static extension too", "/assets/LOGO.CSS", []string{"/assets/{f}"}, "/assets/LOGO.CSS", false},
+		// An exact Path route keeps its template whatever the extension or
+		// prefix (gofr#4861); only prefix (static directory) routes are labeled
+		// per file -- see TestMetricsPath_PrefixRouteKeepsPerFileLabel.
+		{"exact /static route keeps its template", "/static/app", []string{"/static/{x}"}, "/static/{x}", true},
+		{"exact route under /statistics keeps its template", "/statistics/7", []string{"/statistics/{id}"}, "/statistics/{id}", true},
+		{"exact route keeps its template whatever the extension", "/reports/1.pdf", []string{"/reports/{id}"}, "/reports/{id}", true},
+		{"uppercase extension too", "/reports/1.PDF", []string{"/reports/{id}"}, "/reports/{id}", true},
 		{"graphql is matched and templated", "/graphql", []string{"/graphql"}, "/graphql", true},
 	}
 
@@ -311,6 +313,61 @@ func TestMetricsPath(t *testing.T) {
 			assert.Equal(t, tc.wantTemplated, templated, "cacheable only for a route template")
 		})
 	}
+}
+
+// capturedPrefixPath is capturedPath for a PathPrefix route, which is how
+// AddStaticFiles registers a static directory.
+func capturedPrefixPath(t *testing.T, target, prefix string) (path string, templated bool) {
+	t.Helper()
+
+	capture := func(_ http.ResponseWriter, r *http.Request) { path, templated = metricsPath(r) }
+
+	router := mux.NewRouter()
+	router.NewRoute().Methods(http.MethodGet).PathPrefix(prefix).HandlerFunc(capture)
+
+	router.ServeHTTP(httptest.NewRecorder(),
+		httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, http.NoBody))
+
+	return path, templated
+}
+
+// TestMetricsPath_PrefixRouteKeepsPerFileLabel pins the behavior gofr#4861 must
+// not remove: a static directory (a prefix route) is still labeled per file.
+func TestMetricsPath_PrefixRouteKeepsPerFileLabel(t *testing.T) {
+	tests := []struct {
+		desc, target, prefix, wantPath string
+	}{
+		{"static file under a prefix route", "/assets/logo.css", "/assets/", "/assets/logo.css"},
+		{"/static prefix route", "/static/app/x", "/static/", "/static/app/x"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			path, templated := capturedPrefixPath(t, tc.target, tc.prefix)
+
+			assert.Equal(t, tc.wantPath, path)
+			assert.False(t, templated, "a prefix route answers any path, so its label is caller-controlled")
+		})
+	}
+}
+
+// TestMetrics_TemplatedExtensionSurvivesFullBudget is gofr#4861: a matched
+// templated route serving a file-like URL must not be folded into
+// __unmatched__ once the untemplated budget is spent.
+func TestMetrics_TemplatedExtensionSurvivesFullBudget(t *testing.T) {
+	untemplatedLabels.reset()
+	defer untemplatedLabels.reset()
+
+	rec := &cardRecorder{}
+	router := mux.NewRouter()
+	router.Use(Metrics(rec, WithCardinalityLimit(2000), WithUnmatchedLimit(0)))
+	router.NewRoute().Methods(http.MethodGet).Path("/reports/{id}").
+		HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+
+	router.ServeHTTP(httptest.NewRecorder(),
+		httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/reports/9.pdf", http.NoBody))
+
+	assert.Equal(t, map[[3]string]int{{"/reports/{id}", http.MethodGet, "200"}: 1}, rec.series())
 }
 
 // TestMetricsOptRecorderIsUsedAndStillRecords pins that the faster path is taken
@@ -643,6 +700,14 @@ func metCharRegister(tpl string) func(r *mux.Router, h http.Handler) {
 	}
 }
 
+// metCharRegisterPrefix registers h on a PathPrefix route (a static directory
+// shape), whose template is the prefix and which is not an exact Path route.
+func metCharRegisterPrefix(prefix string) func(r *mux.Router, h http.Handler) {
+	return func(r *mux.Router, h http.Handler) {
+		r.PathPrefix(prefix).Handler(h)
+	}
+}
+
 // metCharChain builds the handler under test. When register is nil the Metrics
 // middleware wraps h directly, so mux.CurrentRoute(r) is nil (the 404 shape).
 // The returned handler owns exactly ONE Metrics instance, so repeated requests
@@ -928,34 +993,39 @@ func Test_MetricsContractTrailingSlashTrimming(t *testing.T) {
 	})
 }
 
-// Test_MetricsContractStaticPrefixForcesRawPath pins the `path == "/" ||
-// strings.HasPrefix(path, "/static")` branch.
-//
-// Note the check is applied to the RESOLVED path (usually the route TEMPLATE),
-// not to r.URL.Path — and "/staticfiles" also satisfies HasPrefix("/static"),
-// which is a very likely unintended prefix match.
+// Test_MetricsContractStaticPrefixForcesRawPath pins the
+// strings.HasPrefix(path, "/static") branch, which applies to PREFIX routes
+// only (static directories). Exact Path routes keep their template even when it
+// starts with "/static" (gofr#4861).
 func Test_MetricsContractStaticPrefixForcesRawPath(t *testing.T) {
 	metCharRunPathCases(t, []metCharPathCase{
 		{
-			name:     "template under /static forces the raw url path",
-			route:    "/static/{file}",
+			name:     "prefix route under /static forces the raw url path",
+			register: metCharRegisterPrefix("/static/"),
 			method:   http.MethodGet,
 			target:   "/static/bundle",
 			wantPath: "/static/bundle",
 		},
 		{
-			name:     "template /staticfiles also matches HasPrefix /static (unintended)",
+			name:     "exact route /staticfiles keeps its template (gofr#4861)",
 			route:    "/staticfiles/{id}",
 			method:   http.MethodGet,
 			target:   "/staticfiles/42",
-			wantPath: "/staticfiles/42",
+			wantPath: "/staticfiles/{id}",
 		},
 		{
-			name:     "template /statically also matches HasPrefix /static (unintended)",
+			name:     "exact route /statically keeps its template (gofr#4861)",
 			route:    "/statically/{id}",
 			method:   http.MethodGet,
 			target:   "/statically/9",
-			wantPath: "/statically/9",
+			wantPath: "/statically/{id}",
+		},
+		{
+			name:     "exact route /static/{file} keeps its template (gofr#4861)",
+			route:    "/static/{file}",
+			method:   http.MethodGet,
+			target:   "/static/bundle",
+			wantPath: "/static/{file}",
 		},
 		{
 			name:     "url under /static but template elsewhere keeps the template",
@@ -987,14 +1057,14 @@ func metCharStaticExts() []string {
 }
 
 // Test_MetricsContractStaticExtensionForcesRawPath pins that for every
-// extension in the allow-list the RAW url path replaces the matched route
-// template.
+// extension in the allow-list the RAW url path replaces the matched prefix
+// route template (a static directory); exact routes keep theirs (gofr#4861).
 func Test_MetricsContractStaticExtensionForcesRawPath(t *testing.T) {
 	for _, ext := range metCharStaticExts() {
 		t.Run(ext, func(t *testing.T) {
 			target := "/assets/logo" + ext
 			rec := &metCharRecorder{}
-			handler := metCharChain(rec, metCharRegister("/assets/{name}"), metCharOKHandler())
+			handler := metCharChain(rec, metCharRegisterPrefix("/assets/"), metCharOKHandler())
 
 			metCharServe(t, handler, http.MethodGet, target)
 
@@ -1018,7 +1088,7 @@ func Test_MetricsContractStaticExtensionIsCaseInsensitive(t *testing.T) {
 	for _, target := range targets {
 		t.Run(target, func(t *testing.T) {
 			rec := &metCharRecorder{}
-			handler := metCharChain(rec, metCharRegister("/assets/{name}"), metCharOKHandler())
+			handler := metCharChain(rec, metCharRegisterPrefix("/assets/"), metCharOKHandler())
 
 			metCharServe(t, handler, http.MethodGet, target)
 
@@ -1061,11 +1131,18 @@ func Test_MetricsContractNonStaticExtensionKeepsTemplate(t *testing.T) {
 			wantPath: "/v1.0/{id}",
 		},
 		{
-			name:     "dotted directory plus static file still forces raw path",
-			route:    "/v1.0/{name}",
+			name:     "dotted directory plus static file on a prefix route forces raw path",
+			register: metCharRegisterPrefix("/v1.0/"),
 			method:   http.MethodGet,
 			target:   "/v1.0/logo.png",
 			wantPath: "/v1.0/logo.png",
+		},
+		{
+			name:     "dotted directory plus static file on an exact route keeps template (gofr#4861)",
+			route:    "/v1.0/{name}",
+			method:   http.MethodGet,
+			target:   "/v1.0/logo.png",
+			wantPath: "/v1.0/{name}",
 		},
 	})
 }
@@ -1077,7 +1154,7 @@ func Test_MetricsContractExtensionIgnoresQueryString(t *testing.T) {
 	metCharRunPathCases(t, []metCharPathCase{
 		{
 			name:     "static file with query string records the bare path",
-			route:    "/assets/{name}",
+			register: metCharRegisterPrefix("/assets/"),
 			method:   http.MethodGet,
 			target:   "/assets/logo.png?v=42",
 			wantPath: "/assets/logo.png",
@@ -1443,7 +1520,7 @@ func Test_MetricsContractConcurrentRequests(t *testing.T) {
 		{http.MethodGet, "/users/1", metCharWant("/users/{id}", http.MethodGet, "200")},
 		{http.MethodPost, "/users/2", metCharWant("/users/{id}", http.MethodPost, "200")},
 		{http.MethodGet, "/orders/3?fail=1", metCharWant("/orders/{id}", http.MethodGet, "500")},
-		{http.MethodGet, "/assets/logo.png", metCharWant("/assets/logo.png", http.MethodGet, "200")},
+		{http.MethodGet, "/assets/logo.png", metCharWant("/assets/{name}", http.MethodGet, "200")},
 	}
 
 	var wg sync.WaitGroup
