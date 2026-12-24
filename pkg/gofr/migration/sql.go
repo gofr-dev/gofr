@@ -69,15 +69,29 @@ type sqlMigrator struct {
 }
 
 func (d sqlMigrator) checkAndCreateMigrationTable(c *container.Container) error {
-	if _, err := c.SQL.Exec(createSQLGoFrMigrationsTable); err != nil {
+	if err := d.createTable(c, createSQLGoFrMigrationsTable); err != nil {
 		return err
 	}
 
-	if _, err := c.SQL.Exec(createSQLGoFrMigrationLocksTable); err != nil {
+	if err := d.createTable(c, createSQLGoFrMigrationLocksTable); err != nil {
 		return err
 	}
 
 	return d.migrator.checkAndCreateMigrationTable(c)
+}
+
+// createTable runs a CREATE TABLE IF NOT EXISTS statement. Instances starting together can race on the
+// create and one gets a duplicate-key error (e.g. Postgres pg_type); the table then exists, so the
+// statement is retried once.
+func (sqlMigrator) createTable(c *container.Container, query string) error {
+	_, err := c.SQL.Exec(query)
+	if err != nil && isDuplicateKeyError(err) {
+		c.Debugf("SQL migration table create hit a duplicate key, retrying once: %v", err)
+
+		_, err = c.SQL.Exec(query)
+	}
+
+	return err
 }
 
 func (d sqlMigrator) getAppliedMigrations(c *container.Container) (map[int64]struct{}, error) {
@@ -302,7 +316,13 @@ func (sqlMigrator) startRefresh(ctx context.Context, cancel context.CancelFunc, 
 	}
 }
 
+// unlock always delegates to the next migrator, even when releasing the SQL lock fails, so one
+// failed release does not leave the other datasources' locks to expire on their TTL.
 func (d sqlMigrator) unlock(c *container.Container, ownerID string) error {
+	return joinUnlockErrors(d.releaseLock(c, ownerID), d.migrator.unlock(c, ownerID))
+}
+
+func (sqlMigrator) releaseLock(c *container.Container, ownerID string) error {
 	dialect := c.SQL.Dialect()
 
 	var deleteQuery string
@@ -333,7 +353,7 @@ func (d sqlMigrator) unlock(c *container.Container, ownerID string) error {
 
 	c.Debug("SQL lock released successfully")
 
-	return d.migrator.unlock(c, ownerID)
+	return nil
 }
 
 func (sqlMigrator) name() string {

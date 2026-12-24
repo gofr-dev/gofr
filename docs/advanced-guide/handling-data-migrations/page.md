@@ -214,6 +214,7 @@ When running multiple instances of your application (e.g., in Kubernetes or Dock
 1. **Automatic Coordination:** When multiple instances start simultaneously, they coordinate using distributed locks
 2. **One Runs, Others Wait:** The first instance to acquire the lock runs migrations, while others wait
 3. **Fast Path:** If migrations are already complete, instances return immediately without acquiring locks
+4. **Table Creation:** Each instance creates the migration tables before it takes the lock. If another instance creates them at the same moment and the database reports a duplicate key, GoFr retries the create once for the SQL database. Creation in other datasources is not retried
 
 ### Lock Mechanism
 
@@ -241,6 +242,8 @@ When running multiple instances of your application (e.g., in Kubernetes or Dock
 **✅ Long migrations supported** - Locks are automatically extended via heartbeat
 
 **✅ Crash recovery** - Locks auto-expire after 15 seconds if a pod crashes
+
+**✅ Reliable release** - GoFr releases every datasource's lock even when releasing one of them fails; a lock it could not release expires after 15 seconds
 
 ### Example Deployment
 

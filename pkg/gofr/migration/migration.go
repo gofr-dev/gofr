@@ -216,6 +216,8 @@ func reportSkippedMigrations(c *container.Container, keys []int64, applied map[i
 
 func runMigrations(ctx context.Context, c *container.Container, mg migrator, ds *Datasource, migrationsMap map[int64]Migrate,
 	keys []int64, lastMigration int64, ownerID string) {
+	base := *ds
+
 	for _, currentMigration := range keys {
 		if currentMigration <= lastMigration {
 			c.Infof("skipping migration %v", currentMigration)
@@ -252,6 +254,9 @@ func runMigrations(ctx context.Context, c *container.Container, mg migrator, ds 
 			return
 		default:
 		}
+
+		// Start every migration from the unwrapped handles so trackers are installed once per migration.
+		*ds = base
 
 		// Replacing the objects in datasource object only for those Datasources which support transactions.
 		ds.SQL = migrationInfo.SQLTx
@@ -299,6 +304,19 @@ func runMigrations(ctx context.Context, c *container.Container, mg migrator, ds 
 
 			return
 		}
+	}
+}
+
+// joinUnlockErrors combines a datasource's own lock-release error with the error from the rest of the
+// unlock chain. A nil side is dropped, so a single failure is returned as is and errors.Is still matches it.
+func joinUnlockErrors(own, next error) error {
+	switch {
+	case next == nil:
+		return own
+	case own == nil:
+		return next
+	default:
+		return errors.Join(own, next)
 	}
 }
 
