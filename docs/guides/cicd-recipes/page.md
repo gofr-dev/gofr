@@ -119,14 +119,28 @@ Run migrations as part of deploy, not as part of the image build. See [DB Migrat
 
 ## GitLab CI
 
-The shape is identical: a `test` job, a `build` job using `kaniko` or `buildah`, and a `deploy` job using `helm`. Use GitLab's OIDC support (`CI_JOB_JWT_V2`) for cloud auth.
+The shape is identical: a `test` job, a `build` job using rootless BuildKit or `buildah`, and a `deploy` job using `helm`. Use [GitLab ID tokens](https://docs.gitlab.com/ci/secrets/id_token_authentication/) (`id_tokens`) for cloud auth.
 
 ```yaml
 build:
-  image: gcr.io/kaniko-project/executor:debug
+  image:
+    name: moby/buildkit:rootless
+    entrypoint: [""]
+  variables:
+    BUILDKITD_FLAGS: --oci-worker-no-process-sandbox
+  before_script:
+    - mkdir -p ~/.docker
+    - echo "{\"auths\":{\"$CI_REGISTRY\":{\"username\":\"$CI_REGISTRY_USER\",\"password\":\"$CI_REGISTRY_PASSWORD\"}}}" > ~/.docker/config.json
   script:
-    - /kaniko/executor --dockerfile=Dockerfile --destination=$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA
+    - |
+      buildctl-daemonless.sh build \
+        --frontend dockerfile.v0 \
+        --local context=. \
+        --local dockerfile=. \
+        --output type=image,name=$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA,push=true
 ```
+
+See GitLab's [BuildKit guide](https://docs.gitlab.com/ci/docker/using_buildkit/) for runner requirements and caching. If you would rather not build on your own runners, a remote build service such as [Depot](https://depot.dev/docs/container-builds/integrations/gitlab-ci) can run the build from the same job.
 
 ## CircleCI
 
