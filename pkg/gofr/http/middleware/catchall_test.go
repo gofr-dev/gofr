@@ -123,7 +123,8 @@ func TestTracer_CatchAllIsNotARouteAtRoot(t *testing.T) {
 // TestMetrics_CatchAllIsNotARouteAtRoot is gofr#4457 for the metrics middleware: a route at "/"
 // is a templated route, so it never spends the untemplated budget and is never folded into
 // __unmatched__. Its path label stays "" (Test_MetricsContractTrailingSlashTrimming). Catch-all
-// requests and a static directory at "/" are caller-controlled paths and stay untemplated.
+// requests are always __unmatched__. A static directory at "/" serves caller-controlled paths and
+// stays untemplated.
 func TestMetrics_CatchAllIsNotARouteAtRoot(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -138,8 +139,8 @@ func TestMetrics_CatchAllIsNotARouteAtRoot(t *testing.T) {
 			[3]string{"", http.MethodGet, "200"}},
 		{"catch-all collapses with a full budget", withRootRoute, "/nowhere", 0,
 			[3]string{unmatchedPathLabel, http.MethodGet, "404"}},
-		{"catch-all keeps its raw path with budget left", withRootRoute, "/nowhere", untemplatedLabelLimit,
-			[3]string{"/nowhere", http.MethodGet, "404"}},
+		{"catch-all collapses with budget left", withRootRoute, "/nowhere", untemplatedLabelLimit,
+			[3]string{unmatchedPathLabel, http.MethodGet, "404"}},
 		{"static directory at / collapses with a full budget", withStaticRoot, "/readme", 0,
 			[3]string{unmatchedPathLabel, http.MethodGet, "200"}},
 		{"static directory at / keeps its raw path with budget left", withStaticRoot, "/readme", untemplatedLabelLimit,

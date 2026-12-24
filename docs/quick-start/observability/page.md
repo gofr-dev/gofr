@@ -359,19 +359,19 @@ limit is inclusive of that overflow slot, so a value of `n` keeps up to `n-1` re
 METRICS_CARDINALITY_LIMIT=5000
 ```
 
-HTTP metrics record requests that match no route (scanner paths such as `/.env` or `/wp-json`, and a known path
-called with a method it does not serve, which is answered 405) under their raw path until each process has
-seen 500 distinct label sets, then record them as `__unmatched__`. Short-lived instances rarely reach that
-budget, so across many instances the raw paths still pile up at the backend. Set
-`METRICS_UNMATCHED_LIMIT` to lower the budget; `0` records every unmatched request as `__unmatched__` from the
-first one, while registered routes keep their own series:
+HTTP metrics record a request that matches no route as `__unmatched__`. This covers scanner paths such as `/.env`
+or `/wp-json`, and a known path called with a method it does not serve, which is answered 405. The raw path is in
+the request log and in the trace.
+
+Static files are recorded under their own path until each process has seen 500 distinct label sets, then as
+`__unmatched__`. Set `METRICS_UNMATCHED_LIMIT` to lower that budget; `0` records every static file as
+`__unmatched__` from the first one, while registered routes keep their own series:
 
 ```dotenv
 METRICS_UNMATCHED_LIMIT=0
 ```
 
-At `0`, static files are also recorded as `__unmatched__`. A route registered at `/` is a registered route and
-keeps its own series, with an empty `path` label.
+A route registered at `/` is a registered route and keeps its own series, with an empty `path` label.
 
 ### Example Dashboard
 
