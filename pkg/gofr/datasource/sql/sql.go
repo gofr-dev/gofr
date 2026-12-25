@@ -72,6 +72,12 @@ type DBConfig struct {
 	// (DB_CONN_MAX_IDLE_TIME). Zero never closes a connection for being idle.
 	connMaxIdleTime time.Duration
 
+	// MySQL TLS file paths (DB_TLS_CA_CERT, DB_TLS_CLIENT_CERT, DB_TLS_CLIENT_KEY), read through
+	// the app config so a non-env config source is honored.
+	tlsCACert     string
+	tlsClientCert string
+	tlsClientKey  string
+
 	// hideArgs masks query arguments in the debug query log (DB_REDACT_ARGS=true).
 	// The zero value shows them, so a DBConfig built outside getDBConfig keeps the
 	// existing behavior.
@@ -456,14 +462,30 @@ func getDBConfig(configs config.Config) *DBConfig {
 		HostName:    configs.Get("DB_HOST"),
 		User:        configs.Get("DB_USER"),
 		Password:    configs.Get("DB_PASSWORD"),
-		Port:        configs.GetOrDefault("DB_PORT", strconv.Itoa(defaultDBPort)),
+		Port:        configs.GetOrDefault("DB_PORT", defaultPortFor(configs.Get("DB_DIALECT"))),
 		Database:    configs.Get("DB_NAME"),
 		MaxOpenConn: maxOpenConn,
 		MaxIdleConn: maxIdleConn,
 		// Supported for postgres, supabase, cockroachdb, and mysql
-		SSLMode:  configs.GetOrDefault("DB_SSL_MODE", sslModeDisable),
-		Charset:  configs.Get("DB_CHARSET"),
-		hideArgs: hideArgs(configs.Get(redactArgsKey)),
+		SSLMode: configs.GetOrDefault("DB_SSL_MODE", sslModeDisable),
+		Charset: configs.Get("DB_CHARSET"),
+
+		tlsCACert:     configs.Get("DB_TLS_CA_CERT"),
+		tlsClientCert: configs.Get("DB_TLS_CLIENT_CERT"),
+		tlsClientKey:  configs.Get("DB_TLS_CLIENT_KEY"),
+		hideArgs:      hideArgs(configs.Get(redactArgsKey)),
+	}
+}
+
+// defaultPortFor returns the port a dialect's server listens on by default, used when DB_PORT is unset.
+func defaultPortFor(dialect string) string {
+	switch dialect {
+	case dialectPostgres, supabaseDialect:
+		return "5432"
+	case cockroachDB:
+		return "26257"
+	default:
+		return strconv.Itoa(defaultDBPort)
 	}
 }
 
@@ -687,8 +709,16 @@ func pushDBMetrics(database *DB, metrics Metrics) {
 		if database.DB != nil {
 			stats := database.DB.Stats()
 
-			metrics.SetGauge("app_sql_open_connections", float64(stats.OpenConnections))
-			metrics.SetGauge("app_sql_inUse_connections", float64(stats.InUse))
+			// Each pool (a dbresolver primary and every replica) gets its own series.
+			var host, name string
+			if database.config != nil {
+				host, name = database.config.HostName, database.config.Database
+			}
+
+			metrics.SetGauge("app_sql_open_connections", float64(stats.OpenConnections),
+				"hostname", host, "database", name)
+			metrics.SetGauge("app_sql_inUse_connections", float64(stats.InUse),
+				"hostname", host, "database", name)
 
 			select {
 			case <-time.After(frequency * time.Second):
@@ -734,7 +764,7 @@ func hostEndpoint(dbconfig *DBConfig) string {
 }
 
 // getMySQLTLSParam converts the generic DB_SSL_MODE to MySQL-specific TLS parameter.
-// For custom CA certificates, use DB_TLS_CA_CERT environment variable.
+// For custom CA certificates, set the DB_TLS_CA_CERT config.
 func getMySQLTLSParam(sslMode string) string {
 	switch strings.ToLower(sslMode) {
 	case sslModeDisable, "false":
@@ -763,7 +793,7 @@ func registerMySQLTLSConfig(dbConfig *DBConfig, logger datasource.Logger) error 
 		return nil // skip-verify doesn't need custom config
 	}
 
-	caCertPath := os.Getenv("DB_TLS_CA_CERT")
+	caCertPath := dbConfig.tlsCACert
 	if caCertPath == "" {
 		logger.Warn("DB_SSL_MODE=verify-ca requires DB_TLS_CA_CERT. Falling back to system CA pool")
 
@@ -777,7 +807,7 @@ func registerMySQLTLSConfig(dbConfig *DBConfig, logger datasource.Logger) error 
 	}
 
 	// Load custom CA certificate
-	caCert, err := os.ReadFile(caCertPath) //nolint:gosec // caCertPath is an operator-supplied configuration path, not user input
+	caCert, err := os.ReadFile(caCertPath)
 	if err != nil {
 		return fmt.Errorf("failed to read CA certificate from %s: %w", caCertPath, err)
 	}
@@ -794,8 +824,8 @@ func registerMySQLTLSConfig(dbConfig *DBConfig, logger datasource.Logger) error 
 	}
 
 	// Optional: Support client certificates (mutual TLS)
-	clientCertPath := os.Getenv("DB_TLS_CLIENT_CERT")
-	clientKeyPath := os.Getenv("DB_TLS_CLIENT_KEY")
+	clientCertPath := dbConfig.tlsClientCert
+	clientKeyPath := dbConfig.tlsClientKey
 
 	if clientCertPath != "" && clientKeyPath != "" {
 		clientCert, err := tls.LoadX509KeyPair(clientCertPath, clientKeyPath)

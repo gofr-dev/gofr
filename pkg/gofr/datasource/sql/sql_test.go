@@ -42,7 +42,7 @@ func TestNewSQL_ErrorCase(t *testing.T) {
 		mockLogger := logging.NewMockLogger(logging.ERROR)
 		mockMetrics := NewMockMetrics(ctrl)
 
-		mockMetrics.EXPECT().SetGauge(gomock.Any(), gomock.Any()).AnyTimes()
+		mockMetrics.EXPECT().SetGauge(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 		db := NewSQL(mockConfig, mockLogger, mockMetrics)
 
@@ -207,7 +207,7 @@ func TestNewSQL_GetDBDialect(t *testing.T) {
 	mockMetrics := NewMockMetrics(ctrl)
 
 	// using gomock.Any as we are not actually testing any feature related to metrics
-	mockMetrics.EXPECT().SetGauge(gomock.Any(), gomock.Any()).AnyTimes()
+	mockMetrics.EXPECT().SetGauge(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 	db := NewSQL(mockConfig, mockLogger, mockMetrics)
 
@@ -338,6 +338,36 @@ func TestGetConnDuration(t *testing.T) {
 
 			assert.Equal(t, tc.want, got)
 			assert.Equal(t, tc.wantWarn, strings.Contains(out, "DB_CONN_MAX_LIFETIME"))
+		})
+	}
+}
+
+func TestGetDBConfig_DefaultPortFollowsDialect(t *testing.T) {
+	tests := []struct {
+		name    string
+		dialect string
+		port    string
+		expPort string
+	}{
+		{"mysql default", dialectMysql, "", "3306"},
+		{"unset dialect default", "", "", "3306"},
+		{"sqlite default", sqlite, "", "3306"},
+		{"postgres default", dialectPostgres, "", "5432"},
+		{"supabase default", supabaseDialect, "", "5432"},
+		{"cockroachdb default", cockroachDB, "", "26257"},
+		{"explicit port wins", dialectPostgres, "6000", "6000"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			conf := map[string]string{"DB_DIALECT": tc.dialect}
+			if tc.port != "" {
+				conf["DB_PORT"] = tc.port
+			}
+
+			cfg := getDBConfig(config.NewMockConfig(conf))
+
+			assert.Equal(t, tc.expPort, cfg.Port)
 		})
 	}
 }
@@ -918,8 +948,8 @@ func Test_SQLRetryConnectionInfoLog(t *testing.T) {
 	// 10s, so neither the number of calls nor their timing relative to the end of
 	// this test is something the test controls. Pinning them to the default
 	// Times(1) is what made this flaky; the gauges are incidental here anyway.
-	mockMetrics.EXPECT().SetGauge("app_sql_open_connections", gomock.Any()).AnyTimes()
-	mockMetrics.EXPECT().SetGauge("app_sql_inUse_connections", gomock.Any()).AnyTimes()
+	mockMetrics.EXPECT().SetGauge("app_sql_open_connections", gomock.Any(), gomock.Any()).AnyTimes()
+	mockMetrics.EXPECT().SetGauge("app_sql_inUse_connections", gomock.Any(), gomock.Any()).AnyTimes()
 
 	db := NewSQL(mockConfig, logger, mockMetrics)
 	require.NotNil(t, db)
@@ -951,7 +981,7 @@ func TestNewSQL_CockroachDB(t *testing.T) {
 	mockLogger := logging.NewMockLogger(logging.DEBUG)
 	mockMetrics := NewMockMetrics(ctrl)
 
-	mockMetrics.EXPECT().SetGauge(gomock.Any(), gomock.Any()).AnyTimes()
+	mockMetrics.EXPECT().SetGauge(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 	testLogs := testutil.StderrOutputForFunc(func() {
 		db := NewSQL(mockConfig, mockLogger, mockMetrics)
@@ -1018,7 +1048,6 @@ func TestRegisterMySQLTLSConfig_WithValidCA(t *testing.T) {
 			setupCerts: func(t *testing.T) map[string]string {
 				t.Helper()
 				caCertPath := createValidCACert(t)
-				t.Setenv("DB_TLS_CA_CERT", caCertPath)
 
 				return map[string]string{"ca": caCertPath}
 			},
@@ -1030,7 +1059,6 @@ func TestRegisterMySQLTLSConfig_WithValidCA(t *testing.T) {
 			setupCerts: func(t *testing.T) map[string]string {
 				t.Helper()
 				caCertPath := createValidCACert(t)
-				t.Setenv("DB_TLS_CA_CERT", caCertPath)
 
 				return map[string]string{"ca": caCertPath}
 			},
@@ -1042,7 +1070,6 @@ func TestRegisterMySQLTLSConfig_WithValidCA(t *testing.T) {
 			setupCerts: func(t *testing.T) map[string]string {
 				t.Helper()
 				caCertPath := createValidCACert(t)
-				t.Setenv("DB_TLS_CA_CERT", caCertPath)
 
 				return map[string]string{"ca": caCertPath}
 			},
@@ -1054,7 +1081,6 @@ func TestRegisterMySQLTLSConfig_WithValidCA(t *testing.T) {
 			setupCerts: func(t *testing.T) map[string]string {
 				t.Helper()
 				caCertPath := createValidCACert(t)
-				t.Setenv("DB_TLS_CA_CERT", caCertPath)
 
 				return map[string]string{"ca": caCertPath}
 			},
@@ -1071,9 +1097,12 @@ func TestRegisterMySQLTLSConfig_WithValidCA(t *testing.T) {
 			mockLogger := logging.NewMockLogger(logging.DEBUG)
 
 			dbConfig := &DBConfig{
-				Dialect:  "mysql",
-				HostName: "localhost",
-				SSLMode:  tt.sslMode,
+				Dialect:       "mysql",
+				HostName:      "localhost",
+				SSLMode:       tt.sslMode,
+				tlsCACert:     certPaths["ca"],
+				tlsClientCert: certPaths["cert"],
+				tlsClientKey:  certPaths["key"],
 			}
 
 			err := registerMySQLTLSConfig(dbConfig, mockLogger)
@@ -1095,9 +1124,6 @@ func TestRegisterMySQLTLSConfig_WithMutualTLS(t *testing.T) {
 				t.Helper()
 				caCertPath := createValidCACert(t)
 				clientCertPath, clientKeyPath := createValidClientCert(t)
-				t.Setenv("DB_TLS_CA_CERT", caCertPath)
-				t.Setenv("DB_TLS_CLIENT_CERT", clientCertPath)
-				t.Setenv("DB_TLS_CLIENT_KEY", clientKeyPath)
 
 				return map[string]string{"ca": caCertPath, "cert": clientCertPath, "key": clientKeyPath}
 			},
@@ -1110,9 +1136,6 @@ func TestRegisterMySQLTLSConfig_WithMutualTLS(t *testing.T) {
 				t.Helper()
 				caCertPath := createValidCACert(t)
 				clientCertPath, clientKeyPath := createValidClientCert(t)
-				t.Setenv("DB_TLS_CA_CERT", caCertPath)
-				t.Setenv("DB_TLS_CLIENT_CERT", clientCertPath)
-				t.Setenv("DB_TLS_CLIENT_KEY", clientKeyPath)
 
 				return map[string]string{"ca": caCertPath, "cert": clientCertPath, "key": clientKeyPath}
 			},
@@ -1129,9 +1152,12 @@ func TestRegisterMySQLTLSConfig_WithMutualTLS(t *testing.T) {
 			mockLogger := logging.NewMockLogger(logging.DEBUG)
 
 			dbConfig := &DBConfig{
-				Dialect:  "mysql",
-				HostName: "localhost",
-				SSLMode:  tt.sslMode,
+				Dialect:       "mysql",
+				HostName:      "localhost",
+				SSLMode:       tt.sslMode,
+				tlsCACert:     certPaths["ca"],
+				tlsClientCert: certPaths["cert"],
+				tlsClientKey:  certPaths["key"],
 			}
 
 			err := registerMySQLTLSConfig(dbConfig, mockLogger)
@@ -1153,8 +1179,6 @@ func TestRegisterMySQLTLSConfig_PartialClientCert(t *testing.T) {
 				t.Helper()
 				caCertPath := createValidCACert(t)
 				clientCertPath, _ := createValidClientCert(t)
-				t.Setenv("DB_TLS_CA_CERT", caCertPath)
-				t.Setenv("DB_TLS_CLIENT_CERT", clientCertPath)
 
 				return map[string]string{"ca": caCertPath, "cert": clientCertPath}
 			},
@@ -1167,8 +1191,6 @@ func TestRegisterMySQLTLSConfig_PartialClientCert(t *testing.T) {
 				t.Helper()
 				caCertPath := createValidCACert(t)
 				_, clientKeyPath := createValidClientCert(t)
-				t.Setenv("DB_TLS_CA_CERT", caCertPath)
-				t.Setenv("DB_TLS_CLIENT_KEY", clientKeyPath)
 
 				return map[string]string{"ca": caCertPath, "key": clientKeyPath}
 			},
@@ -1185,9 +1207,12 @@ func TestRegisterMySQLTLSConfig_PartialClientCert(t *testing.T) {
 			mockLogger := logging.NewMockLogger(logging.DEBUG)
 
 			dbConfig := &DBConfig{
-				Dialect:  "mysql",
-				HostName: "localhost",
-				SSLMode:  tt.sslMode,
+				Dialect:       "mysql",
+				HostName:      "localhost",
+				SSLMode:       tt.sslMode,
+				tlsCACert:     certPaths["ca"],
+				tlsClientCert: certPaths["cert"],
+				tlsClientKey:  certPaths["key"],
 			}
 
 			err := registerMySQLTLSConfig(dbConfig, mockLogger)
@@ -1210,9 +1235,6 @@ func TestRegisterMySQLTLSConfig_InvalidClientCert(t *testing.T) {
 				caCertPath := createValidCACert(t)
 				invalidCertPath := createInvalidCert(t)
 				_, clientKeyPath := createValidClientCert(t)
-				t.Setenv("DB_TLS_CA_CERT", caCertPath)
-				t.Setenv("DB_TLS_CLIENT_CERT", invalidCertPath)
-				t.Setenv("DB_TLS_CLIENT_KEY", clientKeyPath)
 
 				return map[string]string{"ca": caCertPath, "cert": invalidCertPath, "key": clientKeyPath}
 			},
@@ -1226,9 +1248,6 @@ func TestRegisterMySQLTLSConfig_InvalidClientCert(t *testing.T) {
 				caCertPath := createValidCACert(t)
 				clientCertPath, _ := createValidClientCert(t)
 				invalidKeyPath := createInvalidCert(t)
-				t.Setenv("DB_TLS_CA_CERT", caCertPath)
-				t.Setenv("DB_TLS_CLIENT_CERT", clientCertPath)
-				t.Setenv("DB_TLS_CLIENT_KEY", invalidKeyPath)
 
 				return map[string]string{"ca": caCertPath, "cert": clientCertPath, "key": invalidKeyPath}
 			},
@@ -1245,9 +1264,12 @@ func TestRegisterMySQLTLSConfig_InvalidClientCert(t *testing.T) {
 			mockLogger := logging.NewMockLogger(logging.DEBUG)
 
 			dbConfig := &DBConfig{
-				Dialect:  "mysql",
-				HostName: "localhost",
-				SSLMode:  tt.sslMode,
+				Dialect:       "mysql",
+				HostName:      "localhost",
+				SSLMode:       tt.sslMode,
+				tlsCACert:     certPaths["ca"],
+				tlsClientCert: certPaths["cert"],
+				tlsClientKey:  certPaths["key"],
 			}
 
 			err := registerMySQLTLSConfig(dbConfig, mockLogger)
@@ -1466,35 +1488,33 @@ var errPingFailed = errors.New("ping failed")
 
 func TestRegisterMySQLTLSConfig_Errors(t *testing.T) {
 	tests := []struct {
-		name     string
-		setupEnv func(t *testing.T)
-		dialect  string
-		sslMode  string
-		expErr   error
+		name    string
+		caCert  func(t *testing.T) string
+		dialect string
+		sslMode string
+		expErr  error
 	}{
 		{
-			name:     "non mysql dialect skips tls registration",
-			setupEnv: func(*testing.T) {},
-			dialect:  dialectPostgres,
-			sslMode:  sslModeVerifyCA,
+			name:    "non mysql dialect skips tls registration",
+			dialect: dialectPostgres,
+			sslMode: sslModeVerifyCA,
 		},
 		{
-			name:     "mysql without verify mode skips tls registration",
-			setupEnv: func(*testing.T) {},
-			dialect:  dialectMysql,
-			sslMode:  "skip-verify",
+			name:    "mysql without verify mode skips tls registration",
+			dialect: dialectMysql,
+			sslMode: "skip-verify",
 		},
 		{
-			name:     "mysql verify-ca without CA cert falls back to system pool",
-			setupEnv: func(t *testing.T) { t.Helper(); t.Setenv("DB_TLS_CA_CERT", "") },
-			dialect:  dialectMysql,
-			sslMode:  sslModeVerifyCA,
+			name:    "mysql verify-ca without CA cert falls back to system pool",
+			dialect: dialectMysql,
+			sslMode: sslModeVerifyCA,
 		},
 		{
 			name: "mysql verify-ca with missing CA cert file",
-			setupEnv: func(t *testing.T) {
+			caCert: func(t *testing.T) string {
 				t.Helper()
-				t.Setenv("DB_TLS_CA_CERT", t.TempDir()+"/missing-ca.pem")
+
+				return t.TempDir() + "/missing-ca.pem"
 			},
 			dialect: dialectMysql,
 			sslMode: sslModeVerifyCA,
@@ -1502,9 +1522,10 @@ func TestRegisterMySQLTLSConfig_Errors(t *testing.T) {
 		},
 		{
 			name: "mysql verify-full with invalid CA cert content",
-			setupEnv: func(t *testing.T) {
+			caCert: func(t *testing.T) string {
 				t.Helper()
-				t.Setenv("DB_TLS_CA_CERT", createInvalidCert(t))
+
+				return createInvalidCert(t)
 			},
 			dialect: dialectMysql,
 			sslMode: sslModeVerifyFull,
@@ -1514,15 +1535,51 @@ func TestRegisterMySQLTLSConfig_Errors(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			tc.setupEnv(t)
-
 			dbConfig := &DBConfig{Dialect: tc.dialect, HostName: "127.0.0.1", SSLMode: tc.sslMode}
+			if tc.caCert != nil {
+				dbConfig.tlsCACert = tc.caCert(t)
+			}
 
 			err := registerMySQLTLSConfig(dbConfig, logging.NewMockLogger(logging.DEBUG))
 
 			require.ErrorIs(t, err, tc.expErr)
 		})
 	}
+}
+
+// TestRegisterMySQLTLSConfig_ReadsPathsFromConfig pins #4867: the TLS file paths come from the app
+// config, not os.Getenv, so a value from a non-env config source is honored. With the env unset the old
+// code took the system-pool fallback and returned nil instead of failing on the missing file.
+func TestRegisterMySQLTLSConfig_ReadsPathsFromConfig(t *testing.T) {
+	t.Setenv("DB_TLS_CA_CERT", "")
+	t.Setenv("DB_TLS_CLIENT_CERT", "")
+	t.Setenv("DB_TLS_CLIENT_KEY", "")
+
+	missing := t.TempDir() + "/missing.pem"
+
+	cfg := getDBConfig(config.NewMockConfig(map[string]string{
+		"DB_DIALECT":     dialectMysql,
+		"DB_HOST":        "localhost",
+		"DB_SSL_MODE":    sslModeVerifyCA,
+		"DB_TLS_CA_CERT": missing,
+	}))
+
+	err := registerMySQLTLSConfig(cfg, logging.NewMockLogger(logging.DEBUG))
+
+	require.ErrorIs(t, err, fs.ErrNotExist)
+	assert.Contains(t, err.Error(), missing)
+}
+
+func TestGetDBConfig_ReadsTLSPaths(t *testing.T) {
+	cfg := getDBConfig(config.NewMockConfig(map[string]string{
+		"DB_TLS_CA_CERT":     "/ca.pem",
+		"DB_TLS_CLIENT_CERT": "/client.pem",
+		"DB_TLS_CLIENT_KEY":  "/client.key",
+	}))
+
+	assert.Equal(t, "/ca.pem", cfg.tlsCACert)
+	assert.Equal(t, "/client.pem", cfg.tlsClientCert)
+	assert.Equal(t, "/client.key", cfg.tlsClientKey)
 }
 
 func TestNewSQL_TLSRegistrationFailure(t *testing.T) {
@@ -1553,7 +1610,7 @@ func TestNewSQL_TLSRegistrationFailure(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.desc, func(t *testing.T) {
-			t.Setenv("DB_TLS_CA_CERT", t.TempDir()+"/missing-ca.pem")
+			tc.configs["DB_TLS_CA_CERT"] = t.TempDir() + "/missing-ca.pem"
 
 			var db *DB
 
@@ -1588,7 +1645,7 @@ func TestNewSQL_EmptyHostConnectsLocally(t *testing.T) {
 
 			// The returned pool pushes its stats in the background until Close.
 			mockMetrics := NewMockMetrics(gomock.NewController(t))
-			mockMetrics.EXPECT().SetGauge(gomock.Any(), gomock.Any()).AnyTimes()
+			mockMetrics.EXPECT().SetGauge(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 			var db *DB
 
@@ -1671,7 +1728,7 @@ func TestNewSQL_SQLiteConnected(t *testing.T) {
 	dbName := t.TempDir() + "/gofr-test"
 
 	mockMetrics := NewMockMetrics(gomock.NewController(t))
-	mockMetrics.EXPECT().SetGauge(gomock.Any(), gomock.Any()).AnyTimes()
+	mockMetrics.EXPECT().SetGauge(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 	var db *DB
 
@@ -1816,6 +1873,56 @@ func TestRetryConnection_StopsWhileWaiting(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("retryConnection did not return after stop signal")
+	}
+}
+
+// TestPushDBMetrics_LabelsEachPool pins #4867: every pool (a dbresolver primary and each replica builds
+// its own DB) writes the same two gauges, so without hostname/database labels they overwrite one series.
+func TestPushDBMetrics_LabelsEachPool(t *testing.T) {
+	pools := []struct{ host, database string }{
+		{"primary.local", "orders"},
+		{"replica.local", "orders_ro"},
+	}
+
+	for _, pool := range pools {
+		t.Run(pool.host, func(t *testing.T) {
+			sqlDB, _, err := sqlmock.New()
+			require.NoError(t, err)
+
+			t.Cleanup(func() { _ = sqlDB.Close() })
+
+			database := &DB{
+				DB:         sqlDB,
+				config:     &DBConfig{HostName: pool.host, Database: pool.database},
+				stopSignal: make(chan struct{}),
+			}
+
+			metrics := NewMockMetrics(gomock.NewController(t))
+			done := make(chan struct{})
+
+			metrics.EXPECT().SetGauge("app_sql_open_connections", gomock.Any(),
+				"hostname", pool.host, "database", pool.database).Times(1)
+			metrics.EXPECT().SetGauge("app_sql_inUse_connections", gomock.Any(),
+				"hostname", pool.host, "database", pool.database).Times(1).
+				Do(func(string, float64, ...string) { close(done) })
+
+			finished := make(chan struct{})
+
+			go func() {
+				defer close(finished)
+
+				pushDBMetrics(database, metrics)
+			}()
+
+			// A mismatch makes gomock Fatalf inside the goroutine (Goexit), which closes finished but never done.
+			select {
+			case <-done:
+			case <-finished:
+			}
+
+			close(database.stopSignal)
+			<-finished
+		})
 	}
 }
 

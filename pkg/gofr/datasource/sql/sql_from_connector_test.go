@@ -97,7 +97,7 @@ func newConnectorMetrics(t *testing.T) Metrics {
 	metrics := NewMockMetrics(ctrl)
 	metrics.EXPECT().RecordHistogram(gomock.Any(), gomock.Any(), gomock.Any(),
 		gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
-	metrics.EXPECT().SetGauge(gomock.Any(), gomock.Any()).AnyTimes()
+	metrics.EXPECT().SetGauge(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 	return metrics
 }
