@@ -1,6 +1,7 @@
 package gofr
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -9,6 +10,9 @@ import (
 	"gofr.dev/pkg/gofr/cmd/terminal"
 	"gofr.dev/pkg/gofr/container"
 )
+
+// maxExitCode is the largest exit code a process can report on Unix.
+const maxExitCode = 255
 
 type cmd struct {
 	routes []route
@@ -34,36 +38,55 @@ func (e ErrCommandNotFound) Error() string {
 	return fmt.Sprintf("'%s' is not a valid command.", e.Command)
 }
 
-// Run executes the sub-command parsed from os.Args and returns true if the
-// handler (or command resolution) responded with an error, so the caller can
-// exit with a non-zero status.
-func (cmd *cmd) Run(c *container.Container) bool {
+// Run executes the sub-command parsed from os.Args and returns the exit code for the process:
+// 0 on success, exitCodeFailure if the command is missing or unknown, and otherwise the code for
+// the error the handler returned.
+func (cmd *cmd) Run(c *container.Container) int {
 	args := os.Args[1:] // First one is command itself
 	subCommand, showHelp, firstArg := parseArgs(args)
 
 	if showHelp && subCommand == "" {
 		cmd.printHelp()
-		return false
+		return 0
 	}
 
 	r := cmd.handler(subCommand)
-	responder := &cmd2.Responder{}
-	ctx := newCMDContext(responder, cmd2.NewRequest(args), c, cmd.out)
+	ctx := newCMDContext(&cmd2.Responder{}, cmd2.NewRequest(args), c, cmd.out)
 
 	commandForError := getCommandForError(subCommand, firstArg)
 
 	if cmd.noCommandResponse(r, ctx, commandForError) {
-		return responder.Errored()
+		return exitCodeFailure
 	}
 
 	if showHelp {
 		cmd.out.Println(r.help)
-		return false
+		return 0
 	}
 
-	ctx.responder.Respond(r.handler(ctx))
+	data, err := r.handler(ctx)
+	ctx.responder.Respond(data, err)
 
-	return responder.Errored()
+	return exitCodeFor(err)
+}
+
+// exitCodeFor returns the exit code for the error a handler returned. An error, or one it wraps,
+// chooses the code with an ExitCode() int method. A code outside 1-255 becomes exitCodeFailure:
+// 0 would report a failed command as a success, and Unix keeps only the lowest 8 bits.
+func exitCodeFor(err error) int {
+	if err == nil {
+		return 0
+	}
+
+	var coder interface{ ExitCode() int }
+
+	if errors.As(err, &coder) {
+		if code := coder.ExitCode(); code > 0 && code <= maxExitCode {
+			return code
+		}
+	}
+
+	return exitCodeFailure
 }
 
 // parseArgs parses command line arguments and returns subCommand, showHelp flag, and firstArg.

@@ -408,10 +408,18 @@ func TestApp_startMCPServer(t *testing.T) {
 	}
 }
 
+// exitCodeError is an error that chooses the exit code of the command returning it.
+type exitCodeError int
+
+func (e exitCodeError) Error() string { return fmt.Sprintf("wants exit code %d", int(e)) }
+
+func (e exitCodeError) ExitCode() int { return int(e) }
+
 // TestApp_runCMD_exitCode drives runCMD end to end and records what it reports to the process
-// through the exit seam: a failed command must exit with exitCodeFailure, and anything else
-// must not exit at all (returning from main is exit status 0). The expected code is the literal 1,
-// not the constant, because it is the contract shells and CI branch on.
+// through the exit seam: a failed command must exit with the code its error chooses, or with
+// exitCodeFailure, and anything else must not exit at all (returning from main is exit status 0).
+// The expected code is the literal 1, not the constant, because it is the contract shells and CI
+// branch on.
 func TestApp_runCMD_exitCode(t *testing.T) {
 	testCases := []struct {
 		desc       string
@@ -442,6 +450,20 @@ func TestApp_runCMD_exitCode(t *testing.T) {
 			wantExits:  []int{1},
 			wantStdout: "partial\n",
 			wantStderr: errTest.Error() + "\n",
+		},
+		{
+			desc:       "error chooses the exit code",
+			args:       []string{"", "run"},
+			handler:    func(*Context) (any, error) { return nil, exitCodeError(2) },
+			wantExits:  []int{2},
+			wantStderr: "wants exit code 2\n",
+		},
+		{
+			desc:       "wrapped error chooses the exit code",
+			args:       []string{"", "run"},
+			handler:    func(*Context) (any, error) { return nil, fmt.Errorf("check: %w", exitCodeError(2)) },
+			wantExits:  []int{2},
+			wantStderr: "check: wants exit code 2\n",
 		},
 		{
 			desc:       "unknown command",
@@ -498,6 +520,62 @@ func TestApp_runCMD_exitCode(t *testing.T) {
 	}
 }
 
+func Test_exitCodeFor(t *testing.T) {
+	testCases := []struct {
+		desc string
+		err  error
+		want int
+	}{
+		{desc: "no error", err: nil, want: 0},
+		{desc: "plain error", err: errTest, want: 1},
+		{desc: "chosen code", err: exitCodeError(2), want: 2},
+		{desc: "chosen code of a wrapped error", err: fmt.Errorf("check: %w", exitCodeError(2)), want: 2},
+		{desc: "largest code", err: exitCodeError(255), want: 255},
+		{desc: "0 is still a failure", err: exitCodeError(0), want: 1},
+		{desc: "negative code", err: exitCodeError(-1), want: 1},
+		{desc: "code above 255", err: exitCodeError(256), want: 1},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			assert.Equal(t, tc.want, exitCodeFor(tc.err))
+		})
+	}
+}
+
+// Test_exitCodeFor_Subprocess uses real subprocesses, because the code comes from the ExitCode
+// method of Go's *exec.ExitError, which is -1 when a signal ended the process.
+func Test_exitCodeFor_Subprocess(t *testing.T) {
+	testCases := []struct {
+		desc    string
+		cmd     *exec.Cmd
+		wantErr string
+		want    int
+	}{
+		{
+			desc:    "exits with a code",
+			cmd:     exec.CommandContext(t.Context(), "sh", "-c", "exit 3"),
+			wantErr: "exit status 3",
+			want:    3,
+		},
+		{
+			desc:    "killed by a signal",
+			cmd:     exec.CommandContext(t.Context(), "sh", "-c", "kill -9 $$"),
+			wantErr: "signal: killed",
+			want:    1,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			err := tc.cmd.Run()
+			require.EqualError(t, err, tc.wantErr)
+
+			assert.Equal(t, tc.want, exitCodeFor(fmt.Errorf("sh: %w", err)))
+		})
+	}
+}
+
 // TestApp_runCMD_cleanupOrder pins the order of runCMD's final steps: the telemetry flush (observed
 // through the trace shutdown, which flushCMDTelemetry runs alongside the metrics flush), then the
 // logger close, and only then — for a failed command — the exit. Exiting any earlier would skip
@@ -513,6 +591,11 @@ func TestApp_runCMD_cleanupOrder(t *testing.T) {
 			desc:       "failing command",
 			handler:    func(*Context) (any, error) { return nil, errTest },
 			wantEvents: []string{"flush traces", "close logger", "exit(1)"},
+		},
+		{
+			desc:       "failing command that chooses its exit code",
+			handler:    func(*Context) (any, error) { return nil, exitCodeError(2) },
+			wantEvents: []string{"flush traces", "close logger", "exit(2)"},
 		},
 		{
 			desc:       "succeeding command",
