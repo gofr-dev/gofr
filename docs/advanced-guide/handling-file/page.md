@@ -48,7 +48,7 @@ func main() {
 }
 ```
 
-> FTP reads use their own connections, next to the one connection GoFr keeps for listing, stat, delete and writes:
+> FTP reads use their own connections, next to the one connection GoFr keeps for listing, stat, delete, directory creation and writes:
 > - each file opened for reading holds one connection until it is closed;
 > - each `ReadAt` call opens one more connection while it runs, even though the file is already open (`Seek` replaces the file's connection, so it doesn't add one);
 > - `RemoveAll` on a server without `MLST` opens one more connection while it runs, to list hidden files.
@@ -380,6 +380,7 @@ To create subdirectories as well
 err := ctx.File.MkdirAll("my_dir/sub_dir", os.ModePerm)
 ```
 
+> Note: On FTP, `Mkdir` and `MkdirAll` create real directories on the server (`MKD`). `MkdirAll` creates the missing parents and accepts ones that already exist. `Mkdir` on an existing directory returns nil, and on an existing file returns an error. The permission argument is ignored because FTP has no mode on `MKD`.
 ### Get current Directory
 
 ```go
@@ -519,6 +520,8 @@ if entry.IsDir() {
 
 fmt.Printf("%v: %v Size: %v Last Modified Time : %v\n", entryType, entry.Name(), entry.Size(), entry.ModTime())
 ```
+
+> Note: On FTP, `Stat` on a directory returns `IsDir() == true`, including for an empty directory. Servers that support `MLST` answer it in one command. On other servers GoFr asks for the file's `SIZE` (and `MDTM`) first, which finds a file anywhere, a dotfile in a subdirectory included. When `SIZE` does not show a file, GoFr looks at the path itself and does not list its parent: it enters the path with `CWD` and returns to the previous directory, which finds a directory (size 0, and a zero modification time unless the server answers `MDTM` for directories), and otherwise lists the path on its own, where an empty answer or a not-found reply means it does not exist. On a server without `SIZE`, an empty answer is checked with `MDTM`. The parent directory is listed only when none of this can tell, for example on a server with neither `SIZE` nor `MDTM`. A folder the user may list from its parent but not enter (`CWD`) or list can be reported as not found. If GoFr cannot return to the previous directory, it closes the FTP connection and dials a new one at once, and that `Stat` returns an error; if the new connection cannot be made, the next call dials again. `Stat(".")` and `Stat("/")` report the modification time of the first entry of the root listing.
 
 > Note: In S3 and GCS:
 >
