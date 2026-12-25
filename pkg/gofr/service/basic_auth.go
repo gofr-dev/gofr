@@ -44,7 +44,7 @@ func NewBasicAuthConfig(username, password string) (Options, error) {
 func (c *BasicAuthConfig) addAuthorizationHeader(_ context.Context, headers map[string]string) (map[string]string, error) {
 	headers = cloneHeaders(headers)
 
-	if _, exists := headers[AuthHeader]; exists {
+	if _, exists := lookupHeader(headers, AuthHeader); exists {
 		return headers, AuthErr{Message: headerExistsMessage(AuthHeader)}
 	}
 

@@ -266,15 +266,31 @@ func (h *httpService) QueryWithHeaders(ctx context.Context, path string, queryPa
 	return h.createAndSendRequest(ctx, methodQuery, path, queryParams, body, headers)
 }
 
+// joinServiceURL joins a service address and a request path with exactly one slash, whether or not either side
+// carries one. A trailing slash on the path is dropped, unless the path has a query, where it belongs to a value.
+func joinServiceURL(base, path string) string {
+	base = strings.TrimRight(base, "/")
+	path = strings.TrimLeft(path, "/")
+
+	if !strings.Contains(path, "?") {
+		path = strings.TrimRight(path, "/")
+	}
+
+	if path == "" {
+		return base
+	}
+
+	return base + "/" + path
+}
+
 func (h *httpService) createAndSendRequest(ctx context.Context, method string, path string,
 	queryParams map[string]any, body []byte, headers map[string]string) (*http.Response, error) {
-	uri := h.url + "/" + path
-	uri = strings.TrimRight(uri, "/")
+	uri := joinServiceURL(h.url, path)
 
 	// The request is sent to uri; logURI is the same address without its credentials.
 	logURI := uri
 	if h.redactedURL != "" {
-		logURI = strings.TrimRight(h.redactedURL+"/"+path, "/")
+		logURI = joinServiceURL(h.redactedURL, path)
 	}
 
 	ctx, span := h.Tracer.Start(ctx, logURI)
