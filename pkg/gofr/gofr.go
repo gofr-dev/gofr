@@ -356,7 +356,7 @@ func (a *App) readConfig(isAppCMD bool) {
 	}
 
 	if isAppCMD {
-		a.Config = config.NewEnvFile(location, logging.NewFileLogger(""))
+		a.Config = config.NewEnvFile(location, logging.NewLogger(logging.ERROR))
 
 		return
 	}

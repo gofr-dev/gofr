@@ -189,7 +189,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  CMD_LOGS_FILE
--  File to save the logs in case of a CMD application
+-  File to save the logs in case of a CMD application. If it is not set or cannot be opened, ERROR and FATAL logs go to stderr and the rest are discarded. FATAL logs always go to stderr as well.
 
 ---
 

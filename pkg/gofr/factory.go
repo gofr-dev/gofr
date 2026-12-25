@@ -13,6 +13,8 @@ import (
 	"gofr.dev/pkg/gofr/logging"
 )
 
+const cmdLogsFileMode = 0644
+
 // New creates an HTTP Server Application and returns that App.
 func New() *App {
 	app := &App{}
@@ -78,7 +80,7 @@ func NewCMD() *App {
 	app := &App{}
 	app.readConfig(true)
 	app.container = container.NewContainer(nil)
-	app.container.Logger = logging.NewFileLogger(app.Config.Get("CMD_LOGS_FILE"))
+	app.container.Logger = newCMDLogger(app.Config.Get("CMD_LOGS_FILE"))
 
 	app.cmd = &cmd{
 		out: terminal.New(),
@@ -88,6 +90,29 @@ func NewCMD() *App {
 	app.initTracer()
 
 	return app
+}
+
+// newCMDLogger returns the logger of a CMD app. It writes to the file at path. Without a usable file it
+// writes only errors, to stderr, so that a failure is visible and the command's output stays clean.
+func newCMDLogger(path string) logging.Logger {
+	if path == "" {
+		return logging.NewLogger(logging.ERROR)
+	}
+
+	// NewFileLogger discards the logs when it cannot open the file and does not say so.
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, cmdLogsFileMode)
+	if err != nil {
+		logger := logging.NewLogger(logging.ERROR)
+		logger.Errorf("could not open CMD_LOGS_FILE, only errors are logged, to stderr: %v", err)
+
+		return logger
+	}
+
+	// Closed only after NewFileLogger has opened the path: closing a named pipe first can end its
+	// reader, and the second open would then block.
+	defer f.Close()
+
+	return logging.NewFileLogger(path)
 }
 
 // initLLM registers an OpenAI-compatible LLM from configuration when LLM_PROVIDER is set, mirroring

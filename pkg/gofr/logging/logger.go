@@ -377,22 +377,27 @@ func (l *logger) Errorf(format string, args ...any) {
 }
 
 func (l *logger) Fatal(args ...any) {
-	l.logf(FATAL, "", args...)
-
-	// Flush output before exiting
-	if l.file != nil {
-		_ = l.file.Sync() // Ignore sync error as we're about to exit
-	}
-
-	//nolint:revive // exit status is 1 as it denotes failure as signified by Fatal log
-	os.Exit(1)
+	l.fatalf("", args...)
 }
 
 func (l *logger) Fatalf(format string, args ...any) {
+	l.fatalf(format, args...)
+}
+
+// fatalf logs at FATAL and exits. A logger that writes to a file also writes the entry to stderr,
+// because it is the last thing the process says before it exits.
+func (l *logger) fatalf(format string, args ...any) {
 	l.logf(FATAL, format, args...)
 
-	// Flush output before exiting
 	if l.file != nil {
+		stderrLogger := &logger{
+			errorOut:   os.Stderr,
+			isTerminal: checkIfTerminal(os.Stdout), // the same choice of format as NewLogger
+			lock:       make(chan struct{}, 1),
+		}
+		stderrLogger.logf(FATAL, format, args...)
+
+		// Flush output before exiting
 		_ = l.file.Sync() // Ignore sync error as we're about to exit
 	}
 
@@ -446,6 +451,7 @@ func NewLogger(level Level) Logger {
 
 // NewFileLogger creates a new Logger instance that writes logs to the specified file.
 // If the file cannot be opened or created, logs are discarded.
+// Fatal and Fatalf write to the file and also to stderr.
 func NewFileLogger(path string) Logger {
 	l := &logger{
 		normalOut: io.Discard,
