@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -292,4 +293,19 @@ func TestBind_FormStructFloat(t *testing.T) {
 			})
 		}
 	}
+}
+
+func Test_setFieldValueFromData_Overflow(t *testing.T) {
+	var i8 int8
+
+	require.ErrorIs(t, setFieldValueFromData(reflect.ValueOf(&i8).Elem(), 300), strconv.ErrRange)
+	assert.Zero(t, i8)
+
+	var f32 float32
+
+	require.ErrorIs(t, setFieldValueFromData(reflect.ValueOf(&f32).Elem(), 1e40), strconv.ErrRange)
+	assert.Zero(t, f32)
+
+	require.NoError(t, setFieldValueFromData(reflect.ValueOf(&i8).Elem(), 127))
+	assert.Equal(t, int8(127), i8)
 }
