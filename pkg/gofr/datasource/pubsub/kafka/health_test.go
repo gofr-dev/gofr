@@ -200,6 +200,19 @@ func TestKafkaHealth_SkipsNilConnections(t *testing.T) {
 	assert.Equal(t, []map[string]any{healthyControllerStatus("127.0.0.1:9092")}, health.Details["brokers"])
 }
 
+// Subscribe can reconnect before the writer exists; Health must not panic then.
+func TestKafkaHealth_NoWriterYet(t *testing.T) {
+	client := &kafkaClient{
+		conn:   &multiConn{conns: []Connection{&MockConn{addr: "127.0.0.1:9092", isHealthy: true}}},
+		logger: &mockLogger{},
+	}
+
+	health := client.Health()
+
+	assert.Equal(t, datasource.StatusUp, health.Status)
+	assert.Equal(t, map[string]any{}, health.Details["writer"])
+}
+
 func TestConvertStructToMap(t *testing.T) {
 	intTarget := 0
 
