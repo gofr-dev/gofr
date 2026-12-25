@@ -19,8 +19,16 @@ func (g *googleClient) Health() (health datasource.Health) {
 	health.Details["projectID"] = g.Config.ProjectID
 	health.Details["backend"] = "GOOGLE"
 
-	writerStatus, health.Details["writers"] = g.getWriterDetails()
-	readerStatus, health.Details["readers"] = g.getReaderDetails()
+	c := g.getClient()
+	if c == nil {
+		health.Status = datasource.StatusDown
+		health.Details["error"] = errClientNotConnected.Error()
+
+		return health
+	}
+
+	writerStatus, health.Details["writers"] = g.getWriterDetails(c)
+	readerStatus, health.Details["readers"] = g.getReaderDetails(c)
 
 	if readerStatus == datasource.StatusDown || writerStatus == datasource.StatusDown {
 		health.Status = datasource.StatusDown
@@ -30,7 +38,7 @@ func (g *googleClient) Health() (health datasource.Health) {
 }
 
 //nolint:dupl // getWriterDetails provides the publishing details for current google publishers.
-func (g *googleClient) getWriterDetails() (status string, details map[string]any) {
+func (*googleClient) getWriterDetails(c Client) (status string, details map[string]any) {
 	const contextTimeoutDuration = 50
 
 	status = datasource.StatusUp
@@ -38,7 +46,7 @@ func (g *googleClient) getWriterDetails() (status string, details map[string]any
 	ctx, cancel := context.WithTimeout(context.Background(), contextTimeoutDuration*time.Millisecond)
 	defer cancel()
 
-	it := g.client.Topics(ctx)
+	it := c.Topics(ctx)
 
 	details = make(map[string]any)
 
@@ -63,7 +71,7 @@ func (g *googleClient) getWriterDetails() (status string, details map[string]any
 }
 
 //nolint:dupl // getReaderDetails provides the subscription details for current google subscriptions.
-func (g *googleClient) getReaderDetails() (status string, details map[string]any) {
+func (*googleClient) getReaderDetails(c Client) (status string, details map[string]any) {
 	const contextTimeoutDuration = 50
 
 	status = datasource.StatusUp
@@ -71,7 +79,7 @@ func (g *googleClient) getReaderDetails() (status string, details map[string]any
 	ctx, cancel := context.WithTimeout(context.Background(), contextTimeoutDuration*time.Millisecond)
 	defer cancel()
 
-	subIt := g.client.Subscriptions(ctx)
+	subIt := c.Subscriptions(ctx)
 
 	details = make(map[string]any)
 

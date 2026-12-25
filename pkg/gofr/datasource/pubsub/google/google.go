@@ -59,6 +59,9 @@ type googleClient struct {
 	receiveChan map[string]chan *pubsub.Message
 	subStarted  map[string]struct{}
 	mu          sync.RWMutex
+
+	// ready is closed once the client is set, to wake subscribers waiting for the background connect.
+	ready chan struct{}
 }
 
 const (
@@ -88,6 +91,8 @@ func New(conf Config, logger pubsub.Logger, metrics Metrics) *googleClient {
 
 	gClient, err := connect(conf, logger)
 	if err != nil {
+		logWarnf(logger, "google pubsub client is not connected, retrying in the background every %s", defaultRetryInterval)
+
 		go retryConnect(conf, logger, &client)
 
 		return &client
@@ -99,9 +104,18 @@ func New(conf Config, logger pubsub.Logger, metrics Metrics) *googleClient {
 }
 
 func connect(conf Config, logger pubsub.Logger) (*gcPubSub.Client, error) {
+	return connectClient(conf, logger, true)
+}
+
+// connectClient dials and validates the connection; logFailures is false for the background retries,
+// whose failures would otherwise repeat on every attempt.
+func connectClient(conf Config, logger pubsub.Logger, logFailures bool) (*gcPubSub.Client, error) {
 	client, err := gcPubSub.NewClient(context.Background(), conf.ProjectID)
 	if err != nil {
-		logger.Errorf("could not create Google PubSub client, error: %v", err)
+		if logFailures {
+			logger.Errorf("could not create Google PubSub client, error: %v", err)
+		}
+
 		return nil, err
 	}
 
@@ -111,15 +125,20 @@ func connect(conf Config, logger pubsub.Logger) (*gcPubSub.Client, error) {
 	it := client.Topics(ctx)
 
 	_, err = it.Next()
-	if err != nil {
-		if errors.Is(err, iterator.Done) {
-			logger.Debugf("no topics found in Google PubSub")
-			return client, nil
+	if err != nil && !errors.Is(err, iterator.Done) {
+		if logFailures {
+			logger.Errorf("google pubsub connection validation failed, error: %v", err)
 		}
 
-		logger.Errorf("google pubsub connection validation failed, error: %v", err)
+		// The caller retries, so an open client here would leak on every attempt.
+		_ = client.Close()
 
 		return nil, err
+	}
+
+	// A project without topics is connected too.
+	if err != nil {
+		logger.Debugf("no topics found in Google PubSub")
 	}
 
 	logger.Logf("connected to google pubsub client, projectID: %s", client.Project())
@@ -173,12 +192,15 @@ func (g *googleClient) Publish(ctx context.Context, topic string, message []byte
 func (g *googleClient) Subscribe(ctx context.Context, topic string) (*pubsub.Message, error) {
 	var end time.Duration
 
-	if g.client == nil {
-		return nil, nil
+	// Wait for the background connect, which wakes this at once, so the subscription is created
+	// without a delay and the caller does not log an error per retry.
+	if !g.waitConnected(ctx) {
+		return nil, errClientNotConnected
 	}
 
 	if !g.isConnected() {
-		time.Sleep(defaultRetryInterval)
+		// wait before returning so the caller's loop does not spin while the connection is down.
+		waitRetry(ctx)
 
 		return nil, errClientNotConnected
 	}
@@ -342,16 +364,93 @@ func (g *googleClient) Query(ctx context.Context, query string, args ...any) ([]
 	return g.collectMessages(queryCtx, msgChan, limit), nil
 }
 
+// getClient returns the current client, which is nil until the background connect succeeds.
+func (g *googleClient) getClient() Client {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+
+	return g.client
+}
+
+func (g *googleClient) setClient(c Client) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.client = c
+
+	ready := g.readyLocked()
+
+	select {
+	case <-ready:
+	default:
+		close(ready)
+	}
+}
+
+// readyLocked returns the channel closed on connect; the caller must hold g.mu for writing.
+func (g *googleClient) readyLocked() chan struct{} {
+	if g.ready == nil {
+		g.ready = make(chan struct{})
+	}
+
+	return g.ready
+}
+
+// waitConnected blocks until the client is set or ctx is done, and reports whether it is set.
+func (g *googleClient) waitConnected(ctx context.Context) bool {
+	g.mu.Lock()
+
+	if g.client != nil {
+		g.mu.Unlock()
+
+		return true
+	}
+
+	ready := g.readyLocked()
+
+	g.mu.Unlock()
+
+	select {
+	case <-ready:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// logWarnf logs at WARN when the logger supports it, as the pubsub Logger interface has no Warnf.
+func logWarnf(logger pubsub.Logger, format string, args ...any) {
+	if w, ok := logger.(interface{ Warnf(string, ...any) }); ok {
+		w.Warnf(format, args...)
+
+		return
+	}
+
+	logger.Logf(format, args...)
+}
+
+// waitRetry blocks for the retry interval, or until ctx is done.
+func waitRetry(ctx context.Context) {
+	timer := time.NewTimer(defaultRetryInterval)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+}
+
 func (g *googleClient) getTopic(ctx context.Context, topic string) (*gcPubSub.Topic, error) {
-	if g.client == nil {
+	c := g.getClient()
+	if c == nil {
 		return nil, errClientNotConnected
 	}
 
-	t := g.client.Topic(topic)
+	t := c.Topic(topic)
 
 	// check if topic exists, if not create the topic
 	if ok, err := t.Exists(ctx); !ok || err != nil {
-		_, errTopicCreate := g.client.CreateTopic(ctx, topic)
+		_, errTopicCreate := c.CreateTopic(ctx, topic)
 		if errTopicCreate != nil {
 			return nil, errTopicCreate
 		}
@@ -361,11 +460,12 @@ func (g *googleClient) getTopic(ctx context.Context, topic string) (*gcPubSub.To
 }
 
 func (g *googleClient) getSubscription(ctx context.Context, topic *gcPubSub.Topic) (*gcPubSub.Subscription, error) {
-	if g.client == nil {
+	c := g.getClient()
+	if c == nil {
 		return nil, errClientNotConnected
 	}
 
-	subscription := g.client.Subscription(g.SubscriptionName + "-" + topic.ID())
+	subscription := c.Subscription(g.SubscriptionName + "-" + topic.ID())
 
 	// check if subscription already exists or not
 	ok, err := subscription.Exists(context.Background())
@@ -377,7 +477,7 @@ func (g *googleClient) getSubscription(ctx context.Context, topic *gcPubSub.Topi
 
 	// if subscription is not present, create a new
 	if !ok {
-		subscription, err = g.client.CreateSubscription(ctx, g.SubscriptionName+"-"+topic.ID(), gcPubSub.SubscriptionConfig{
+		subscription, err = c.CreateSubscription(ctx, g.SubscriptionName+"-"+topic.ID(), gcPubSub.SubscriptionConfig{
 			Topic: topic,
 		})
 		if err != nil {
@@ -406,11 +506,12 @@ func orDefault(val, fallback int) int {
 }
 
 func (g *googleClient) DeleteTopic(ctx context.Context, name string) error {
-	if g.client == nil {
+	c := g.getClient()
+	if c == nil {
 		return errClientNotConnected
 	}
 
-	err := g.client.Topic(name).Delete(ctx)
+	err := c.Topic(name).Delete(ctx)
 	if err != nil && strings.Contains(err.Error(), "Topic not found") {
 		return nil
 	}
@@ -419,11 +520,12 @@ func (g *googleClient) DeleteTopic(ctx context.Context, name string) error {
 }
 
 func (g *googleClient) CreateTopic(ctx context.Context, name string) error {
-	if g.client == nil {
+	c := g.getClient()
+	if c == nil {
 		return errClientNotConnected
 	}
 
-	_, err := g.client.CreateTopic(ctx, name)
+	_, err := c.CreateTopic(ctx, name)
 	if err != nil && strings.Contains(err.Error(), "Topic already exists") {
 		return nil
 	}
@@ -432,8 +534,8 @@ func (g *googleClient) CreateTopic(ctx context.Context, name string) error {
 }
 
 func (g *googleClient) Close() error {
-	if g.client != nil {
-		return g.client.Close()
+	if c := g.getClient(); c != nil {
+		return c.Close()
 	}
 
 	g.mu.Lock()
@@ -446,20 +548,15 @@ func (g *googleClient) Close() error {
 	return nil
 }
 
+// New logs the not-connected state once, and connectClient logs the connect, so failed retries are silent.
 func retryConnect(conf Config, logger pubsub.Logger, g *googleClient) {
 	for {
-		client, err := connect(conf, logger)
+		client, err := connectClient(conf, logger, false)
 		if err == nil {
-			g.mu.Lock()
-			g.client = client
-			g.mu.Unlock()
-
-			logger.Logf("connected to google pubsub client, projectID: %s", conf.ProjectID)
+			g.setClient(client)
 
 			return
 		}
-
-		logger.Errorf("could not connect to Google PubSub, error: %v", err)
 
 		time.Sleep(defaultRetryInterval)
 	}
