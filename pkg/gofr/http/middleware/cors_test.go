@@ -74,6 +74,7 @@ func Test_CORS(t *testing.T) {
 			registeredRoutes: &[]string{"GET"},
 			respBody:         "Sample Response",
 			respCode:         http.StatusFound,
+			expVary:          "Origin",
 		},
 	}
 
@@ -857,24 +858,24 @@ func corsCharOriginMatchingCases() []corsCharCase {
 			expCode:  http.StatusFound, expBody: corsCharBody, expInner: 1,
 		},
 		{
-			name:   "single origin not matched drops origin and Vary",
+			name:   "single origin not matched drops origin but still varies",
 			config: map[string]string{corsCharKeyOrigin: corsCharOriginA}, method: http.MethodGet, origin: corsCharOriginEvil,
 			routes:   twoRoutes,
-			expLines: []string{corsCharAllowHeadersLine, baseMethods},
+			expLines: []string{corsCharAllowHeadersLine, baseMethods, corsCharVaryLine},
 			expCode:  http.StatusFound, expBody: corsCharBody, expInner: 1,
 		},
 		{
-			name:   "single origin with no Origin request header drops origin",
+			name:   "single origin with no Origin request header drops origin but still varies",
 			config: map[string]string{corsCharKeyOrigin: corsCharOriginA}, method: http.MethodGet,
 			routes:   twoRoutes,
-			expLines: []string{corsCharAllowHeadersLine, baseMethods},
+			expLines: []string{corsCharAllowHeadersLine, baseMethods, corsCharVaryLine},
 			expCode:  http.StatusFound, expBody: corsCharBody, expInner: 1,
 		},
 		{
 			name:   "single origin OPTIONS not matched still short circuits",
 			config: map[string]string{corsCharKeyOrigin: corsCharOriginA}, method: http.MethodOptions, origin: corsCharOriginEvil,
 			routes:   twoRoutes,
-			expLines: []string{corsCharAllowHeadersLine, baseMethods},
+			expLines: []string{corsCharAllowHeadersLine, baseMethods, corsCharVaryLine},
 			expCode:  http.StatusOK, expBody: "", expInner: 0,
 		},
 		{
@@ -909,14 +910,14 @@ func corsCharOriginMatchingCases() []corsCharCase {
 			name:   "origin match is exact and untrimmed",
 			config: map[string]string{corsCharKeyOrigin: corsCharOriginA}, method: http.MethodGet, origin: corsCharOriginA + " ",
 			routes:   twoRoutes,
-			expLines: []string{corsCharAllowHeadersLine, baseMethods},
+			expLines: []string{corsCharAllowHeadersLine, baseMethods, corsCharVaryLine},
 			expCode:  http.StatusFound, expBody: corsCharBody, expInner: 1,
 		},
 		{
 			name:   "origin match is case sensitive",
 			config: map[string]string{corsCharKeyOrigin: corsCharOriginA}, method: http.MethodGet, origin: "HTTPS://A.COM",
 			routes:   twoRoutes,
-			expLines: []string{corsCharAllowHeadersLine, baseMethods},
+			expLines: []string{corsCharAllowHeadersLine, baseMethods, corsCharVaryLine},
 			expCode:  http.StatusFound, expBody: corsCharBody, expInner: 1,
 		},
 	}
@@ -1071,7 +1072,7 @@ func corsCharGarbageKeyCases() []corsCharCase {
 			// allow-list was read with a raw literal lookup and missed the key
 			// entirely, so parseOrigins fell back to its wildcard default and a
 			// config that restricted the origin echoed "*" instead.
-			expLines: []string{corsCharAllowHeadersLine, baseMethods},
+			expLines: []string{corsCharAllowHeadersLine, baseMethods, corsCharVaryLine},
 			expCode:  http.StatusFound, expBody: corsCharBody, expInner: 1,
 		},
 		{
@@ -1306,6 +1307,32 @@ func Test_CORSContract_WildcardBeatsExplicitMatch(t *testing.T) {
 		corsCharAllowHeadersLine, corsCharMethodsLine("GET, OPTIONS"), corsCharOriginLine("*"),
 	}), corsCharHeaderLines(w.Header()))
 	assert.Empty(t, w.Header().Values("Vary"))
+}
+
+// A response that depends on the Origin header must say so even when the origin is
+// refused: a shared cache could otherwise serve the Allow-Origin-less response to an
+// allowed origin.
+func TestCORS_DisallowedOriginStillVaries(t *testing.T) {
+	w, _ := corsCharRun(t, map[string]string{corsCharKeyOrigin: corsCharOriginA}, &[]string{http.MethodGet},
+		http.MethodGet, corsCharOriginEvil)
+
+	assert.Equal(t, []string{"Origin"}, w.Header().Values("Vary"))
+	assert.Empty(t, w.Header().Get(headerAccessControlAllowOrigin))
+}
+
+func TestCORS_NoOriginHeaderVariesWithAllowList(t *testing.T) {
+	w, _ := corsCharRun(t, map[string]string{corsCharKeyOrigin: corsCharOriginA}, &[]string{http.MethodGet},
+		http.MethodGet, "")
+
+	assert.Equal(t, []string{"Origin"}, w.Header().Values("Vary"))
+	assert.Empty(t, w.Header().Get(headerAccessControlAllowOrigin))
+}
+
+func TestCORS_WildcardHasNoVary(t *testing.T) {
+	w, _ := corsCharRun(t, nil, &[]string{http.MethodGet}, http.MethodGet, corsCharOriginA)
+
+	assert.Empty(t, w.Header().Values("Vary"))
+	assert.Equal(t, "*", w.Header().Get(headerAccessControlAllowOrigin))
 }
 
 // Test_CORSContract_OptionsSkipsInnerHandlerForEveryConfig pins that OPTIONS

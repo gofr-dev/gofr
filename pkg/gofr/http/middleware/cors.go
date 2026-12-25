@@ -207,10 +207,15 @@ func setMiddlewareHeaders(w http.ResponseWriter, origin string, allowedOrigins m
 
 	if allowedOrigins["*"] {
 		header[canonicalAllowOrigin] = wildcardOrigin
-	} else if allowedOrigins[origin] {
-		// The value varies per request, so this one cannot be shared.
-		header.Set(headerAccessControlAllowOrigin, origin)
+	} else {
+		// The response depends on the request's Origin whether or not it is allowed, so a
+		// shared cache must key on it either way.
 		header.Add("Vary", "Origin")
+
+		if allowedOrigins[origin] {
+			// The value varies per request, so this one cannot be shared.
+			header.Set(headerAccessControlAllowOrigin, origin)
+		}
 	}
 
 	header[canonicalAllowMethods] = methods

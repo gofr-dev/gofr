@@ -608,6 +608,7 @@ func TestContainer_registerFrameworkMetrics_RegistersExpectedMetrics(t *testing.
 		"app_pubsub_subscribe_success_count",
 		"app_http_retry_count",
 		"app_http_retry_budget_exhausted_total",
+		"app_http_rate_limit_max_keys_exceeded_total",
 		"app_circuit_open_count",
 	}
 	for _, counter := range counters {

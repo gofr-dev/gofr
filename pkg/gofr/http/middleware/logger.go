@@ -388,6 +388,12 @@ func panicRecovery(re any, w http.ResponseWriter, logger logger) {
 		return
 	}
 
+	// net/http's request to abort the response is not a failure: pass it on, without a log or a
+	// 500, so the server closes the connection. This runs on the ServeHTTP goroutine.
+	if err, ok := re.(error); ok && errors.Is(err, http.ErrAbortHandler) {
+		panic(http.ErrAbortHandler)
+	}
+
 	var e string
 
 	switch t := re.(type) {

@@ -134,6 +134,8 @@ It returns an error when the JWKS endpoint is not a valid `http`/`https` URL wit
 
 GoFr selects the key by the `kid` header of the token. If the token has no `kid` and the JWKS has exactly one key, GoFr uses that key. If the JWKS has more than one key, the token must have a `kid`.
 
+If a JWKS response cannot be parsed or contains no usable key, GoFr logs it at `ERROR` level (the JWKS path is logged without its query string) and keeps validating with the previous keys. The same applies on every refresh.
+
 ```go
 func main() {
 	app := gofr.New()

@@ -363,6 +363,8 @@ func (c *Container) registerFrameworkMetrics() {
 			retryWaitBuckets...)
 		c.Metrics().NewCounter("app_http_retry_budget_exhausted_total",
 			"Total number of HTTP service retries skipped because the retry budget was spent.")
+		c.Metrics().NewCounter("app_http_rate_limit_max_keys_exceeded_total",
+			"Total number of requests let through unlimited because the rate limiter MaxKeys bound was reached.")
 		c.Metrics().NewGauge("app_http_circuit_breaker_state", "Current state of the circuit breaker (0 for Closed, 1 for Open)")
 		c.Metrics().NewCounter("app_circuit_open_count", "Total number of times a service circuit breaker has opened.")
 	}
