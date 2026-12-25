@@ -93,6 +93,25 @@ func setContainerMocks(c *Container, ctrl *gomock.Controller) {
 	c.Couchbase = NewMockCouchbase(ctrl)
 }
 
+// setDefaultHealthExpectations lets Health run on a mock container whose test predates the ScyllaDB,
+// SurrealDB and ArangoDB checks, without a new expectation per test.
+//
+// The matcher accepts only the context Health itself builds. gomock returns the first registered
+// expectation that matches, so an unconditional default would answer a test's own HealthCheck
+// expectation, registered later, before it was ever consulted. A test calling the mock directly
+// passes a context without the marker and falls through to its own expectations.
+func setDefaultHealthExpectations(c *Container) {
+	fromHealth := gomock.Cond(func(ctx context.Context) bool {
+		return ctx != nil && ctx.Value(healthMarkerKey{}) != nil
+	})
+
+	up := datasource.Health{Status: datasource.StatusUp}
+
+	c.ScyllaDB.(*MockScyllaDB).EXPECT().HealthCheck(fromHealth).Return(up, nil).AnyTimes()
+	c.SurrealDB.(*MockSurrealDB).EXPECT().HealthCheck(fromHealth).Return(up, nil).AnyTimes()
+	c.ArangoDB.(*MockArangoDBProvider).EXPECT().HealthCheck(fromHealth).Return(up, nil).AnyTimes()
+}
+
 func NewMockContainer(t *testing.T, options ...options) (*Container, *Mocks) {
 	t.Helper()
 
@@ -144,6 +163,8 @@ func NewMockContainer(t *testing.T, options ...options) (*Container, *Mocks) {
 			httpMock = val
 		}
 	}
+
+	setDefaultHealthExpectations(container)
 
 	// Setup expectations/mockmetrics
 	container.Redis.(*MockRedis).EXPECT().Close().AnyTimes()

@@ -274,6 +274,42 @@ Ops tooling that needs the full per-dependency map can scrape `GET /health` (or 
 }
 ```
 
+Each configured backend reports under its own key: `sql`, `redis`, `pubsub`, `mongo`, `cassandra`,
+`clickHouse`, `kv-store`, `dgraph`, `opentsdb`, `elasticsearch`, `oracle`, `couchbase`, `influx`,
+`scylladb`, `surrealdb`, `arangodb`, `llm` (or `llm_<name>` for a named model), and each HTTP service by its
+name. If any key reports `DOWN`, the aggregate `status` is `DEGRADED`, except for `scylladb`, `surrealdb`
+and `arangodb` unless `HEALTH_CHECK_STRICT=true` (below).
+
+`scylladb`, `surrealdb` and `arangodb` are report-only by default: a `DOWN` from them, whatever its cause
+(an error, a timeout or a panic), shows in the body but never changes the aggregate `status` or the HTTP
+code of `/.well-known/health`. Set `HEALTH_CHECK_STRICT=true` to count them like every other datasource, so
+a `DOWN` makes the app `DEGRADED`.
+
+The checks of these three also run in the background, so a hung backend does not slow down the health
+endpoint. A health call starts a check unless one is already running, and waits at most 500 ms for it (less if
+`HEALTH_CHECK_TIMEOUT` comes first). If the check has not finished by then, the body shows the last result.
+While an earlier check is still running, or if the last one timed out, the call does not wait at all. A
+healthy backend therefore always reports a fresh result, and a hung one delays at most one call by 500 ms.
+
+Before the first check has finished there is no result, and the key reports `PENDING`, with details saying
+the check has not finished. `PENDING` never counts as `DOWN`, also with `HEALTH_CHECK_STRICT=true`, and a
+body holding it is not stored in the `HEALTH_CACHE_TTL` cache.
+
+Each background check has its own time limit, `HEALTH_DATASOURCE_TIMEOUT` (default `5s`). The limit cannot
+be turned off, so a hung backend is not left showing its last result: `0`, `disabled`, a negative or an
+unparsable value is logged and the default is kept. A check that exceeds the limit reports `DOWN` with
+`health check timed out after <limit>`, and no new check of that datasource starts until it returns.
+Cancelling the health request does not cancel the check.
+
+`HEALTH_CHECK_TIMEOUT` still bounds how long a probe waits, but does not cancel these three checks. For
+every other datasource, probes have no time limit unless you set `HEALTH_CHECK_TIMEOUT`; set it so an
+unresponsive datasource cannot hang the health endpoint.
+
+In unit tests, `container.NewMockContainer` answers the `scylladb`, `surrealdb` and `arangodb` checks with `UP`
+by default, so an existing test that calls `Health` keeps passing. To make one of them report differently,
+replace its mock after `NewMockContainer`, for example `c.ScyllaDB = container.NewMockScyllaDB(ctrl)`, and
+set your own expectation on it.
+
 > **Migrating from the old public map:** `/.well-known/health` used to wrap the map as
 > `{"data": {...}}`. This endpoint returns it bare, so tooling that read `data.<backend>` must
 > read `<backend>` at the top level.

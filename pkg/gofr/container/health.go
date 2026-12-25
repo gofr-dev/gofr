@@ -2,6 +2,7 @@ package container
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"sync"
@@ -28,6 +29,9 @@ const (
 	oracleKey        = "oracle"
 	couchbaseKey     = "couchbase"
 	influxKey        = "influx"
+	scyllaDBKey      = "scylladb"
+	surrealDBKey     = "surrealdb"
+	arangoDBKey      = "arangodb"
 )
 
 // aggregateKeyCount is how many keys appHealth adds on top of the per-backend ones: name and
@@ -37,6 +41,10 @@ const aggregateKeyCount = 2
 // errorDetailKey is the key under which a health detail carries its failure reason, matching the
 // spelling datasources already use in their own Health details.
 const errorDetailKey = "error"
+
+// statusPending is reported for a report-only datasource whose first check has not finished. It
+// never counts as DOWN.
+const statusPending = "PENDING"
 
 // healthSingleflightKey names the single in-flight round of checks. There is only ever one, so the
 // key is a constant; it exists only because singleflight is keyed by design.
@@ -94,9 +102,10 @@ func (c *Container) Health(ctx context.Context) any {
 	return cloneHealth(healthMap)
 }
 
-// runHealthChecks fans out to every configured backend and waits for them. It reports whether every
-// check finished; a false means the timeout elapsed first, and every backend that had not answered by
-// then is in the map as DOWN with the context error, so the operator can see which one was slow.
+// runHealthChecks fans out to every configured backend and waits for them. It reports whether the
+// result may be cached: every check finished and none is PENDING. When the timeout elapses first,
+// every backend that had not answered by then is in the map as DOWN with the context error, so the
+// operator can see which one was slow.
 //
 // It releases the round claim that Health took with beginRound — split deliberately, because only
 // this function knows when the abandoned checks are done, and releasing at the timeout is what the
@@ -118,7 +127,16 @@ func (c *Container) runHealthChecks(ctx context.Context, timeout time.Duration) 
 	c.checkExternalDatasources(ctx, collector, &wg)
 	c.checkServices(ctx, collector, &wg)
 
+	// The report-only checks have their own group, so a slow one can never make the round count as
+	// incomplete (which would report DEGRADED) while HEALTH_CHECK_STRICT is off. They
+	// wait for reportOnlyGrace at most, and no longer than ctx, so waiting for them below is short.
+	var reportOnly sync.WaitGroup
+
+	c.checkReportOnlyDatasources(ctx, collector, &reportOnly)
+
 	complete, finished := waitForChecks(ctx, &wg)
+
+	reportOnly.Wait()
 
 	if complete {
 		c.health.endRound()
@@ -146,7 +164,7 @@ func (c *Container) runHealthChecks(ctx context.Context, timeout time.Duration) 
 
 	c.appHealth(healthMap, downCount)
 
-	return healthMap, complete
+	return healthMap, complete && !collector.hasUnfinished()
 }
 
 // waitForChecks blocks until every check has finished or until ctx is done, and reports which of the
@@ -259,6 +277,167 @@ func (c *Container) checkExternalDatasources(ctx context.Context, collector *hea
 	}
 }
 
+// healthMarkerKey is the private context key marking a context created by reportOnlyCheck, so the
+// default expectations in NewMockContainer can match only the framework's own probe.
+type healthMarkerKey struct{}
+
+// checkReportOnlyDatasources probes ScyllaDB, SurrealDB and ArangoDB. They are reported in the body
+// like every other datasource, but a DOWN only changes the overall status when HEALTH_CHECK_STRICT
+// is true, so adding them does not change the status or HTTP code existing apps already have.
+func (c *Container) checkReportOnlyDatasources(ctx context.Context, collector *healthCollector, wg *sync.WaitGroup) {
+	datasources := map[string]HealthChecker{
+		scyllaDBKey:  c.ScyllaDB,
+		surrealDBKey: c.SurrealDB,
+		arangoDBKey:  c.ArangoDB,
+	}
+
+	for name, ds := range datasources {
+		if isNil(ds) {
+			continue
+		}
+
+		runCheck(wg, collector, name, func() {
+			health, down, pending := c.reportOnlyCheck(ctx, name, ds)
+			if pending {
+				collector.markUnfinished()
+			}
+
+			collector.record(name, health, down && c.health.isStrict())
+		})
+	}
+}
+
+// reportOnlyCheck returns the result to report for one datasource, and whether it is DOWN.
+//
+// The check runs in the background and the probe keeps its result. The call waits at most
+// reportOnlyGrace (or less, if the round's HEALTH_CHECK_TIMEOUT comes first) for the check it
+// started, and not at all if an earlier check is still in flight or the last one timed out. It then
+// returns the last result, or PENDING (pending true) if there is none yet.
+func (c *Container) reportOnlyCheck(ctx context.Context, key string, ds HealthChecker) (health any, down, pending bool) {
+	if c.health == nil {
+		health, down = c.blockingCheck(ctx, ds)
+
+		return health, down, false
+	}
+
+	if run, wait := c.health.startCheck(key); run != nil {
+		c.startBackgroundCheck(ctx, run, ds)
+
+		if wait {
+			grace := time.NewTimer(reportOnlyGrace)
+			defer grace.Stop()
+
+			select {
+			case <-run.answered:
+			case <-grace.C:
+			case <-ctx.Done():
+			}
+		}
+	}
+
+	health, down, stored := c.health.lastResult(key)
+	if !stored {
+		return datasource.Health{
+			Status:  statusPending,
+			Details: map[string]any{"message": "health check has not finished yet"},
+		}, false, true
+	}
+
+	return health, down, false
+}
+
+// startBackgroundCheck runs a check that neither the caller nor the round can cancel: it keeps the
+// context's values and is bounded only by HEALTH_DATASOURCE_TIMEOUT.
+func (c *Container) startBackgroundCheck(ctx context.Context, run *checkRun, ds HealthChecker) {
+	limit := c.health.datasourceLimit()
+	checkCtx, cancel := context.WithTimeout(context.WithValue(context.WithoutCancel(ctx), healthMarkerKey{}, true), limit)
+	timer := time.AfterFunc(limit, func() { c.health.expireCheck(run, limit) })
+
+	detachCheck(checkCtx, ds, func(health any, down bool) {
+		// A client that honors its context returns as the limit passes, possibly before the
+		// timer has run. That is a timeout too.
+		if errors.Is(checkCtx.Err(), context.DeadlineExceeded) {
+			c.health.expireCheck(run, limit)
+		}
+
+		timer.Stop()
+		cancel()
+		c.health.finishCheck(run, health, down)
+	})
+}
+
+// blockingCheck is the check of a Container without a probe, which has nowhere to keep a result: it
+// waits for the answer, up to the default limit.
+func (c *Container) blockingCheck(ctx context.Context, ds HealthChecker) (health any, down bool) {
+	limit := c.health.datasourceLimit()
+
+	checkCtx, cancel := context.WithTimeout(context.WithValue(ctx, healthMarkerKey{}, true), limit)
+	defer cancel()
+
+	type result struct {
+		health any
+		down   bool
+	}
+
+	// Buffered, so a check abandoned at the limit can still deliver and exit.
+	done := make(chan result, 1)
+
+	detachCheck(checkCtx, ds, func(health any, down bool) { done <- result{health, down} })
+
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+
+	select {
+	case res := <-done:
+		return res.health, res.down
+	case <-timer.C:
+		return timedOutHealth(limit), true
+	}
+}
+
+// detachCheck runs ds.HealthCheck on its own goroutine and hands its result to deliver.
+//
+// One deferred function owns the exit, so a result is always delivered. It also covers a panic (this
+// goroutine is outside runCheck's recover, so a panicking driver would take the process down) and
+// runtime.Goexit, which a mock's Fatalf calls on a non-test goroutine and which would otherwise
+// leave the key in flight forever.
+func detachCheck(ctx context.Context, ds HealthChecker, deliver func(health any, down bool)) {
+	go func() {
+		var (
+			health   any
+			err      error
+			returned bool
+		)
+
+		defer func() {
+			switch r := recover(); {
+			case r != nil:
+				deliver(downHealth(fmt.Sprintf("health check panicked: %v", r)), true)
+			case !returned:
+				deliver(downHealth("health check did not return a result"), true)
+			case health == nil && err != nil:
+				deliver(downHealth(err.Error()), true)
+			default:
+				deliver(health, err != nil)
+			}
+		}()
+
+		health, err = ds.HealthCheck(ctx)
+		returned = true
+	}()
+}
+
+func timedOutHealth(limit time.Duration) datasource.Health {
+	return downHealth(fmt.Sprintf("health check timed out after %s", limit))
+}
+
+func downHealth(reason string) datasource.Health {
+	return datasource.Health{
+		Status:  datasource.StatusDown,
+		Details: map[string]any{errorDetailKey: reason},
+	}
+}
+
 func (c *Container) checkServices(ctx context.Context, collector *healthCollector, wg *sync.WaitGroup) {
 	for name, svc := range c.Services {
 		runCheck(wg, collector, name, func() {
@@ -301,6 +480,22 @@ type healthCollector struct {
 	results   map[string]any
 	pending   map[string]struct{} // checks started and not yet recorded
 	downCount int
+	// unfinished is set when a report-only check is PENDING.
+	unfinished bool
+}
+
+func (h *healthCollector) markUnfinished() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.unfinished = true
+}
+
+func (h *healthCollector) hasUnfinished() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return h.unfinished
 }
 
 // expect registers a check that has been started, so a snapshot can tell which ones are still out.
