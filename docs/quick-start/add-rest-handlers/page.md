@@ -77,6 +77,9 @@ type user struct {
 
 Now when posting data for the user struct, the `Id` we be auto-incremented and the `Name` will be a not-null field in table.
 
+A `PUT` request must send every `sql:"not_null"` field: leaving one out, or sending it as `null`, returns an error.
+Values sent on purpose, such as `0`, `""` or `false`, are accepted. This check applies to JSON bodies only; form bodies are not checked.
+
 ## Benefits of Adding REST Handlers of GoFr
 
 1. Reduced Boilerplate Code: Eliminate repetitive code for CRUD operations, freeing user to focus on core application logic.

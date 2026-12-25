@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -979,4 +980,90 @@ func Test_registerCRUDHandlers_CustomHandlers(t *testing.T) {
 			assert.Contains(t, rec.Body.String(), tc.expBody)
 		})
 	}
+}
+
+func Test_UpdateHandler_NotNull(t *testing.T) {
+	e := entity{
+		name:       "userEntity",
+		entityType: reflect.TypeOf(userEntity{}),
+		primaryKey: "id",
+		tableName:  "user_entity",
+		constraints: map[string]gofrSql.FieldConstraints{
+			"id":          {NotNull: true},
+			"name":        {NotNull: true},
+			"is_employed": {NotNull: true},
+		},
+	}
+
+	for _, body := range []string{`{}`, `{"name":"goFr"}`, `{"name":null,"isEmployed":true}`} {
+		t.Run("missing or null not_null field is rejected: "+body, func(t *testing.T) {
+			c, _ := container.NewMockContainer(t)
+
+			resp, err := e.Update(createTestContext(http.MethodPut, "/users", "1", []byte(body), c))
+
+			require.ErrorIs(t, err, errFieldCannotBeNull)
+			assert.Nil(t, resp)
+		})
+	}
+
+	t.Run("same field in different case is sent when any copy is non-null, whatever the map order", func(t *testing.T) {
+		for range 50 {
+			c, mocks := container.NewMockContainer(t)
+
+			mocks.SQL.ExpectDialect().WillReturnString("mysql")
+			mocks.SQL.ExpectExec("UPDATE `user_entity` SET `name`=?, `is_employed`=? WHERE `id`=?").
+				WithArgs("x", false, "1").WillReturnResult(mocks.SQL.NewResult(0, 1))
+
+			body := []byte(`{"Name":"x","name":null,"isEmployed":false}`)
+
+			_, err := e.Update(createTestContext(http.MethodPut, "/users", "1", body, c))
+
+			require.NoError(t, err)
+		}
+	})
+
+	t.Run("zero values sent on purpose are saved, and the primary key may be left out", func(t *testing.T) {
+		c, mocks := container.NewMockContainer(t)
+
+		mocks.SQL.ExpectDialect().WillReturnString("mysql")
+		mocks.SQL.ExpectExec("UPDATE `user_entity` SET `name`=?, `is_employed`=? WHERE `id`=?").
+			WithArgs("", false, "1").WillReturnResult(mocks.SQL.NewResult(0, 1))
+
+		resp, err := e.Update(createTestContext(http.MethodPut, "/users", "1", []byte(`{"name":"","isEmployed":false}`), c))
+
+		require.NoError(t, err)
+		assert.Equal(t, "userEntity successfully updated with id: 1", resp)
+	})
+}
+
+type formUserEntity struct {
+	ID   int    `form:"id"`
+	Name string `form:"name"`
+}
+
+func Test_UpdateHandler_NotNull_FormBodyIsNotChecked(t *testing.T) {
+	e := entity{
+		name:        "formUserEntity",
+		entityType:  reflect.TypeOf(formUserEntity{}),
+		primaryKey:  "id",
+		tableName:   "form_user_entity",
+		constraints: map[string]gofrSql.FieldConstraints{"name": {NotNull: true}},
+	}
+
+	c, mocks := container.NewMockContainer(t)
+
+	mocks.SQL.ExpectDialect().WillReturnString("mysql")
+	mocks.SQL.ExpectExec("UPDATE `form_user_entity` SET `name`=? WHERE `id`=?").
+		WithArgs("goFr", "1").WillReturnResult(mocks.SQL.NewResult(0, 1))
+
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPut, "/users/1", strings.NewReader("name=goFr"))
+	req = mux.SetURLVars(req, map[string]string{"id": "1"})
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	ctx := newContext(gofrHTTP.NewResponder(httptest.NewRecorder(), http.MethodPut), gofrHTTP.NewRequest(req), c)
+
+	resp, err := e.Update(ctx)
+
+	require.NoError(t, err)
+	assert.Equal(t, "formUserEntity successfully updated with id: 1", resp)
 }
