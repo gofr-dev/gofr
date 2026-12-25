@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/mock/gomock"
 
@@ -26,9 +28,12 @@ import (
 	"gofr.dev/pkg/gofr/container"
 	gofrHTTP "gofr.dev/pkg/gofr/http"
 	"gofr.dev/pkg/gofr/http/middleware"
+	"gofr.dev/pkg/gofr/internal/ownmw"
 	"gofr.dev/pkg/gofr/internal/routemark"
 	"gofr.dev/pkg/gofr/logging"
+	"gofr.dev/pkg/gofr/rbac"
 	"gofr.dev/pkg/gofr/testutil"
+	"gofr.dev/pkg/gofr/version"
 	"gofr.dev/pkg/gofr/websocket"
 )
 
@@ -339,6 +344,103 @@ func TestMiddlewareChainShape(t *testing.T) {
 	// which is its own contract (TestFrameworkMetricsSnapshot covers
 	// the registration shape). For chain wiring, the four signals above
 	// are sufficient.
+}
+
+// chainCounter counts the compositions of GoFr's chain: the Tracer middleware asks the provider
+// for its tracer once each time it is composed.
+type chainCounter struct {
+	trace.TracerProvider
+
+	composed *atomic.Int64
+}
+
+func (p chainCounter) Tracer(name string, opts ...trace.TracerOption) trace.Tracer {
+	if name == "gofr-"+version.Framework {
+		p.composed.Add(1)
+	}
+
+	return p.TracerProvider.Tracer(name, opts...)
+}
+
+// Not parallel: it replaces the global tracer provider.
+func TestAppComposesChainOncePerRouteOnlyWithOwnMiddleware(t *testing.T) {
+	const requests = 3
+
+	tests := []struct {
+		desc       string
+		middleware []gofrHTTP.Middleware
+		want       int64
+	}{
+		{desc: "GoFr's middleware only, with auth and RBAC", want: 1},
+		{
+			desc:       "with an application middleware",
+			middleware: []gofrHTTP.Middleware{func(inner http.Handler) http.Handler { return inner }},
+			want:       requests,
+		},
+		{
+			desc: "with GoFr's rate limiter",
+			middleware: []gofrHTTP.Middleware{
+				middleware.RateLimiter(middleware.RateLimiterConfig{RequestsPerSecond: 1000, Burst: 1000}, nil),
+			},
+			want: 1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			testutil.NewServerConfigs(t)
+			t.Setenv(gofrHTTP.RouterEnvVar, gofrHTTP.MatcherMux)
+
+			app := New()
+
+			require.NoError(t, app.EnableBasicAuth("user", "password"))
+			app.EnableAPIKeyAuth("key")
+			require.NoError(t, app.EnableRBAC(writeRBACConfig(t, t.TempDir(), "rbac.json", `{"endpoints":[]}`)))
+			app.UseMiddleware(tc.middleware...)
+			app.GET("/hello", func(*Context) (any, error) { return "hello", nil })
+			require.Equal(t, startupOK, app.prepareHTTPServer())
+
+			previous := otel.GetTracerProvider()
+
+			t.Cleanup(func() { otel.SetTracerProvider(previous) })
+
+			var composed atomic.Int64
+
+			otel.SetTracerProvider(chainCounter{TracerProvider: noop.NewTracerProvider(), composed: &composed})
+
+			for range requests {
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/hello", http.NoBody)
+				app.httpServer.router.ServeHTTP(httptest.NewRecorder(), req)
+			}
+
+			assert.Equal(t, tc.want, composed.Load())
+		})
+	}
+}
+
+// The router reuses a chain only of marked middlewares, so every one GoFr builds must be marked.
+func TestBuiltMiddlewareIsMarkedAsGoFrs(t *testing.T) {
+	limit := middleware.RateLimiterConfig{RequestsPerSecond: 1, Burst: 1}
+
+	built := map[string]gofrHTTP.Middleware{
+		"Tracer":              middleware.Tracer,
+		"Logging":             middleware.Logging(middleware.LogProbes{}, nil),
+		"CORS":                middleware.CORS(nil, &[]string{}),
+		"Metrics":             middleware.Metrics(nil),
+		"WSHandlerUpgrade":    middleware.WSHandlerUpgrade(nil, nil),
+		"BasicAuth":           middleware.BasicAuthMiddleware(middleware.BasicAuthProvider{}),
+		"APIKeyAuth":          middleware.APIKeyAuthMiddleware(middleware.APIKeyAuthProvider{}),
+		"OAuth":               middleware.OAuth(nil),
+		"RateLimiter":         middleware.RateLimiter(limit, nil),
+		"RateLimiterDisabled": middleware.RateLimiter(middleware.RateLimiterConfig{}, nil),
+		"RBAC":                rbac.Middleware(nil),
+	}
+
+	for name, mw := range built {
+		assert.True(t, ownmw.Marked(mw), name)
+	}
+
+	assert.False(t, ownmw.Marked(func(inner http.Handler) http.Handler { return built["Tracer"](inner) }))
 }
 
 // benchDiscardResponseWriter is a zero-cost ResponseWriter for the

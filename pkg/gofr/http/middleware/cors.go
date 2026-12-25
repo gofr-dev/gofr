@@ -5,6 +5,8 @@ import (
 	"net/textproto"
 	"strings"
 	"sync"
+
+	"gofr.dev/pkg/gofr/internal/ownmw"
 )
 
 const (
@@ -100,7 +102,7 @@ func CORS(middlewareConfigs map[string]string, routes *[]string) func(inner http
 		fixed, methods = buildFixedHeaders(configs, *routes)
 	}
 
-	return func(inner http.Handler) http.Handler {
+	return ownmw.Mark(func(inner http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			once.Do(build)
 			setMiddlewareHeaders(w, r.Header.Get("Origin"), allowedOrigins, fixed, methods)
@@ -112,7 +114,7 @@ func CORS(middlewareConfigs map[string]string, routes *[]string) func(inner http
 
 			inner.ServeHTTP(w, r)
 		})
-	}
+	})
 }
 
 // headerValue is a precomputed response header, held in the shape net/http

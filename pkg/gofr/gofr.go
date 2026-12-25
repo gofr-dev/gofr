@@ -315,7 +315,12 @@ func (a *App) httpServerSetup() {
 // they were registered with: GoFr's own routes and WebSocket routes. The mark is
 // the mux route name, so it holds under either route matcher.
 func markKnownRoutes(route *mux.Route) {
-	h, ok := route.GetHandler().(handler)
+	rh := route.GetHandler()
+	if u, wrapped := rh.(interface{ Unwrap() http.Handler }); wrapped {
+		rh = u.Unwrap()
+	}
+
+	h, ok := rh.(handler)
 	if !ok {
 		return
 	}

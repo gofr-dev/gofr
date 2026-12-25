@@ -8,6 +8,7 @@ import (
 	gorillaWebsocket "github.com/gorilla/websocket"
 
 	"gofr.dev/pkg/gofr/container"
+	"gofr.dev/pkg/gofr/internal/ownmw"
 	"gofr.dev/pkg/gofr/internal/routemark"
 	"gofr.dev/pkg/gofr/websocket"
 )
@@ -23,7 +24,7 @@ import (
 // or missing key used to overwrite another client's connection (or the same empty key for all of
 // them) — also gofr#4635.
 func WSHandlerUpgrade(c *container.Container, wsManager *websocket.Manager) func(inner http.Handler) http.Handler {
-	return func(inner http.Handler) http.Handler {
+	return ownmw.Mark(func(inner http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if gorillaWebsocket.IsWebSocketUpgrade(r) && routemark.IsWebSocket(routemark.Matched(r)) {
 				conn, err := wsManager.WebSocketUpgrader.Upgrade(w, r, nil)
@@ -46,5 +47,5 @@ func WSHandlerUpgrade(c *container.Container, wsManager *websocket.Manager) func
 
 			inner.ServeHTTP(w, r)
 		})
-	}
+	})
 }
