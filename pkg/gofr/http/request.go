@@ -224,6 +224,13 @@ func (r *Request) bindJSON(i any) error {
 // parameters and arbitrary optional whitespace, so `Application/JSON` and
 // `application/json ; charset=utf-8` must both resolve to `application/json`.
 func mediaType(header string) string {
+	// Without parameters, ParseMediaType reduces to the lower-cased, trimmed value when that is a
+	// valid media type, and the fallback below yields the same string when it is not. Skip the
+	// parse (and its parameter map) in that case.
+	if !strings.Contains(header, ";") {
+		return strings.ToLower(strings.TrimSpace(header))
+	}
+
 	parsed, _, err := mime.ParseMediaType(header)
 	if err != nil && parsed == "" {
 		// The header is malformed beyond a bad parameter list; fall back to a
@@ -274,15 +281,66 @@ func (r *Request) body() ([]byte, error) {
 		return nil, nil
 	}
 
-	bodyBytes, err := io.ReadAll(r.req.Body)
+	bodyBytes, err := readBody(r.req.Body, r.req.ContentLength)
 	if err != nil {
 		return nil, err
 	}
 
-	r.req.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
+	r.req.Body = newReplayBody(bodyBytes)
 
 	return bodyBytes, nil
 }
+
+// maxPresize is the largest declared Content-Length that is used to size the buffer up front. The
+// declared length is client-controlled and the buffer is allocated before any body byte arrives, so
+// it stays small. Larger bodies use io.ReadAll.
+const maxPresize = 64 << 10
+
+// readBody reads body to EOF like io.ReadAll. When the declared length is known and at most
+// maxPresize, the buffer is sized from it so a typical request body is read into one allocation.
+func readBody(body io.Reader, contentLength int64) ([]byte, error) {
+	if contentLength <= 0 || contentLength > maxPresize {
+		return io.ReadAll(body)
+	}
+
+	// One byte over the declared length, so the read that reports EOF does not grow the buffer.
+	buf := make([]byte, 0, contentLength+1)
+
+	for {
+		n, err := body.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+
+		// Not errors.Is: as in io.ReadAll, a wrapped io.EOF is a failed read.
+		if err == io.EOF {
+			return buf, nil
+		}
+
+		if err != nil {
+			return nil, err
+		}
+
+		if len(buf) == cap(buf) {
+			// The body is longer than declared: read it all, copying what is already read only once.
+			return io.ReadAll(io.MultiReader(bytes.NewReader(buf), body))
+		}
+	}
+}
+
+// replayBody is the re-readable request body installed after Bind has consumed the original: one
+// object, where io.NopCloser(bytes.NewBuffer(b)) was two.
+type replayBody struct {
+	bytes.Reader
+}
+
+func newReplayBody(b []byte) *replayBody {
+	rb := &replayBody{}
+	rb.Reset(b)
+
+	return rb
+}
+
+// Close is a no-op, as for io.NopCloser.
+func (*replayBody) Close() error { return nil }
 
 func (r *Request) bindMultipart(ptr any) error {
 	return r.bindForm(ptr, true)
