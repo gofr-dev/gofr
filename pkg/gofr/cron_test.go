@@ -109,6 +109,40 @@ func TestCron_parseSchedule_Success(t *testing.T) {
 				dayOfWeek: map[int]struct{}{4: {}},
 			},
 		},
+		{
+			desc:     "step larger than field maximum runs at min value",
+			schedule: "0 */24 * * *",
+			expJob: &job{
+				min:       map[int]struct{}{0: {}},
+				hour:      map[int]struct{}{0: {}},
+				day:       getDefaultJobField(1, 31, 1),
+				month:     getDefaultJobField(1, 12, 1),
+				dayOfWeek: getDefaultJobField(0, 6, 1),
+			},
+		},
+		{
+			desc:     "step equal to field range runs at min value",
+			schedule: "*/60 * * * *",
+			expJob: &job{
+				min:       map[int]struct{}{0: {}},
+				hour:      getDefaultJobField(0, 23, 1),
+				day:       getDefaultJobField(1, 31, 1),
+				month:     getDefaultJobField(1, 12, 1),
+				dayOfWeek: getDefaultJobField(0, 6, 1),
+			},
+		},
+		{
+			desc:     "max int step stops before loop addition overflow",
+			schedule: "30-59/9223372036854775807 * * * * *",
+			expJob: &job{
+				sec:       map[int]struct{}{30: {}},
+				min:       getDefaultJobField(0, 59, 1),
+				hour:      getDefaultJobField(0, 23, 1),
+				day:       getDefaultJobField(1, 31, 1),
+				month:     getDefaultJobField(1, 12, 1),
+				dayOfWeek: getDefaultJobField(0, 6, 1),
+			},
+		},
 	}
 
 	for _, tc := range testCases {
@@ -170,6 +204,14 @@ func TestCron_parseSchedule_Error(t *testing.T) {
 				"* * 1,*/0 * *",
 			},
 			expErrString: "step must be greater than 0",
+		},
+		{
+			desc: "step overflows int",
+			schedules: []string{
+				"30-59/99999999999999999999 * * * * *",
+				"*/99999999999999999999 * * * * *",
+			},
+			expErrString: "unable to parse",
 		},
 		{
 			desc: "reversed range",
