@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -87,6 +88,38 @@ func TestContainer_DBAuth(t *testing.T) {
 	}
 }
 
+// The conflict is a warning, because cloudsql still connects with IAM then. A typo is an error.
+// The logger writes ERROR lines to stderr and WARN lines to stdout.
+func TestContainer_DBAuth_LogLevel(t *testing.T) {
+	testCases := []struct {
+		desc      string
+		auth      string
+		legacyIAM string
+		message   string
+		wantError bool
+	}{
+		{"conflict is a warning", "password", "true", errConflictingDBAuth.Error(), false},
+		{"unsupported value is an error", "token", "", "unsupported DB_AUTH", true},
+		{"unsupported value with legacy flag is an error", "token", "true", "unsupported DB_AUTH", true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			var stdout string
+
+			stderr := testutil.StderrOutputForFunc(func() {
+				stdout = testutil.StdoutOutputForFunc(func() {
+					NewContainer(config.NewMockConfig(map[string]string{"DB_DIALECT": "postgres", "DB_HOST": "p:r:i",
+						"DB_AUTH": tc.auth, "DB_IAM_AUTH": tc.legacyIAM}))
+				})
+			})
+
+			assert.Equal(t, tc.wantError, strings.Contains(stderr, tc.message), stderr)
+			assert.Equal(t, !tc.wantError, strings.Contains(stdout, tc.message), stdout)
+		})
+	}
+}
+
 func TestDBAuth_UnsupportedValueIsNamed(t *testing.T) {
 	_, err := dbAuth(config.NewMockConfig(map[string]string{"DB_AUTH": " Token "}))
 
@@ -98,7 +131,7 @@ func TestDBAuth_ConflictMessage(t *testing.T) {
 	_, err := dbAuth(config.NewMockConfig(map[string]string{"DB_AUTH": "password", "DB_IAM_AUTH": "true"}))
 
 	require.ErrorIs(t, err, errConflictingDBAuth)
-	assert.Equal(t, "DB_AUTH=password conflicts with DB_IAM_AUTH=true, so SQL is not initialized; "+
+	assert.Equal(t, "DB_AUTH=password conflicts with DB_IAM_AUTH=true, so no SQL connection is opened from the DB_* config; "+
 		"set DB_AUTH=iam or remove DB_IAM_AUTH", err.Error())
 	assert.NotContains(t, err.Error(), "deprecated")
 }

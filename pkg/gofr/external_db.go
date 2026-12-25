@@ -3,6 +3,8 @@ package gofr
 import (
 	"database/sql/driver"
 	"reflect"
+	"strconv"
+	"strings"
 
 	"go.opentelemetry.io/otel"
 
@@ -296,9 +298,9 @@ func (a *App) AddSQLDB(c SQLConnector) {
 		// Provider defers to the standard env-configured SQL connection; keep it. When there is
 		// none (DB_AUTH=iam, or no DB_* config), say so instead of leaving ctx.SQL nil in silence.
 		if isNilDatasource(a.container.SQL) {
-			a.Logger().Errorf("the SQL connector supplied no connection and none was opened from the DB_* config, " +
-				"so SQL is not available; with DB_AUTH=iam and the cloudsql module, set DB_IAM_AUTH=true, " +
-				"which is the key cloudsql reads")
+			a.noSQLConnectionLogf()("the SQL connector supplied no connection and none was opened from the DB_* config, " +
+				"so SQL is not available; for IAM auth with the cloudsql module set DB_AUTH=iam, and update the module " +
+				"if it is set already: older versions read only DB_IAM_AUTH=true")
 		}
 
 		return
@@ -306,6 +308,24 @@ func (a *App) AddSQLDB(c SQLConnector) {
 
 	a.closeExistingSQL()
 	a.container.SQL = sql.NewSQLFromConnector(connector, a.Config, a.Logger(), a.Metrics(), cleanup)
+}
+
+// noSQLConnectionLogf returns the log method for a connector that supplied no connection: Errorf, or
+// Warnf when the container already logged an unsupported DB_AUTH as an error, so one mistake is one
+// ERROR line. The container checks DB_AUTH only when DB_DIALECT is set. With DB_IAM_AUTH=true the
+// connector was expected to connect whatever DB_AUTH says, so it stays an error.
+func (a *App) noSQLConnectionLogf() func(format string, args ...any) {
+	legacyIAM, _ := strconv.ParseBool(strings.TrimSpace(a.Config.Get("DB_IAM_AUTH")))
+	if legacyIAM || strings.TrimSpace(a.Config.Get("DB_DIALECT")) == "" {
+		return a.Logger().Errorf
+	}
+
+	switch strings.ToLower(strings.TrimSpace(a.Config.Get("DB_AUTH"))) {
+	case "", "password", "iam":
+		return a.Logger().Errorf
+	default:
+		return a.Logger().Warnf
+	}
 }
 
 // closeExistingSQL closes the container's current SQL datasource if one is set, so
