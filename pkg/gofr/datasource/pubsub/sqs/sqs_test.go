@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
@@ -719,7 +720,7 @@ func TestClient_connectInternal(t *testing.T) {
 			})
 			client.UseLogger(NewMockLogger())
 
-			client.connectInternal()
+			client.connectInternal(context.Background())
 
 			assert.Equal(t, tt.expConnected, client.isConnected())
 			assert.Equal(t, tt.expListQueues, calls.Load())
@@ -773,4 +774,50 @@ func TestClient_loadAWSConfig(t *testing.T) {
 			assert.Equal(t, tt.expToken, creds.SessionToken)
 		})
 	}
+}
+
+func TestClient_CloseCancelsPendingRetry(t *testing.T) {
+	isolateAWSEnv(t)
+
+	var requests atomic.Int32
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/x-amz-json-1.0")
+
+		if requests.Add(1) == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+		}
+
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer server.Close()
+
+	client := New(&Config{
+		Region:          "us-east-1",
+		Endpoint:        server.URL,
+		AccessKeyID:     "test",
+		SecretAccessKey: "test",
+	})
+	client.UseLogger(NewMockLogger())
+
+	client.Connect()
+	require.True(t, client.isRetrying.Load(), "expected initial connection failure to start retry goroutine")
+	require.False(t, client.isConnected())
+
+	require.NoError(t, client.Close())
+	assert.False(t, client.isRetrying.Load(), "expected Close() to stop pending retry goroutine")
+	assert.False(t, client.isConnected())
+
+	// Wait longer than defaultRetryDuration to confirm no retry fires after Close().
+	time.Sleep(defaultRetryDuration + 200*time.Millisecond)
+
+	assert.Equal(t, int32(1), requests.Load(), "expected no SQS requests after Close()")
+	assert.False(t, client.isConnected(), "expected client to remain disconnected after Close()")
+
+	// A subsequent explicit Connect() should still succeed.
+	client.Connect()
+	assert.True(t, client.isConnected(), "expected explicit Connect() after Close() to succeed")
+	assert.Equal(t, int32(2), requests.Load())
+
+	require.NoError(t, client.Close())
 }
