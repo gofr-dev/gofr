@@ -1567,3 +1567,33 @@ func TestCacheableMethodSet(t *testing.T) {
 			"%q is not a defined method and must not be cacheable", method)
 	}
 }
+
+func TestTracer_SkipsHealthEndpoints(t *testing.T) {
+	installPropagators(t)
+
+	exporter := tracetest.NewInMemoryExporter()
+	tp := trace.NewTracerProvider(trace.WithSyncer(exporter))
+	prev := otel.GetTracerProvider()
+	otel.SetTracerProvider(tp)
+
+	t.Cleanup(func() {
+		_ = tp.Shutdown(context.Background())
+		otel.SetTracerProvider(prev)
+	})
+
+	handler := Tracer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	for _, path := range []string{"/.well-known/alive", "/.well-known/health"} {
+		exporter.Reset()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody)
+		handler.ServeHTTP(httptest.NewRecorder(), req)
+		assert.Empty(t, exporter.GetSpans(), "expected no spans for %s", path)
+	}
+
+	exporter.Reset()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/users", http.NoBody)
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+	assert.NotEmpty(t, exporter.GetSpans(), "expected span for normal route")
+}

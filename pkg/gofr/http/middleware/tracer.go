@@ -237,10 +237,19 @@ func (c headerCarrier) Keys() []string {
 // per-request closure — otel.GetTracerProvider().Tracer(name) is a mutex-
 // guarded map lookup under the SDK provider, so resolving once saves that
 // lookup on every request.
+func isHealthEndpoint(path string) bool {
+	return path == "/.well-known/alive" || path == "/.well-known/health"
+}
+
 func Tracer(inner http.Handler) http.Handler {
 	tr := otel.Tracer("gofr-" + version.Framework)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isHealthEndpoint(r.URL.Path) {
+			inner.ServeHTTP(w, r)
+			return
+		}
+
 		ctx := r.Context()
 
 		// extract the traceID and spanID from the headers and create a new context for the same
