@@ -915,6 +915,16 @@ This document lists all the configuration options supported by the GoFr framewor
 -  Deprecated: use MQTT_PUBLISH_RETAINED. Despite its name, it sets the retain flag on every published message. It does not control receiving retained messages: MQTT 3.1.1 brokers always deliver them to new subscribers. When MQTT_HOST is set, it also enables paho's ResumeSubs option, which MQTT_PUBLISH_RETAINED does not. If either key is true, messages are retained.
 -  false
 
+---
+
+-  MQTT_CLEAN_SESSION
+-  Defaults to `true`. Set it to `false` to use a persistent session: messages are acked only after the handler returns nil and unacked messages are redelivered on reconnect. Requires `MQTT_CLIENT_ID` and `MQTT_QOS` 1 or 2, as the broker does not keep QoS 0 messages
+
+---
+
+-  MQTT_CLIENT_ID
+-  Fixed client ID, used as is instead of the random ID with `MQTT_CLIENT_ID_SUFFIX`. Read only when `MQTT_CLEAN_SESSION=false`, and has no effect otherwise. Needed for a persistent session and must be unique per running instance
+
 {% /table %}
 
 **NATS JetStream**

@@ -76,6 +76,33 @@ func TestContainer_googleConfigFromEnv(t *testing.T) {
 	assert.Equal(t, 33, cfg.NumGoroutines)
 }
 
+func TestContainer_mqttConfigFromEnv_PersistentSession(t *testing.T) {
+	c := &Container{Logger: logging.NewMockLogger(logging.ERROR)}
+
+	cfg := c.mqttConfigFromEnv(config.NewMockConfig(map[string]string{
+		"MQTT_CLEAN_SESSION":    "false",
+		"MQTT_CLIENT_ID":        "orders-1",
+		"MQTT_CLIENT_ID_SUFFIX": "sfx",
+		"MQTT_QOS":              "1",
+	}))
+
+	assert.True(t, cfg.PersistentSession)
+	assert.Equal(t, "orders-1", cfg.FixedClientID)
+	assert.Equal(t, "sfx", cfg.ClientID)
+	assert.Equal(t, byte(1), cfg.QoS)
+
+	cfg = c.mqttConfigFromEnv(config.NewMockConfig(nil))
+
+	assert.False(t, cfg.PersistentSession)
+	assert.Empty(t, cfg.FixedClientID)
+
+	// replicas sharing an env must not all take the same client ID in the default mode
+	cfg = c.mqttConfigFromEnv(config.NewMockConfig(map[string]string{"MQTT_CLIENT_ID": "orders-1"}))
+
+	assert.False(t, cfg.PersistentSession)
+	assert.Empty(t, cfg.FixedClientID)
+}
+
 func TestContainer_googleConfigFromEnv_Defaults(t *testing.T) {
 	c := &Container{Logger: logging.NewMockLogger(logging.ERROR)}
 

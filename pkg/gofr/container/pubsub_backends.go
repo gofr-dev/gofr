@@ -73,19 +73,36 @@ func (c *Container) mqttConfigFromEnv(conf config.Config) *mqtt.Config {
 		qos = 0
 	}
 
+	// MQTT_CLEAN_SESSION defaults to true; only an explicit false opts into a persistent session
+	cleanSession, err := strconv.ParseBool(conf.GetOrDefault("MQTT_CLEAN_SESSION", configTrue))
+	if err != nil {
+		cleanSession = true
+
+		c.Logger.Error("Invalid value for MQTT_CLEAN_SESSION, using default: true")
+	}
+
+	// MQTT_CLIENT_ID is read only for a persistent session, so replicas sharing an env do not
+	// kick each other off the broker in the default mode
+	var fixedClientID string
+	if !cleanSession {
+		fixedClientID = conf.Get("MQTT_CLIENT_ID")
+	}
+
 	return &mqtt.Config{
-		Protocol:         conf.GetOrDefault("MQTT_PROTOCOL", "tcp"), // using tcp as default method to connect to broker
-		Hostname:         conf.Get("MQTT_HOST"),
-		Port:             port,
-		Username:         conf.Get("MQTT_USER"),
-		Password:         conf.Get("MQTT_PASSWORD"),
-		ClientID:         conf.Get("MQTT_CLIENT_ID_SUFFIX"),
-		QoS:              qos,
-		Order:            order,
-		RetrieveRetained: retrieveRetained, //nolint:staticcheck,nolintlint // kept for backward compatibility
-		PublishRetained:  publishRetained,
-		KeepAlive:        keepAlive,
-		CloseTimeout:     0 * time.Millisecond,
+		Protocol:          conf.GetOrDefault("MQTT_PROTOCOL", "tcp"), // using tcp as default method to connect to broker
+		Hostname:          conf.Get("MQTT_HOST"),
+		Port:              port,
+		Username:          conf.Get("MQTT_USER"),
+		Password:          conf.Get("MQTT_PASSWORD"),
+		ClientID:          conf.Get("MQTT_CLIENT_ID_SUFFIX"),
+		QoS:               qos,
+		Order:             order,
+		RetrieveRetained:  retrieveRetained, //nolint:staticcheck,nolintlint // kept for backward compatibility
+		PublishRetained:   publishRetained,
+		KeepAlive:         keepAlive,
+		CloseTimeout:      0 * time.Millisecond,
+		PersistentSession: !cleanSession,
+		FixedClientID:     fixedClientID,
 	}
 }
 
