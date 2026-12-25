@@ -407,9 +407,14 @@ func (c *Client) probe(ctx context.Context) datasource.Health {
 func (c *Client) buildRequest(messages []ai.Message, opts []ai.Option, stream bool) ([]byte, error) {
 	co := ai.ApplyOptions(opts...)
 
+	wireMessages, err := toWireMessages(messages)
+	if err != nil {
+		return nil, err
+	}
+
 	req := chatRequest{
 		Model:       c.Model,
-		Messages:    toWireMessages(messages),
+		Messages:    wireMessages,
 		Temperature: co.Temperature,
 		MaxTokens:   co.MaxTokens,
 		Tools:       toWireTools(co.Tools),
