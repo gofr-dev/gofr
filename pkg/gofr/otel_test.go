@@ -441,3 +441,22 @@ func TestOtelErrorHandler_RedactsTheEndpoint(t *testing.T) {
 	require.NotContains(t, cl.loggedErrors[0], secret)
 	require.Contains(t, cl.loggedErrors[0], "http://REDACTED@collector:9411/api/v2/spans")
 }
+
+// TestOtelErrorHandler_RedactsTheMetricsEndpoint: metric export errors reach the
+// same global handler, which used to know only TRACER_URL (otel.go).
+func TestOtelErrorHandler_RedactsTheMetricsEndpoint(t *testing.T) {
+	const (
+		secret          = "s3cret-value"
+		tracerEndpoint  = "http://collector:9411/api/v2/spans"
+		metricsEndpoint = "user:" + secret + "@collector:4317"
+	)
+
+	cl := &captureLogger{}
+	h := &otelErrorHandler{logger: cl, endpoint: tracerEndpoint, metricsEndpoint: metricsEndpoint}
+
+	h.Handle(fmt.Errorf("failed to send metrics to %s: %w", metricsEndpoint, errOtelExportFailed))
+
+	require.Len(t, cl.loggedErrors, 1)
+	require.NotContains(t, cl.loggedErrors[0], secret)
+	require.Contains(t, cl.loggedErrors[0], "REDACTED@collector:4317")
+}
