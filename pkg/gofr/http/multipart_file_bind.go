@@ -24,6 +24,8 @@ var (
 type formData struct {
 	fields map[string][]string
 	files  map[string][]*multipart.FileHeader
+	// onBind, when set, is called with the key of every value bound from fields.
+	onBind func(key string)
 }
 
 func (uf *formData) mapStruct(val reflect.Value, field *reflect.StructField) (bool, error) {
@@ -125,7 +127,12 @@ func (uf *formData) trySet(value reflect.Value, field *reflect.StructField) (boo
 	}
 
 	if values, ok := uf.fields[tag]; ok {
-		return uf.setFieldValue(value, values[0])
+		set, err := uf.setFieldValue(value, values[0])
+		if set && uf.onBind != nil {
+			uf.onBind(tag)
+		}
+
+		return set, err
 	}
 
 	return false, nil

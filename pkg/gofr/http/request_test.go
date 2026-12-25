@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -1283,4 +1284,44 @@ func TestRequest_Bind_TypedNilPointer(t *testing.T) {
 			require.NoError(t, err, "a typed-nil Bind target must keep returning nil for body %q", tc.body)
 		})
 	}
+}
+
+type warnRecorder struct {
+	messages []string
+}
+
+func (w *warnRecorder) Warnf(format string, args ...any) {
+	w.messages = append(w.messages, fmt.Sprintf(format, args...))
+}
+
+func TestBind_FormURLEncodedWarnsOnQueryBoundFields(t *testing.T) {
+	type user struct {
+		Name  string `form:"name"`
+		Admin bool   `form:"admin"`
+	}
+
+	warnedQueryFields.Clear()
+
+	logs := &warnRecorder{}
+	router := mux.NewRouter()
+	router.HandleFunc("/users/{id}", func(_ http.ResponseWriter, r *http.Request) {
+		req := NewRequest(r)
+		req.SetLogger(logs)
+
+		var got user
+
+		assert.NoError(t, req.Bind(&got))
+		assert.Equal(t, user{Name: "bob", Admin: true}, got)
+	})
+
+	// name is in both places, so the body wins and only admin comes from the query.
+	for _, path := range []string{"/users/1?admin=true&name=eve", "/users/2?admin=true"} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader("name=bob"))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+		router.ServeHTTP(httptest.NewRecorder(), r)
+	}
+
+	assert.Equal(t, []string{`form field "admin" was bound from the URL query on POST /users/{id}; ` +
+		`this is deprecated and will stop in a future major release; send it in the request body`}, logs.messages)
 }
