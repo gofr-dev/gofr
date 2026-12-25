@@ -142,7 +142,7 @@ func (s *Server) handleToolsCall(ctx context.Context, params json.RawMessage) (a
 
 	spec, ok := s.lookup(p.Name)
 	if !ok {
-		return nil, &rpcError{Code: codeMethodNotFound, Message: "unknown tool"}
+		return nil, &rpcError{Code: codeInvalidParams, Message: "unknown tool"}
 	}
 
 	if s.hook != nil {
@@ -167,6 +167,11 @@ func (s *Server) runTool(ctx context.Context, p callParams) *toolResult {
 
 	if err != nil {
 		return errorResult(s.clientText(p.Name, err))
+	}
+
+	// A plain string (a non-JSON response body) is shown as-is, not JSON-quoted.
+	if text, ok := res.Value().(string); ok {
+		return &toolResult{Content: []textContent{{Type: contentTypeText, Text: text}}}
 	}
 
 	raw, err := res.JSON()

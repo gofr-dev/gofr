@@ -175,7 +175,7 @@ GoFr automatically instruments your GraphQL API with OpenTelemetry traces:
 - **Attributes**: The `graphql.operation_name` and `graphql.operation_type` (query/mutation) are automatically added to the spans.
 
 ### 2. Metrics
-GoFr exports several GraphQL-specific metrics, all tagged by `operation_name`, `type` (query/mutation), and `status` (success/error):
+GoFr exports several GraphQL-specific metrics, all tagged by `operation_name` and `type` (query/mutation); `app_graphql_request_duration` also carries `status` (success/error):
 
 - **`app_graphql_operations_total`**: Total number of GraphQL operations received.
 - **`app_graphql_error_total`**: Total operations that resulted in an error (resolver error or validation failure).

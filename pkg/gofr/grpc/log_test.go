@@ -703,14 +703,44 @@ func TestLogGRPCEntry_WithSendMethod(t *testing.T) {
 		ID:           "test-id",
 		StartTime:    "2023-01-01T12:00:00Z",
 		ResponseTime: 100,
-		Method:       "/test.Service/Send",
+		Method:       "/test.Service/Stream/Send",
 		StatusCode:   0,
 	}
 
 	// Set up expectations
 	mockLogger.EXPECT().Debug(gomock.Any()).Times(1)
 
-	logGRPCEntry(mockLogger, log, "/test.Service/Send")
+	logGRPCEntry(mockLogger, log, "/test.Service/Stream/Send")
+}
+
+func TestLogGRPCEntry_UnaryNamedSendOrRecvIsInfo(t *testing.T) {
+	for _, method := range []string{"/mail.Mailer/SendEmail", "/chat.Chat/RecvUpdates", "/test.Service/Send"} {
+		t.Run(method, func(t *testing.T) {
+			mockLogger, _, ctrl := createMocks(t)
+			defer ctrl.Finish()
+
+			mockLogger.EXPECT().Info(gomock.Any()).Times(1)
+			mockLogger.EXPECT().Debug(gomock.Any()).Times(0)
+
+			logGRPCEntry(mockLogger, &gRPCLog{Method: method}, method)
+		})
+	}
+}
+
+func TestLogGRPCEntry_StreamMessageIsDebug(t *testing.T) {
+	for _, last := range []string{"Send", "Recv", "SendMsg", "RecvMsg", "SendAndClose"} {
+		method := "/chat.Chat/Stream/" + last
+
+		t.Run(method, func(t *testing.T) {
+			mockLogger, _, ctrl := createMocks(t)
+			defer ctrl.Finish()
+
+			mockLogger.EXPECT().Debug(gomock.Any()).Times(1)
+			mockLogger.EXPECT().Info(gomock.Any()).Times(0)
+
+			logGRPCEntry(mockLogger, &gRPCLog{Method: method}, method)
+		})
+	}
 }
 
 func TestLogGRPCEntry_WithNilLogger(_ *testing.T) {

@@ -174,6 +174,7 @@ func TestServer_ToolsCall(t *testing.T) {
 		wantResult  bool
 		wantIsError bool
 		wantText    string
+		wantExact   bool
 	}{
 		{
 			name:       "success",
@@ -183,10 +184,23 @@ func TestServer_ToolsCall(t *testing.T) {
 			wantText:   `{"ok":"get_user"}`,
 		},
 		{
+			name: "string result returned verbatim",
+			tools: &fakeTools{
+				specs: []ai.ToolSpec{readTool()},
+				call: func(context.Context, string, json.RawMessage) (ai.Result, error) {
+					return ai.NewResult("a,b\n1,2\n"), nil
+				},
+			},
+			body:       `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"get_user","arguments":{}}}`,
+			wantResult: true,
+			wantText:   "a,b\n1,2\n",
+			wantExact:  true,
+		},
+		{
 			name:        "unknown-tool",
 			tools:       &fakeTools{specs: []ai.ToolSpec{readTool()}},
 			body:        `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"nope","arguments":{}}}`,
-			wantRPCCode: codeMethodNotFound,
+			wantRPCCode: codeInvalidParams,
 		},
 		{
 			name: "tool returns error is reported in band",
@@ -237,6 +251,13 @@ func TestServer_ToolsCall(t *testing.T) {
 
 			assert.Equal(t, tc.wantIsError, res.IsError)
 			require.Len(t, res.Content, 1)
+
+			if tc.wantExact {
+				assert.Equal(t, tc.wantText, res.Content[0].Text)
+
+				return
+			}
+
 			assert.Contains(t, res.Content[0].Text, tc.wantText)
 		})
 	}
