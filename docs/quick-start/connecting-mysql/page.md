@@ -433,7 +433,12 @@ and reads skip that replica: they go to the other replicas, or to the primary wh
 After `TimeoutSec` seconds the replica is tried again: a successful query closes the breaker, a failed one opens it again
 for another `TimeoutSec`. When either field is 0, the default applies: 5 failures and 30 seconds.
 
-Only failures of `Query` and `QueryContext` on a replica are counted.
+Reads that count toward the breaker are `Query`, `QueryContext` and `QueryRowContext` on a replica. For `QueryRowContext`
+the error returned when the query is issued is checked right away (before `Scan`), so an error a driver reports only on the first row fetch is not counted; an empty result is not a failure.
+When one of these reads fails on a replica and `ReadFallback` is true, it is retried on the primary.
+
+`Select` does not count: the result of a failed `Select` is not visible to the resolver, so it neither opens nor closes
+a replica's breaker, and it is not retried on the primary.
 
 If you create the resolver with `dbresolver.NewResolver` instead of `InitDBResolver`, set the same values with the
 `dbresolver.WithCircuitBreaker(maxFailures, timeoutSec)` option.
