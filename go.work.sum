@@ -229,6 +229,7 @@ cloud.google.com/go/bigquery v1.85.0/go.mod h1:oBma1P5/b1Jtd8xRLKoyTeNIMlACGHbSM
 cloud.google.com/go/bigquery v1.86.2 h1:dBSWU409JZwF+4IQpqAyJo7ZytA//voghdJnhw+BbeU=
 cloud.google.com/go/bigquery v1.86.2/go.mod h1:uAXC7RiO71agwHyJPxdjowRW8F9ySIochp0uzCNqoeE=
 cloud.google.com/go/bigquery v1.86.4/go.mod h1:ARaEi5nWkz0WD4Ecxm4l9lioP2p1RP3lxGljJbmyMvA=
+cloud.google.com/go/bigquery v1.86.5/go.mod h1:gZp6y+Nr+T6kOdNGUS7twiBvpmdPQJFNndXy4V9dZS4=
 cloud.google.com/go/bigtable v1.37.0 h1:Q+x7y04lQ0B+WXp03wc1/FLhFt4CwcQdkwWT0M4Jp3w=
 cloud.google.com/go/bigtable v1.37.0/go.mod h1:HXqddP6hduwzrtiTCqZPpj9ij4hGZb4Zy1WF/dT+yaU=
 cloud.google.com/go/bigtable v1.39.0 h1:NF0aaSend+Z5CKND2vWY9fgDwaeZ4bDgzUdgw8rk75Y=
@@ -419,6 +420,7 @@ cloud.google.com/go/dataproc/v2 v2.25.0/go.mod h1:hkiM6kzc8CwLGoquMN1oghyhuI1fE0
 cloud.google.com/go/dataproc/v2 v2.26.0/go.mod h1:uyClvchFI+/HcSHAReHFg6f7V8IYuuVL57KakLJ12pU=
 cloud.google.com/go/dataproc/v2 v2.28.1 h1:0AlNQBHE3v3ySsNdwo5wPeqh5AAQpFOiJe/+0zKw43Q=
 cloud.google.com/go/dataproc/v2 v2.28.1/go.mod h1:zo18gw6tEQDijmdmKibpec6Yek9TS0JDwuoF1AiiQus=
+cloud.google.com/go/dataproc/v2 v2.30.0/go.mod h1:o86dDQbv3zmTgE7qEl546tYpHoDcThctV9no+t4QM1s=
 cloud.google.com/go/dataqna v0.9.7 h1:qTRAG/E3T63Xj1orefRlwupfwH9c9ERUAnWSRGp75so=
 cloud.google.com/go/dataqna v0.9.7/go.mod h1:4ac3r7zm7Wqm8NAc8sDIDM0v7Dz7d1e/1Ka1yMFanUM=
 cloud.google.com/go/dataqna v0.9.8 h1:3FREvU+sjaEHSjlKrKF6KjUmafdOvM8CbZ897rttxNs=
@@ -1184,6 +1186,7 @@ github.com/GoogleCloudPlatform/opentelemetry-operations-go/detectors/gcp v1.29.0
 github.com/GoogleCloudPlatform/opentelemetry-operations-go/detectors/gcp v1.33.0/go.mod h1:pJTkW8hEUIIi3Pf65lPZOnn4Y81yCllX6IWk2jNXdkM=
 github.com/GoogleCloudPlatform/opentelemetry-operations-go/detectors/gcp v1.34.0/go.mod h1:pJTkW8hEUIIi3Pf65lPZOnn4Y81yCllX6IWk2jNXdkM=
 github.com/GoogleCloudPlatform/opentelemetry-operations-go/detectors/gcp v1.35.0/go.mod h1:Yj5vHEz/aAepZGliRJsA6uvHAVAQyEwajq9ORCHPxzM=
+github.com/GoogleCloudPlatform/opentelemetry-operations-go/detectors/gcp v1.38.0/go.mod h1:iIyrdhveU5Ow84ipRlxtjCOQnIM0DiqSMxuxm50xwZY=
 github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.53.0/go.mod h1:ZPpqegjbE99EPKsu3iUWV22A04wzGPcAY/ziSIQEEgs=
 github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.54.0/go.mod h1:l9rva3ApbBpEJxSNYnwT9N4CDLrWgtq3u8736C5hyJw=
 github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.55.0/go.mod h1:IA1C1U7jO/ENqm/vhi7V9YYpBsp+IMyqNrEN94N7tVc=
@@ -2558,6 +2561,7 @@ google.golang.org/genproto/googleapis/bytestream v0.0.0-20261019180522-ce908d292
 google.golang.org/genproto/googleapis/bytestream v0.0.0-20261104224025-d1e00e9f33ab h1:0/ZRT/eSohIgl2vqkVGmqvYYcwHcNNxbNH03EuzHyl8=
 google.golang.org/genproto/googleapis/bytestream v0.0.0-20261104224025-d1e00e9f33ab/go.mod h1:RoCpRfcA27uTJ0TZb3Vyad8eLVakUKdLdV2yMdlm2+w=
 google.golang.org/genproto/googleapis/bytestream v0.0.0-20261118221215-c8830f628b3f/go.mod h1:zsm93elX6OkZVAV8sw4N7j6qSMbMJ7fTjBmngBFoxUc=
+google.golang.org/genproto/googleapis/bytestream v0.0.0-20261208174415-ec42e8b014cb/go.mod h1:zsm93elX6OkZVAV8sw4N7j6qSMbMJ7fTjBmngBFoxUc=
 google.golang.org/genproto/googleapis/rpc v0.0.0-20240318140521-94a12d6c2237/go.mod h1:WtryC6hu0hhx87FDGxWCDptyssuo68sk10vYjF+T9fY=
 google.golang.org/genproto/googleapis/rpc v0.0.0-20240429193739-8cf5692501f6/go.mod h1:WtryC6hu0hhx87FDGxWCDptyssuo68sk10vYjF+T9fY=
 google.golang.org/genproto/googleapis/rpc v0.0.0-20240826202546-f6391c0de4c7/go.mod h1:UqMtugtsSgubUsoxbuAoiCXvqvErP7Gf0so0mK9tHxU=
