@@ -3,8 +3,10 @@ package cmd
 import (
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMain(m *testing.M) {
@@ -162,4 +164,81 @@ func TestNewRequest_OptionParsing(t *testing.T) {
 			assert.Equal(t, tt.expectedParams, r.params)
 		})
 	}
+}
+
+// Old code: ps.Elem() on a struct value panics (request.go Bind).
+func TestRequest_Bind_NonPointer(t *testing.T) {
+	r := NewRequest([]string{"-Name=x"})
+
+	type s struct{ Name string }
+
+	var np *s
+
+	var n int
+
+	require.NotPanics(t, func() {
+		require.ErrorIs(t, r.Bind(s{}), errBindTarget)
+		require.ErrorIs(t, r.Bind(np), errBindTarget)
+		require.ErrorIs(t, r.Bind(nil), errBindTarget)
+		require.ErrorIs(t, r.Bind(&n), errBindTarget)
+	})
+}
+
+// Old code: strconv.Atoi error was dropped, so -Count=abc silently set 0; -Valid=yes silently stayed false.
+func TestRequest_Bind_ParseError(t *testing.T) {
+	var a struct {
+		Count int
+		Valid bool
+	}
+
+	err := NewRequest([]string{"-Count=abc", "-Valid=yes"}).Bind(&a)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Count")
+	assert.Contains(t, err.Error(), "Valid")
+}
+
+// Old code only handled string, bool and int.
+func TestRequest_Bind_MoreKinds(t *testing.T) {
+	var a struct {
+		Big   int64
+		U     uint
+		F     float64
+		D     time.Duration
+		Small int8
+	}
+
+	r := NewRequest([]string{"-Big=9000000000", "-U=7", "-F=1.5", "-D=2s", "-Small=-3"})
+
+	require.NoError(t, r.Bind(&a))
+	assert.Equal(t, int64(9000000000), a.Big)
+	assert.Equal(t, uint(7), a.U)
+	assert.InDelta(t, 1.5, a.F, 0)
+	assert.Equal(t, 2*time.Second, a.D)
+	assert.Equal(t, int8(-3), a.Small)
+
+	var overflow struct{ Small int8 }
+
+	require.Error(t, NewRequest([]string{"-Small=300"}).Bind(&overflow))
+}
+
+// Old code ignored a flag naming a field of an unsupported kind.
+func TestRequest_Bind_UnsupportedKind(t *testing.T) {
+	var a struct{ Tags []string }
+
+	err := NewRequest([]string{"-Tags=a,b"}).Bind(&a)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "Tags")
+}
+
+func TestRequest_Bind_IgnoresUnknownAndUnexported(t *testing.T) {
+	var a struct {
+		Name string
+		note string
+	}
+
+	require.NoError(t, NewRequest([]string{"-Name=x", "-Missing=1", "-note=y"}).Bind(&a))
+	assert.Equal(t, "x", a.Name)
+	assert.Empty(t, a.note)
 }

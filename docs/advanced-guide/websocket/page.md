@@ -76,6 +76,8 @@ The limit counts frame payload bytes on the wire, summed across fragments; frame
 
 GoFr provides the `WriteMessageToSocket` method to send messages to the underlying websocket connection in a thread-safe way. The data parameter can be a string, []byte, or any struct that can be marshaled to JSON.
 
+All write methods on the `*websocket.Connection` returned by `GetWebsocketConnection` (`WriteMessage`, `WriteJSON`, `WritePreparedMessage`, `NextWriter`, `SetWriteDeadline`, `EnableWriteCompression` and `SetCompressionLevel`) are serialized, so they are safe to call from multiple goroutines. A writer obtained from `NextWriter` holds the write lock until it is closed or a `Write` on it fails, so close it before calling any of these methods again: a call made from the goroutine that still holds the writer, including `SetWriteDeadline`, blocks forever. `Close` and `WriteControl` do not take the lock, as gorilla allows them to run concurrently with other methods.
+
 ## Example:
 We can configure the Upgrader by creating a chain of option functions provided by GoFr.
 

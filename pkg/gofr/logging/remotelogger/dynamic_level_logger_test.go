@@ -2,7 +2,9 @@ package remotelogger
 
 import (
 	"bytes"
+	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -76,11 +78,60 @@ func Test_fetchAndUpdateLogLevel_InvalidResponse(t *testing.T) {
 
 	remoteService := service.NewHTTPService(mockServer.URL, logger, nil)
 
-	level, err := fetchAndUpdateLogLevel(remoteService, logging.DEBUG)
+	level, err := fetchAndUpdateLogLevel(context.Background(), remoteService, logging.DEBUG)
 
 	assert.Equal(t, logging.DEBUG, level, "Test_fetchAndUpdateLogLevel_InvalidResponse, Failed.\n")
 
+	// An unknown non-empty level is now reported (it used to be ignored silently).
+	require.ErrorIs(t, err, errUnknownLogLevel)
+}
+
+func serveLevel(t *testing.T, level string) service.HTTP {
+	t.Helper()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{ "data": { "serviceName": "svc", "logLevel": %q } }`, level)
+	}))
+	t.Cleanup(srv.Close)
+
+	return service.NewHTTPService(srv.URL, logging.NewMockLogger(logging.INFO), nil)
+}
+
+// Old code: slices.Contains matched only upper-case names, so "debug" returned INFO with nil error.
+func Test_fetchAndUpdateLogLevel_LowercaseLevel(t *testing.T) {
+	level, err := fetchAndUpdateLogLevel(context.Background(), serveLevel(t, "debug"), logging.INFO)
+
 	require.NoError(t, err)
+	assert.Equal(t, logging.DEBUG, level)
+}
+
+// Old code returned a nil error for an unknown level, so nothing could be logged.
+func Test_fetchAndUpdateLogLevel_UnknownLevel(t *testing.T) {
+	level, err := fetchAndUpdateLogLevel(context.Background(), serveLevel(t, "verbose"), logging.INFO)
+
+	require.ErrorIs(t, err, errUnknownLogLevel)
+	assert.Equal(t, logging.INFO, level)
+	assert.Contains(t, err.Error(), `"verbose"`)
+}
+
+func Test_fetchAndUpdateLogLevel_EmptyLevel(t *testing.T) {
+	level, err := fetchAndUpdateLogLevel(context.Background(), serveLevel(t, ""), logging.WARN)
+
+	require.NoError(t, err)
+	assert.Equal(t, logging.WARN, level)
+}
+
+func TestRemoteLogger_WarnUnknownLevelOnce(t *testing.T) {
+	out := testutil.StdoutOutputForFunc(func() {
+		rl := &remoteLogger{Logger: logging.NewLogger(logging.INFO)}
+		err := fmt.Errorf("%w: %q", errUnknownLogLevel, "verbose")
+
+		rl.warnUnknownLevelOnce(err)
+		rl.warnUnknownLevelOnce(err)
+	})
+
+	assert.Equal(t, 1, strings.Count(out, "Ignoring remote log level"), out)
 }
 
 func Test_fetchAndUpdateLogLevel_InvalidLogLevel(t *testing.T) {
@@ -103,7 +154,7 @@ func Test_fetchAndUpdateLogLevel_InvalidLogLevel(t *testing.T) {
 
 	remoteService2 := service.NewHTTPService(mockServer.URL, logger, nil)
 
-	level, err := fetchAndUpdateLogLevel(remoteService2, logging.DEBUG)
+	level, err := fetchAndUpdateLogLevel(context.Background(), remoteService2, logging.DEBUG)
 
 	assert.Equal(t, logging.DEBUG, level, "Test_fetchAndUpdateLogLevel_InvalidResponse, Failed.\n")
 
@@ -696,4 +747,77 @@ func stripJSONTime(s string) string {
 	}
 
 	return s[:i] + s[i+j+1:]
+}
+
+// Old code: remoteLogger had no Close, so the io.Closer assertion in App shutdown never matched
+// and the polling goroutine ran forever. Close must abort an in-flight fetch and return.
+func TestRemoteLogger_CloseStopsPoller(t *testing.T) {
+	inflight := make(chan struct{}, 1)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case inflight <- struct{}{}:
+		default:
+		}
+
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+
+	l := New(logging.INFO, srv.URL, time.Hour)
+
+	c, ok := l.(io.Closer)
+	require.True(t, ok, "remote logger must implement io.Closer so app shutdown can stop it")
+
+	<-inflight // the first fetch is blocked in the handler
+
+	require.NoError(t, c.Close()) // returns only after the poller goroutine exited
+
+	rl, ok := l.(*remoteLogger)
+	require.True(t, ok)
+	require.Error(t, rl.ctx.Err(), "poller context must be canceled")
+}
+
+func TestRemoteLogger_CloseIdempotent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	c, ok := New(logging.INFO, srv.URL, time.Hour).(io.Closer)
+	require.True(t, ok)
+
+	require.NoError(t, c.Close())
+	require.NoError(t, c.Close())
+}
+
+func TestRemoteLogger_CloseWithoutPoller(t *testing.T) {
+	c, ok := New(logging.INFO, "", time.Hour).(io.Closer)
+	require.True(t, ok)
+
+	require.NoError(t, c.Close())
+}
+
+// Old code logged r.remoteURL raw, leaking the password in the init line.
+func TestRemoteLogger_InitLogRedactsURL(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	out := testutil.StdoutOutputForFunc(func() {
+		l := New(logging.INFO, "http://user:secret@"+strings.TrimPrefix(srv.URL, "http://"), time.Hour)
+
+		// Close waits for the poller goroutine, which writes the init line before it polls.
+		assert.NoError(t, l.(io.Closer).Close())
+	})
+
+	assert.NotContains(t, out, "secret")
+	assert.Contains(t, out, "REDACTED")
+}
+
+func TestRedactURL(t *testing.T) {
+	assert.Equal(t, "http://host/x", redactURL("http://host/x"))
+	assert.Equal(t, "http://REDACTED@host/x", redactURL("http://user:pw@host/x"))
+	assert.NotContains(t, redactURL("http://user:p%zzw@host/x"), "p%zzw")
 }
