@@ -105,7 +105,8 @@ Not every provider supports every method — a chat-only model cannot embed. Tha
 call itself, as `ai.ErrEmbedNotSupported` or `ai.ErrStreamNotSupported`, so you handle it as an
 ordinary error rather than by checking the model up front.
 
-Options are applied per call: `ai.WithTemperature(0.2)`, `ai.WithMaxTokens(512)`, `ai.WithTools(...)`.
+Options are applied per call: `ai.WithTemperature(0.2)`, `ai.WithMaxTokens(512)`, `ai.WithTools(...)`,
+`ai.WithResponseSchema(...)` (see [Structured output](#structured-output)).
 
 ```go
 resp, err := c.LLM().Chat(c, []ai.Message{
@@ -115,7 +116,62 @@ resp, err := c.LLM().Chat(c, []ai.Message{
 ```
 
 The returned `*ai.Response` carries `Content`, `ToolCalls`, `Usage` (prompt and completion tokens)
-and the resolved `Model`.
+and the resolved `Model`. It also carries `FinishReason`, the provider's own value for why the model
+stopped (`stop`, `length`, `tool_calls` or `content_filter` on OpenAI), and `Refusal`, the model's text
+when it declines to answer. Both are empty when the provider does not send them.
+
+## Structured output
+
+To get JSON in a fixed shape, pass a JSON Schema with `ai.WithResponseSchema(name, schema)`. The JSON text
+arrives in `Content`:
+
+```go
+var errNoInvoice = errors.New("the model did not return a complete invoice")
+
+var invoiceSchema = json.RawMessage(`{
+	"type": "object",
+	"properties": {
+		"number": {"type": "string"},
+		"total":  {"type": "number"}
+	},
+	"required": ["number", "total"],
+	"additionalProperties": false
+}`)
+
+type invoice struct {
+	Number string  `json:"number"`
+	Total  float64 `json:"total"`
+}
+
+func readInvoice(c *gofr.Context, text string) (*invoice, error) {
+	resp, err := c.LLM().Generate(c, "Extract the invoice:\n"+text,
+		ai.WithResponseSchema("invoice", invoiceSchema))
+	if err != nil {
+		return nil, err
+	}
+
+	// A refused, cut-off or filtered reply is not valid JSON.
+	if resp.Refusal != "" || resp.FinishReason == "length" || resp.FinishReason == "content_filter" {
+		return nil, errNoInvoice
+	}
+
+	var inv invoice
+	if err := json.Unmarshal([]byte(resp.Content), &inv); err != nil {
+		return nil, err
+	}
+
+	return &inv, nil
+}
+```
+
+- **Check `FinishReason` and `Refusal` before unmarshaling.** A reply cut off by the token limit has the
+  finish reason `length`, and a refusal leaves `Content` empty.
+- The client sends the schema as `response_format` with `strict` set to true. OpenAI accepts only a subset
+  of JSON Schema in this mode, and a `name` of at most 64 characters from `a-z`, `A-Z`, `0-9`, `_` and `-`.
+- An empty name or schema is an error, and no request is sent. GoFr does not check the schema any further.
+- Support differs by provider and model: some return an error, others ignore the option, so still handle
+  a failed unmarshal.
+- The option also works with `Stream`, but a stream reports neither `FinishReason` nor `Refusal`.
 
 ## Streaming responses
 

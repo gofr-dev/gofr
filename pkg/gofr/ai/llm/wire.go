@@ -8,7 +8,10 @@ import (
 	"gofr.dev/pkg/gofr/ai"
 )
 
-const functionType = "function"
+const (
+	functionType   = "function"
+	jsonSchemaType = "json_schema"
+)
 
 // emptyJSONObject is the normalized value for empty or invalid tool-call arguments.
 const emptyJSONObject = "{}"
@@ -24,6 +27,19 @@ type chatRequest struct {
 	Tools         []wireTool     `json:"tools,omitempty"`
 	Stream        bool           `json:"stream,omitempty"`
 	StreamOptions *streamOptions `json:"stream_options,omitempty"`
+
+	ResponseFormat *responseFormat `json:"response_format,omitempty"`
+}
+
+type responseFormat struct {
+	Type       string         `json:"type"`
+	JSONSchema wireJSONSchema `json:"json_schema"`
+}
+
+type wireJSONSchema struct {
+	Name   string          `json:"name"`
+	Schema json.RawMessage `json:"schema"`
+	Strict bool            `json:"strict"`
 }
 
 // streamOptions requests a final usage chunk on a streaming response. OpenAI, Together and Ollama
@@ -76,11 +92,13 @@ type wireError struct {
 }
 
 type wireChoice struct {
-	Message wireRespMessage `json:"message"`
+	Message      wireRespMessage `json:"message"`
+	FinishReason string          `json:"finish_reason"`
 }
 
 type wireRespMessage struct {
 	Content   string             `json:"content"`
+	Refusal   string             `json:"refusal"`
 	ToolCalls []wireResponseTool `json:"tool_calls"`
 }
 
@@ -339,6 +357,22 @@ func toWireTools(tools []ai.ToolSpec) []wireTool {
 	return out
 }
 
+// toResponseFormat maps the schema option to the wire format, or nil when the option is not set.
+func toResponseFormat(rs *ai.ResponseSchema) (*responseFormat, error) {
+	if rs == nil {
+		return nil, nil //nolint:nilnil // no schema means the field is left out of the request
+	}
+
+	if rs.Name == "" || len(rs.Schema) == 0 {
+		return nil, errResponseSchema
+	}
+
+	return &responseFormat{
+		Type:       jsonSchemaType,
+		JSONSchema: wireJSONSchema{Name: rs.Name, Schema: rs.Schema, Strict: true},
+	}, nil
+}
+
 // toResponse maps a decoded chat response to ai.Response using the default usage mapping. A caller
 // with custom UsageFields overrides resp.Usage afterward.
 func toResponse(cr *chatResponse) *ai.Response {
@@ -352,6 +386,8 @@ func toResponse(cr *chatResponse) *ai.Response {
 	}
 
 	resp.Content = cr.Choices[0].Message.Content
+	resp.FinishReason = cr.Choices[0].FinishReason
+	resp.Refusal = cr.Choices[0].Message.Refusal
 	resp.ToolCalls = toToolCalls(cr.Choices[0].Message.ToolCalls)
 
 	return resp
