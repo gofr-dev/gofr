@@ -65,8 +65,10 @@ type Client struct {
 	queueURLCache map[string]string
 	cacheMu       sync.RWMutex
 
-	connMu     sync.Mutex
-	isRetrying atomic.Bool
+	connMu      sync.Mutex
+	retryCancel context.CancelFunc
+	retryDone   chan struct{}
+	isRetrying  atomic.Bool
 }
 
 // New creates a new SQS client with the provided configuration.
@@ -103,8 +105,29 @@ func (c *Client) UseTracer(tracer any) {
 	}
 }
 
+// stopRetry cancels any running retry goroutine and waits for it to exit.
+// Callers must NOT hold c.connMu when calling stopRetry.
+func (c *Client) stopRetry() {
+	c.connMu.Lock()
+	cancel := c.retryCancel
+	done := c.retryDone
+	c.retryCancel = nil
+	c.retryDone = nil
+	c.connMu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+
+	if done != nil {
+		<-done
+	}
+}
+
 // Connect establishes a connection to AWS SQS.
 func (c *Client) Connect() {
+	c.stopRetry()
+
 	c.connMu.Lock()
 	defer c.connMu.Unlock()
 
@@ -146,7 +169,12 @@ func (c *Client) Connect() {
 
 		// Only start retry goroutine if not already retrying
 		if c.isRetrying.CompareAndSwap(false, true) {
-			go c.retryConnect()
+			retryCtx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			c.retryCancel = cancel
+			c.retryDone = done
+
+			go c.retryConnect(retryCtx, done)
 		}
 
 		return
@@ -174,30 +202,46 @@ func (c *Client) loadAWSConfig(ctx context.Context) (aws.Config, error) {
 	return config.LoadDefaultConfig(ctx, opts...)
 }
 
-// retryConnect attempts to reconnect to SQS on failure.
-func (c *Client) retryConnect() {
+// retryConnect attempts to reconnect to SQS on failure until connected or canceled.
+func (c *Client) retryConnect(ctx context.Context, done chan struct{}) {
+	defer close(done)
 	defer c.isRetrying.Store(false)
 
+	timer := time.NewTimer(defaultRetryDuration)
+	defer timer.Stop()
+
 	for {
-		time.Sleep(defaultRetryDuration)
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
 
 		c.logger.Debugf("retrying connection to SQS...")
 
-		c.connectInternal()
+		c.connectInternal(ctx)
+
+		if ctx.Err() != nil {
+			return
+		}
 
 		if c.isConnected() {
 			c.logger.Logf("successfully reconnected to SQS")
 			return
 		}
+
+		timer.Reset(defaultRetryDuration)
 	}
 }
 
 // connectInternal establishes connection without spawning retry goroutine.
-func (c *Client) connectInternal() {
+func (c *Client) connectInternal(ctx context.Context) {
 	c.connMu.Lock()
 	defer c.connMu.Unlock()
 
-	ctx := context.Background()
+	if ctx.Err() != nil {
+		return
+	}
 
 	awsCfg, err := c.loadAWSConfig(ctx)
 	if err != nil {
@@ -210,14 +254,16 @@ func (c *Client) connectInternal() {
 		}
 	}
 
-	c.conn = sqs.NewFromConfig(awsCfg, opts)
+	conn := sqs.NewFromConfig(awsCfg, opts)
 
-	_, err = c.conn.ListQueues(ctx, &sqs.ListQueuesInput{
+	_, err = conn.ListQueues(ctx, &sqs.ListQueuesInput{
 		MaxResults: aws.Int32(1),
 	})
-	if err != nil {
-		c.conn = nil
+	if err != nil || ctx.Err() != nil {
+		return
 	}
+
+	c.conn = conn
 }
 
 // isConnected checks if the client is connected.
@@ -487,6 +533,8 @@ func (c *Client) Query(ctx context.Context, query string, args ...any) ([]byte, 
 // Close closes the SQS client connection.
 // SQS client doesn't require explicit closing, but we implement this for interface compliance.
 func (c *Client) Close() error {
+	c.stopRetry()
+
 	c.connMu.Lock()
 	defer c.connMu.Unlock()
 
