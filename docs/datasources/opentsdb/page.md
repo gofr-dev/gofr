@@ -26,7 +26,8 @@ enabling applications to leverage OpenTSDB for time-series data management throu
 // through its REST APIs.
 type OpenTSDB interface {
 	// HealthChecker verifies if the OpenTSDB server is reachable.
-	// Returns an error if the server is unreachable, otherwise nil.
+	// Returns the health status; when the server is unreachable or the version call fails,
+	// the status is DOWN with an `error` detail, and the error is returned too.
 	HealthChecker
 
 	// PutDataPoints sends data to store metrics in OpenTSDB.

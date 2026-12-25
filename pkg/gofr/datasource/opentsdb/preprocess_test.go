@@ -1,6 +1,7 @@
 package opentsdb
 
 import (
+	"encoding/json"
 	"math"
 	"net/http"
 	"testing"
@@ -211,4 +212,23 @@ func TestInitializeClient(t *testing.T) {
 			assert.Equal(t, tc.expIdleConnsPerHost, transport.MaxIdleConnsPerHost)
 		})
 	}
+}
+
+func TestPutDataPoints_MarshalErrorIsReturned(t *testing.T) {
+	// No Do expectation: the request must not be sent with an empty body.
+	client, _ := setOpenTSDBTest(t)
+
+	// NaN passes validation as a float64 but cannot be encoded as JSON.
+	data := []DataPoint{{
+		Metric:    "cpu",
+		Timestamp: 1700000000,
+		Value:     math.NaN(),
+		Tags:      map[string]string{"host": "a"},
+	}}
+
+	err := client.PutDataPoints(t.Context(), data, "", &PutResponse{})
+
+	var unsupported *json.UnsupportedValueError
+
+	require.ErrorAs(t, err, &unsupported)
 }
