@@ -176,7 +176,7 @@ By effectively using labels in GoFr, we can enrich your custom metrics and gain 
 Labels are added while populating the data for metrics, by passing them as arguments (comma separated key-value pairs)
 in the GoFr's methods (namely: `IncrementCounter`, `DeltaUpDownCounter`, `RecordHistogram`, `SetGauge`).
 
-Example: `c.Metrics().IncrementCounter(c, "metric-name", "metric-value", "label-1", "value-1", "label-2", "value-2")`
+Example: `c.Metrics().IncrementCounter(c, "metric-name", "label-1", "value-1", "label-2", "value-2")`
 
 ```go
 package main
