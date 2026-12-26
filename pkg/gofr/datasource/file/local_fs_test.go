@@ -74,6 +74,29 @@ func TestLocalFileSystem_OpenMissingFileIsNotFound(t *testing.T) {
 	}
 }
 
+func TestLocalFileSystem_MkdirUsesOSPathSemantics(t *testing.T) {
+	base := t.TempDir()
+	workDir := filepath.Join(base, "work")
+	require.NoError(t, os.Mkdir(workDir, 0o755))
+	t.Chdir(workDir)
+
+	fs := NewLocalFileSystem(nil)
+	abs := filepath.Join(base, "absolute", "nested")
+	require.NoError(t, fs.MkdirAll(abs, 0o755))
+	assert.DirExists(t, abs)
+
+	relative := filepath.Join("..", "parent", "nested")
+	require.NoError(t, fs.MkdirAll(relative, 0o755))
+	assert.DirExists(t, filepath.Join(base, "parent", "nested"))
+	assert.NoDirExists(t, filepath.Join(workDir, "parent"))
+
+	single := filepath.Join(base, "single")
+	require.NoError(t, fs.Mkdir(single, 0o700))
+	info, err := os.Stat(single)
+	require.NoError(t, err)
+	assert.True(t, info.IsDir())
+}
+
 func TestLocalProvider_NewReaderAndNewRangeReader_LimitedAndFull(t *testing.T) {
 	provider := &localProvider{}
 
