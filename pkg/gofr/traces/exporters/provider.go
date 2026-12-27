@@ -71,7 +71,7 @@ func Build(ctx context.Context, cfg *Config, logger Logger) (ShutdownFunc, trace
 	return shutdownFunc(tp), tp
 }
 
-// Filter at span end, before queueing. otelsql's OmitConnResetSession also hides
+// Filter at span end, before queuing. otelsql's OmitConnResetSession also hides
 // failed resets, and a sampler cannot know the outcome at span start.
 type sqlResetFilter struct{ sdktrace.SpanProcessor }
 
