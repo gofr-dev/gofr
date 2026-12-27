@@ -2,6 +2,7 @@ package gofr
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -125,6 +126,46 @@ func Test_WebSocket_ContextIsNotSelfReferential(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, "ok", string(message))
+}
+
+func Test_WebSocket_RequestMetadataIsPreserved(t *testing.T) {
+	testutil.NewServerConfigs(t)
+
+	app := New()
+	require.NoError(t, app.EnableBasicAuth("user", "pass"))
+	server := httptest.NewServer(app.httpServer.router)
+	defer server.Close()
+
+	app.WebSocket("/ws/{room}", func(ctx *Context) (any, error) {
+		var message string
+		if err := ctx.Bind(&message); err != nil {
+			return nil, err
+		}
+
+		return strings.Join([]string{
+			ctx.PathParam("room"),
+			ctx.Param("q"),
+			strings.Join(ctx.Params("tag"), ","),
+			ctx.GetAuthInfo().GetUsername(),
+			ctx.HostName(),
+		}, "|"), nil
+	})
+
+	go app.Run()
+	time.Sleep(100 * time.Millisecond)
+
+	wsURL := "ws" + server.URL[len("http"):] + "/ws/lobby?q=search&tag=one,two&tag=three"
+	headers := http.Header{"Authorization": []string{"Basic " + base64.StdEncoding.EncodeToString([]byte("user:pass"))}}
+	ws, resp, err := websocket.DefaultDialer.Dial(wsURL, headers)
+	require.NoError(t, err)
+	defer ws.Close()
+	defer resp.Body.Close()
+
+	require.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte("request")))
+	_, message, err := ws.ReadMessage()
+	require.NoError(t, err)
+
+	assert.Equal(t, "lobby|search|one,two,three|user|"+server.URL, string(message))
 }
 
 // Test_WebSocket_PlainHTTPRequestDoesNotPanic pins the fix for #3862: a plain

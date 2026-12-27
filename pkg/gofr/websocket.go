@@ -86,6 +86,7 @@ func (a *App) WebSocket(route string, handler Handler) {
 			return nil, websocket.ErrorConnection
 		}
 
+		conn.SetRequest(ctx.Request)
 		ctx.Request = conn
 
 		a.applyWebSocketReadLimit(conn.Conn)

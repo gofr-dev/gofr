@@ -50,6 +50,22 @@ func WSHandler(ctx *gofr.Context) (any, error) {
 }
 ```
 
+### Request metadata
+
+The WebSocket handler keeps the metadata from the HTTP upgrade request. Path parameters, query
+parameters, the host name, and authentication information can be read from the same context as an
+HTTP handler.
+
+```go
+app.WebSocket("/rooms/{room}", func(ctx *gofr.Context) (any, error) {
+	return map[string]any{
+		"room": ctx.PathParam("room"),
+		"filter": ctx.Param("filter"),
+		"user": ctx.GetAuthInfo().GetUsername(),
+	}, nil
+})
+```
+
 ## Configuration Options
 GoFr allows us to customize the WebSocket upgrader with several options. We can set these options using the 
 `websocket.NewWSUpgrader` function. Here is the list of options we can apply to your websocket upgrader using GoFr.
