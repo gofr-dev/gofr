@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.17.0"
@@ -64,10 +65,23 @@ func Build(ctx context.Context, cfg *Config, logger Logger) (ShutdownFunc, trace
 	tp := sdktrace.NewTracerProvider(
 		sdktrace.WithResource(cfg.Resource),
 		sdktrace.WithSampler(sdktrace.ParentBased(rootSampler(cfg.Ratio))),
-		sdktrace.WithBatcher(exporter),
+		sdktrace.WithSpanProcessor(sqlResetFilter{sdktrace.NewBatchSpanProcessor(exporter)}),
 	)
 
 	return shutdownFunc(tp), tp
+}
+
+// Filter at span end, before queueing. otelsql's OmitConnResetSession also hides
+// failed resets, and a sampler cannot know the outcome at span start.
+type sqlResetFilter struct{ sdktrace.SpanProcessor }
+
+func (p sqlResetFilter) OnEnd(s sdktrace.ReadOnlySpan) {
+	if s.Name() == "sql.conn.reset_session" && s.InstrumentationScope().Name == "github.com/XSAM/otelsql" &&
+		s.Status().Code != codes.Error && len(s.Events()) == 0 {
+		return
+	}
+
+	p.SpanProcessor.OnEnd(s)
 }
 
 // rootSampler decides on a trace that starts in this app.
@@ -94,16 +108,12 @@ func (s healthCheckSampler) ShouldSample(p sdktrace.SamplingParameters) sdktrace
 	}
 
 	for i := range p.Attributes {
-		if p.Attributes[i].Key == "http.route" && isHealthRoute(p.Attributes[i].Value.AsString()) {
+		if p.Attributes[i].Key == "http.route" && untraced.HealthRoute(p.Attributes[i].Value.AsString()) {
 			return sdktrace.SamplingResult{Decision: sdktrace.Drop}
 		}
 	}
 
 	return s.Sampler.ShouldSample(p)
-}
-
-func isHealthRoute(route string) bool {
-	return route == "/.well-known/alive" || route == "/.well-known/health"
 }
 
 // neverSampleProvider is the degrade path and the no-exporter default: a minimal

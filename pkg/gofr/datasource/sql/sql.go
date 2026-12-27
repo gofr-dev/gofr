@@ -386,6 +386,7 @@ func retryConnection(ctx context.Context, database *DB) {
 		default:
 		}
 
+		start := time.Now()
 		if database.DB.PingContext(ctx) != nil {
 			select {
 			case <-database.stopSignal:
@@ -394,6 +395,7 @@ func retryConnection(ctx context.Context, database *DB) {
 			default:
 			}
 
+			untraced.CheckFailed("sql.connection.check", start)
 			database.logger.Info("retrying SQL database connection")
 
 			if !attemptReconnection(ctx, database, retryDuration) {

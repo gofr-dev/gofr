@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
 	"gofr.dev/pkg/gofr/datasource/pubsub"
@@ -28,6 +29,10 @@ func (ps *PubSub) Publish(ctx context.Context, topic string, message []byte) err
 	}
 
 	if !ps.isConnected() {
+		// The preflight ping is quiet. Report the failure on the publish
+		// operation, which otherwise returns before a Redis command is sent.
+		span.SetStatus(codes.Error, errClientNotConnected.Error())
+
 		return errClientNotConnected
 	}
 
@@ -1280,9 +1285,11 @@ func (ps *PubSub) monitorConnection(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			start := time.Now()
 			connected := ps.isConnected()
 
 			if !connected && wasConnected {
+				untraced.CheckFailed("redis.pubsub.connection.check", start)
 				ps.logger.Errorf("Redis connection lost")
 
 				wasConnected = false

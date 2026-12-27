@@ -175,15 +175,11 @@ func NewClient(c config.Config, logger datasource.Logger, metrics Metrics) *Redi
 	return r
 }
 
-// tracingOptions returns the redisotel options derived from the config. With
-// hideArgs set, spans omit db.statement, which would otherwise carry the full
-// command including keys and values.
+// go-redis dials from a background context, losing both the caller's trace and
+// the health-check marker. One pool checkout can otherwise start a separate
+// trace for every retry. The command span still records latency and errors.
 func tracingOptions(cfg *Config) []otel.TracingOption {
-	if cfg.hideArgs {
-		return []otel.TracingOption{otel.WithDBStatement(false)}
-	}
-
-	return nil
+	return []otel.TracingOption{otel.WithDialFilter(true), otel.WithDBStatement(!cfg.hideArgs)}
 }
 
 // retryConnect pings Redis every interval until it answers, then adds tracing instrumentation.

@@ -12,10 +12,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"gofr.dev/pkg/gofr/config"
+	"gofr.dev/pkg/gofr/container"
 	"gofr.dev/pkg/gofr/datasource"
 	"gofr.dev/pkg/gofr/datasource/redis"
 	"gofr.dev/pkg/gofr/logging"
@@ -76,14 +78,85 @@ func TestRedisHealthCheckStartsNoTrace(t *testing.T) {
 	assert.Empty(t, spanNames(recorder))
 }
 
-func TestCircuitRecoveryProbeStartsNoTrace(t *testing.T) {
+func TestRedisHealthReconnect(t *testing.T) {
+	recorder := recordSpans(t)
+	server := miniredis.RunT(t)
+	client := redis.NewClient(config.NewMockConfig(map[string]string{
+		"REDIS_HOST": server.Host(), "REDIS_PORT": server.Port(),
+	}), logging.NewMockLogger(logging.ERROR), noMetrics{})
+
+	t.Cleanup(func() { _ = client.Close() })
+
+	// A warm pool doesn't exercise the background dialer.
+	server.Close()
+	require.NoError(t, server.Restart())
+	recorder.Reset()
+
+	require.Equal(t, datasource.StatusUp, client.HealthCheck().Status)
+	assert.Empty(t, spanNames(recorder))
+
+	require.NoError(t, client.Ping(t.Context()).Err())
+	require.NoError(t, client.Info(t.Context(), "Stats").Err())
+	assert.Equal(t, []string{"ping", "info"}, spanNames(recorder))
+
+	server.Close()
+	recorder.Reset()
+
+	require.Error(t, client.Get(t.Context(), "key").Err())
+	require.Equal(t, []string{"get"}, spanNames(recorder))
+	assert.Equal(t, codes.Error, recorder.Ended()[0].Status().Code)
+}
+
+type tracedBackend struct {
+	container.Mongo
+	err error
+}
+
+func (d *tracedBackend) HealthCheck(ctx context.Context) (any, error) {
+	_, span := otel.Tracer("test-backend").Start(ctx, "backend.check")
+	span.End()
+
+	return nil, d.err
+}
+
+func TestHealthRoundFollowsCaller(t *testing.T) {
+	recorder := recordSpans(t)
+	db := &tracedBackend{}
+	c := &container.Container{Mongo: db}
+
+	c.Health(t.Context())
+	assert.Empty(t, spanNames(recorder))
+
+	ctx, parent := otel.Tracer("test").Start(t.Context(), "application")
+	c.Health(ctx)
+	parent.End()
+
+	require.Equal(t, []string{"backend.check", "application"}, spanNames(recorder))
+	assert.Equal(t, parent.SpanContext().SpanID(), recorder.Ended()[0].Parent().SpanID())
+	recorder.Reset()
+
+	db.err = context.DeadlineExceeded
+
+	c.Health(t.Context())
+	require.Equal(t, []string{"gofr.health"}, spanNames(recorder))
+	assert.Equal(t, codes.Error, recorder.Ended()[0].Status().Code)
+}
+
+func TestCircuitRecoveryProbeRecordsOnlyFailures(t *testing.T) {
 	recorder := recordSpans(t)
 
 	var probes atomic.Int32
 
+	var recovered atomic.Bool
+
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/.well-known/alive" {
 			probes.Add(1)
+
+			if recovered.Load() {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
 		}
 
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -113,7 +186,20 @@ func TestCircuitRecoveryProbeStartsNoTrace(t *testing.T) {
 
 	require.Eventually(t, func() bool { return probes.Load() > seen+2 }, time.Second, 5*time.Millisecond)
 
-	assert.Empty(t, spanNames(recorder))
+	spans := recorder.Ended()
+	require.NotEmpty(t, spans)
+
+	for _, span := range spans {
+		assert.Equal(t, "http.circuit.recovery", span.Name())
+		assert.Equal(t, codes.Error, span.Status().Code)
+	}
+
+	seen = probes.Load()
+
+	recovered.Store(true)
+	require.Eventually(t, func() bool { return probes.Load() > seen }, time.Second, 5*time.Millisecond)
+	recorder.Reset()
+	require.Never(t, func() bool { return len(recorder.Ended()) > 0 }, 80*time.Millisecond, 5*time.Millisecond)
 }
 
 func TestRedisPubSubHealthStartsNoTrace(t *testing.T) {
@@ -157,4 +243,11 @@ func TestRedisPubSubConnectionCheckStartsNoTrace(t *testing.T) {
 
 	require.NotEmpty(t, spanNames(recorder))
 	assert.NotContains(t, spanNames(recorder), "ping")
+
+	server.Close()
+	recorder.Reset()
+
+	require.Error(t, ps.Publish(t.Context(), "topic", []byte("message")))
+	require.Equal(t, []string{"redis-publish"}, spanNames(recorder))
+	assert.Equal(t, codes.Error, recorder.Ended()[0].Status().Code)
 }

@@ -1,16 +1,20 @@
 package middleware
 
 import (
+	"context"
 	"net/http"
 	"strings"
+	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
 	gofrhttp "gofr.dev/pkg/gofr/http"
 	"gofr.dev/pkg/gofr/internal/headercarrier"
 	"gofr.dev/pkg/gofr/internal/routemark"
+	"gofr.dev/pkg/gofr/internal/untraced"
 	"gofr.dev/pkg/gofr/version"
 )
 
@@ -176,6 +180,12 @@ func Tracer(inner http.Handler) http.Handler {
 		route, templated := routeTemplate(r)
 		meta := spanMetaFor(method, route, templated)
 
+		if untraced.HealthRoute(route) || (route == "/health" && untraced.Skipped(ctx)) {
+			traceProbe(w, r.WithContext(ctx), inner, tr, meta, route)
+
+			return
+		}
+
 		// The attribute slice is passed to Start, not applied afterwards: a
 		// sampler can read attributes when deciding, so moving them after the
 		// span exists would change sampling for anyone sampling on http.route.
@@ -225,4 +235,51 @@ func Tracer(inner http.Handler) http.Handler {
 
 		inner.ServeHTTP(w, r.WithContext(ctxOut))
 	})
+}
+
+// traceProbe runs plain probes under a non-recording span so successful
+// probes create no local or downstream traces. Only a failure needs a span
+// covering the original request interval. An incoming parent always wins.
+func traceProbe(w http.ResponseWriter, r *http.Request, inner http.Handler, tr trace.Tracer, meta *spanMeta, route string) {
+	start := time.Now()
+	parent := trace.SpanContextFromContext(r.Context())
+
+	ctx, span := tr.Start(r.Context(), meta.name, meta.startOpts...)
+	defer span.End()
+
+	ctx, flag := untraced.TrackProbe(ctx, route)
+	rw := &StatusResponseWriter{ResponseWriter: w}
+	inner.ServeHTTP(rw, r.WithContext(ctx))
+
+	status := rw.Status()
+	if span.IsRecording() {
+		span.SetAttributes(attribute.Int("http.response.status_code", status))
+	}
+
+	degraded := flag != nil && flag.Load()
+	if status < http.StatusBadRequest && !degraded {
+		return
+	}
+
+	if !parent.IsValid() && !span.IsRecording() {
+		// Keep the correlation ID but no parent span ID: the initial span was
+		// never exported. Apply the configured root ratio to the failure, then
+		// add the route so the ordinary probe exclusion doesn't drop it again.
+		root := trace.NewSpanContext(trace.SpanContextConfig{TraceID: span.SpanContext().TraceID()})
+		ctx = trace.ContextWithSpanContext(context.Background(), root)
+
+		_, span = tr.Start(ctx, meta.name, trace.WithTimestamp(start), trace.WithSpanKind(trace.SpanKindServer))
+		defer span.End()
+
+		span.SetAttributes(methodKV(r.Method), attribute.String("http.route", route),
+			attribute.Int("http.response.status_code", status))
+	}
+
+	verdict := "DOWN"
+	if degraded {
+		verdict = "DEGRADED"
+	}
+
+	span.SetAttributes(attribute.String("gofr.health.status", verdict))
+	span.SetStatus(codes.Error, verdict)
 }

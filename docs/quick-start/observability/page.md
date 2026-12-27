@@ -411,6 +411,9 @@ Each HTTP request has a span named after its method and the path that was reques
 to see all requests to one route together. For a request that matches no route, which GoFr answers with 404,
 `http.route` is `<unmatched>`, the same label the RBAC span uses.
 
+For request rates, latency and error counts, use the built-in `app_http_response` histogram. Its `path` label
+groups requests by route template. Using individual URLs as metric labels creates a new series for each ID.
+
 The handler of a route runs inside a second span, `gofr-router`, of kind `SERVER`. It has the details of the
 request and the response: method, path, client address, user agent, status code and body sizes, and it is
 marked as an error when the status is 5xx. The query string is not recorded. An app without a trace exporter
@@ -463,7 +466,11 @@ LOG_LEVEL=DEBUG
 > `TRACER_RATIO=1.0` samples 100% of traces — convenient for local development so a single `curl` produces a visible trace. In production lower this (e.g. `0.05` for 5%) to keep export volume manageable.
 
 > [!NOTE]
-> Requests to `/.well-known/alive` and `/.well-known/health` are not traced, so Kubernetes probes do not fill your tracing tool. A health check that arrives with a `traceparent` header is traced as part of the caller's trace.
+> Successful plain probes to `/.well-known/alive`, `/.well-known/health` and the metrics server's `/health` stay out of traces. With tracing enabled, a failed probe or a `DEGRADED` result produces a timed error span subject to `TRACER_RATIO`. A valid incoming `traceparent` keeps the caller's sampling decision. A sampled probe includes the downstream spans recorded in that context.
+>
+> GoFr filters successful `sql.conn.reset_session` spans from its export pipeline. Failed session resets, SQL queries and row processing remain visible on sampled traces.
+>
+> GoFr's Redis clients omit individual pool dial attempts. A failed command records its error on the command span. Framework health checks keep their connection checks quiet. Application calls to `PING` and `INFO` remain traceable.
 
 #### 2. [Jaeger](https://www.jaegertracing.io/):
 
