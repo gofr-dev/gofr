@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -513,13 +514,10 @@ func setupClientAndMocks(t *testing.T, ctrl *gomock.Controller) (*Client, *testM
 		drained2:      make(chan struct{}),
 	}
 
-	client := &Client{
-		connManager:   mocks.connManager,
-		subManager:    mocks.subManager,
-		Config:        createTestConfig(),
-		logger:        logging.NewMockLogger(logging.DEBUG),
-		subscriptions: make(map[string]context.CancelFunc),
-	}
+	// Build the client through New so the happy-path tests also cover its zero-value fields.
+	client := New(createTestConfig(), logging.NewMockLogger(logging.DEBUG)).Client
+	client.connManager = mocks.connManager
+	client.subManager = mocks.subManager
 
 	setupCommonExpectations(mocks)
 
@@ -1434,6 +1432,70 @@ func TestClient_SubscribeWithHandler_Errors(t *testing.T) {
 	}
 }
 
+func TestClient_SubscribeWithHandler_ClientFromNew(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	connManager := NewMockConnectionManagerInterface(ctrl)
+	js := NewMockJetStream(ctrl)
+	cons := NewMockConsumer(ctrl)
+
+	fetched := make(chan struct{})
+	release := make(chan struct{})
+
+	connManager.EXPECT().JetStream().Return(js, nil)
+	js.EXPECT().CreateOrUpdateConsumer(gomock.Any(), "test-stream", gomock.Any()).Return(cons, nil)
+	cons.EXPECT().Fetch(1, gomock.Any()).DoAndReturn(
+		func(int, ...jetstream.FetchOpt) (jetstream.MessageBatch, error) {
+			close(fetched)
+			<-release
+
+			return nil, context.DeadlineExceeded
+		}).Times(1)
+
+	w := New(&Config{Consumer: "test-consumer", Stream: StreamConfig{Stream: "test-stream"}, MaxWait: time.Second},
+		logging.NewMockLogger(logging.DEBUG))
+	w.Client.connManager = connManager
+
+	ctx, cancel := context.WithCancel(t.Context())
+
+	// Panics with "assignment to entry in nil map" on the old code: New leaves subscriptions nil
+	// and SubscribeWithHandler writes to it (client.go, c.subscriptions[subject] = cancel).
+	err := w.Client.SubscribeWithHandler(ctx, "orders.created",
+		func(context.Context, jetstream.Msg) error { return nil })
+
+	require.NoError(t, err)
+	assert.Contains(t, w.Client.subscriptions, "orders.created")
+
+	<-fetched
+	cancel()
+	close(release)
+}
+
+func TestNATSClient_Close_CancelsHandlerSubscriptions(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	connManager := NewMockConnectionManagerInterface(ctrl)
+	subManager := NewMockSubscriptionManagerInterface(ctrl)
+
+	connManager.EXPECT().Close(gomock.Any())
+	subManager.EXPECT().Close()
+
+	w := New(createTestConfig(), logging.NewMockLogger(logging.DEBUG))
+	w.Client.connManager = connManager
+	w.Client.subManager = subManager
+
+	subCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	w.Client.subscriptions = map[string]context.CancelFunc{"orders.created": cancel}
+
+	require.NoError(t, w.Client.Close(t.Context()))
+
+	// Fails on the old code: Close never touches subscriptions, so subCtx.Err() is nil.
+	require.ErrorIs(t, subCtx.Err(), context.Canceled)
+	assert.Empty(t, w.Client.subscriptions)
+}
+
 func TestClient_StreamOperations_NotConnected(t *testing.T) {
 	tests := []struct {
 		name string
@@ -1483,4 +1545,39 @@ func TestNATSClient_CreateTopic_Migrations(t *testing.T) {
 	client := &Client{connManager: connManager, streamManager: streamManager}
 
 	require.NoError(t, client.CreateTopic(t.Context(), goFrNatsStreamName))
+}
+
+// TestClient_Query_WithoutMaxWait_ReturnsMessages runs the real nats.go fetch against an embedded JetStream
+// server, because a mocked Consumer never runs the FetchMaxWait option that rejects a zero duration.
+func TestClient_Query_WithoutMaxWait_ReturnsMessages(t *testing.T) {
+	ns, err := server.NewServer(&server.Options{Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: t.TempDir()})
+	require.NoError(t, err)
+
+	go ns.Start()
+
+	require.True(t, ns.ReadyForConnections(10*time.Second), "NATS server not ready")
+
+	defer func() { ns.Shutdown(); ns.WaitForShutdown() }()
+
+	metrics := NewMockMetrics(gomock.NewController(t))
+	metrics.EXPECT().IncrementCounter(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+
+	client := New(&Config{
+		Server:   ns.ClientURL(),
+		Stream:   StreamConfig{Stream: "orders", Subjects: []string{"orders"}},
+		Consumer: "c1",
+	}, logging.NewMockLogger(logging.FATAL))
+	client.UseMetrics(metrics)
+
+	require.NoError(t, client.Client.Connect())
+
+	defer client.Client.Close(t.Context())
+
+	require.NoError(t, client.Client.CreateStream(t.Context(), &StreamConfig{Stream: "orders", Subjects: []string{"orders"}}))
+	require.NoError(t, client.Publish(t.Context(), "orders", []byte("x")))
+
+	got, err := client.Query(t.Context(), "orders", 2*time.Second, 1)
+
+	require.NoError(t, err)
+	assert.Contains(t, string(got), "x")
 }

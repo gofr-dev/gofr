@@ -49,14 +49,16 @@ type messageHandler func(context.Context, jetstream.Msg) error
 
 // Connect establishes a connection to NATS and sets up jStream.
 func (c *Client) Connect() error {
-	c.logger.Debugf("connecting to NATS server at %v", c.Config.Server)
+	server := redactServerURL(c.Config.Server)
+
+	c.logger.Debugf("connecting to NATS server at %v", server)
 
 	if err := validateAndPrepare(c.Config, c.logger); err != nil {
 		return err
 	}
 
 	if err := c.establishConnection(); err != nil {
-		c.logger.Errorf("failed to connect to NATS server at %v: %v", c.Config.Server, err)
+		c.logger.Errorf("failed to connect to NATS server at %v: %v", server, redactServerError(err, c.Config.Server))
 
 		go c.retryConnect()
 
@@ -137,6 +139,12 @@ func (c *Client) SubscribeWithHandler(ctx context.Context, subject string, handl
 
 	// Create a new context for this subscription
 	subCtx, cancel := context.WithCancel(ctx)
+
+	// New leaves the map nil, so create it on first use (guarded by subMutex).
+	if c.subscriptions == nil {
+		c.subscriptions = make(map[string]context.CancelFunc)
+	}
+
 	c.subscriptions[subject] = cancel
 
 	go func() {
@@ -157,6 +165,16 @@ func (c *Client) cancelExistingSubscription(subject string) {
 
 // Close closes the Client.
 func (c *Client) Close(ctx context.Context) error {
+	// Stop the SubscribeWithHandler goroutines so they stop when the client closes.
+	c.subMutex.Lock()
+
+	for _, cancel := range c.subscriptions {
+		cancel()
+	}
+
+	c.subscriptions = nil
+	c.subMutex.Unlock()
+
 	c.subManager.Close()
 
 	if c.connManager != nil {

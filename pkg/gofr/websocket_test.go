@@ -18,6 +18,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"gofr.dev/pkg/gofr/config"
+	"gofr.dev/pkg/gofr/container"
+	"gofr.dev/pkg/gofr/logging"
 	"gofr.dev/pkg/gofr/testutil"
 	gofrWebsocket "gofr.dev/pkg/gofr/websocket"
 )
@@ -509,4 +512,140 @@ func testUpgradeOnPlainRouteIsIgnored(t *testing.T) {
 	assert.Equal(t, "Received: Hello, WebSocket!", string(message))
 
 	require.NoError(t, ws.Close())
+}
+
+// startReadLimitApp runs an app whose websocket handler counts its calls and returns Bind errors,
+// and returns a connected client plus the call counter.
+func startReadLimitApp(t *testing.T) (*websocket.Conn, *atomic.Int32) {
+	t.Helper()
+
+	testutil.NewServerConfigs(t)
+
+	app := New()
+
+	server := httptest.NewServer(app.httpServer.router)
+	t.Cleanup(server.Close)
+
+	var calls atomic.Int32
+
+	app.WebSocket("/ws-limit", func(ctx *Context) (any, error) {
+		calls.Add(1)
+
+		var message string
+
+		if err := ctx.Bind(&message); err != nil {
+			return nil, err
+		}
+
+		return "ok:" + message, nil
+	})
+
+	go app.Run()
+
+	time.Sleep(100 * time.Millisecond)
+
+	ws, resp, err := websocket.DefaultDialer.Dial("ws"+server.URL[len("http"):]+"/ws-limit", nil)
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		resp.Body.Close()
+		ws.Close()
+	})
+
+	return ws, &calls
+}
+
+// WS_MAX_MESSAGE_BYTES is the only thing that limits a message: unset and 0 both accept one of any size.
+func Test_WebSocket_MaxMessageBytesConfig(t *testing.T) {
+	t.Run("a limit closes an over-limit message", func(t *testing.T) {
+		t.Setenv("WS_MAX_MESSAGE_BYTES", "16")
+
+		ws, calls := startReadLimitApp(t)
+
+		require.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(strings.Repeat("a", 17))))
+
+		_, _, err := ws.ReadMessage()
+
+		var closeErr *websocket.CloseError
+
+		require.ErrorAs(t, err, &closeErr)
+		assert.Equal(t, websocket.CloseMessageTooBig, closeErr.Code)
+		assert.Equal(t, int32(1), calls.Load(), "the handler must stop after the read limit error, not re-read the connection")
+	})
+
+	for name, value := range map[string]string{"unset": "", "zero": "0"} {
+		t.Run(name+" applies no limit", func(t *testing.T) {
+			t.Setenv("WS_MAX_MESSAGE_BYTES", value)
+
+			ws, _ := startReadLimitApp(t)
+
+			body := strings.Repeat("a", 2<<20)
+
+			require.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(body)))
+
+			_, msg, err := ws.ReadMessage()
+
+			require.NoError(t, err)
+			assert.Equal(t, "ok:"+body, string(msg))
+		})
+	}
+}
+
+// Only an invalid value is reported; unset, 0 and a valid number are silent.
+func Test_readWSMaxMessageBytes(t *testing.T) {
+	tests := []struct {
+		desc     string
+		value    string
+		expected int64
+		warns    bool
+	}{
+		{desc: "unset applies no limit"},
+		{desc: "a positive value is kept", value: "2048", expected: 2048},
+		{desc: "zero applies no limit", value: "0"},
+		{desc: "whitespace is trimmed", value: " 64 ", expected: 64},
+		{desc: "a negative value is ignored with a warning", value: "-1", warns: true},
+		{desc: "a non-integer value is ignored with a warning", value: "abc", warns: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			cfg := config.NewMockConfig(map[string]string{wsMaxMessageBytesKey: tc.value})
+
+			var got int64
+
+			logs := testutil.StdoutOutputForFunc(func() {
+				got = readWSMaxMessageBytes(cfg, logging.NewMockLogger(logging.WARN))
+			})
+
+			assert.Equal(t, tc.expected, got)
+
+			if !tc.warns {
+				assert.Empty(t, logs)
+				return
+			}
+
+			assert.Contains(t, logs, wsMaxMessageBytesKey)
+			assert.NotContains(t, logs, tc.value, "the raw value must not be logged")
+		})
+	}
+}
+
+// A server that was never built, or has no limit, leaves the connection as it is.
+func TestApp_applyWebSocketReadLimit_NoServerOrNoLimit(t *testing.T) {
+	conn := &websocket.Conn{}
+
+	assert.NotPanics(t, func() {
+		(&App{}).applyWebSocketReadLimit(conn)
+		(&App{httpServer: &httpServer{}}).applyWebSocketReadLimit(conn)
+	})
+}
+
+// Old code: the terminal set in handleWebSocketError excludes ErrReadLimit and ErrCloseSent, so the loop
+// re-reads a failed connection until gorilla panics.
+func TestHandleWebSocketError_ReadLimitIsTerminal(t *testing.T) {
+	c, _ := container.NewMockContainer(t)
+	ctx := &Context{Context: t.Context(), Container: c}
+
+	assert.True(t, handleWebSocketError(ctx, "x", websocket.ErrReadLimit))
+	assert.True(t, handleWebSocketError(ctx, "x", websocket.ErrCloseSent))
 }

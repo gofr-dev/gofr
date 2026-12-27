@@ -45,6 +45,10 @@ const (
 	defaultQueryTimeout      = 30 * time.Second
 	defaultQueryMaxMessages  = int32(10)
 
+	// queryVisibilityTimeout is how long Query hides the messages it reads. It is the smallest value the SDK
+	// sends: zero is omitted by the request serializer and would leave the queue default in force.
+	queryVisibilityTimeout = int32(1)
+
 	// backendName identifies SQS in health details and query logs.
 	backendName = "SQS"
 )
@@ -428,7 +432,9 @@ func (c *Client) DeleteTopic(ctx context.Context, name string) error {
 	return nil
 }
 
-// Query retrieves multiple messages from an SQS queue.
+// Query retrieves multiple messages from an SQS queue without deleting them.
+// The messages are hidden from subscribers for about one second, and each message it returns counts as one receive
+// toward the queue's redrive maxReceiveCount, so it is not a free peek.
 // Args: [0] = limit (int32, max 10).
 func (c *Client) Query(ctx context.Context, query string, args ...any) ([]byte, error) {
 	if !c.isConnected() {
@@ -459,6 +465,7 @@ func (c *Client) Query(ctx context.Context, query string, args ...any) ([]byte, 
 		QueueUrl:            aws.String(queueURL),
 		MaxNumberOfMessages: limit,
 		WaitTimeSeconds:     defaultWaitTimeSeconds,
+		VisibilityTimeout:   queryVisibilityTimeout,
 	})
 	if err != nil {
 		return nil, err
