@@ -201,7 +201,7 @@ func Test_ClientTraceAndOperationStats(t *testing.T) {
 			mockMetrics.EXPECT().RecordHistogram(gomock.Any(), "app_scylla_stats", gomock.Any(), "hostname", "host1",
 				"keyspace", "my_keyspace")
 
-			span := client.addTrace(t.Context(), tc.method, tc.query)
+			_, span := client.addTrace(t.Context(), tc.method, tc.query)
 			require.NotNil(t, span)
 
 			// A start time one second in the past must be reflected in the recorded duration (microseconds).

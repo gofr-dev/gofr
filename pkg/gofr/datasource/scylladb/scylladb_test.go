@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/gocql/gocql"
 	"github.com/stretchr/testify/assert"
@@ -49,6 +50,9 @@ func initTest(t *testing.T) (*Client, *mockDependencies) {
 	mockSession := NewMocksession(ctrl)
 	mockQuery := NewMockquery(ctrl)
 	mockBatch := NewMockbatch(ctrl)
+
+	mockQuery.EXPECT().withContext(gomock.Any()).Return(mockQuery).AnyTimes()
+	mockBatch.EXPECT().withContext(gomock.Any()).Return(mockBatch).AnyTimes()
 	mockiter := NewMockiterator(ctrl)
 
 	config := Config{
@@ -211,6 +215,70 @@ func Test_Query(t *testing.T) {
 	}
 }
 
+func TestExecWithCtxForwardsCancellation(t *testing.T) {
+	client, mocks := initTest(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	mocks.mockLogger.EXPECT().Debug(gomock.Any())
+	mocks.mockSession.EXPECT().Query("INSERT").Return(mocks.mockQuery)
+	mocks.mockQuery.EXPECT().ExecWithCtx(gomock.Any()).DoAndReturn(func(driverCtx context.Context) error {
+		return driverCtx.Err()
+	})
+
+	require.ErrorIs(t, client.ExecWithCtx(ctx, "INSERT"), context.Canceled)
+}
+
+func TestQueryAndBatchForwardDeadline(t *testing.T) {
+	client, mocks := initTest(t)
+	deadline := time.Now().Add(time.Minute)
+
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
+
+	hasDeadline := gomock.Cond(func(driverCtx context.Context) bool {
+		got, ok := driverCtx.Deadline()
+
+		return ok && got.Equal(deadline)
+	})
+
+	mocks.mockLogger.EXPECT().Debug(gomock.Any()).Times(2)
+
+	q := NewMockquery(mocks.ctrl)
+	mocks.mockSession.EXPECT().Query("SELECT").Return(q)
+	q.EXPECT().withContext(hasDeadline).Return(mocks.mockQuery)
+	mocks.mockQuery.EXPECT().Iter().Return(mocks.mockIter)
+	mocks.mockIter.EXPECT().NumRows().Return(0)
+	mocks.mockIter.EXPECT().Close().Return(nil)
+
+	var rows []int
+
+	require.NoError(t, client.QueryWithCtx(ctx, &rows, "SELECT"))
+
+	b := NewMockbatch(mocks.ctrl)
+	client.scylla.batches[mockBatchName] = b
+	b.EXPECT().withContext(hasDeadline).Return(mocks.mockBatch)
+	mocks.mockSession.EXPECT().executeBatch(mocks.mockBatch).Return(nil)
+
+	require.NoError(t, client.ExecuteBatchWithCtx(ctx, mockBatchName))
+}
+
+func TestQueryAndBatchContexts(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
+	q := &scylladbQuery{query: &gocql.Query{}}
+	b := &scyllaBatch{batch: &gocql.Batch{}}
+	boundQuery := q.withContext(ctx).(*scylladbQuery)
+	boundBatch := b.withContext(ctx)
+
+	require.Same(t, ctx, boundQuery.query.Context())
+	require.Same(t, ctx, boundBatch.getBatch().Context())
+	cancel()
+	require.NoError(t, q.query.Context().Err())
+	require.NoError(t, b.getBatch().Context().Err())
+}
+
 func Test_Exec(t *testing.T) {
 	const query = "INSERT INTO Users (id, name) VALUES(1, 'Test')"
 
@@ -227,12 +295,12 @@ func Test_Exec(t *testing.T) {
 		{"success case", func() {
 			mockDeps.mockLogger.EXPECT().Debug(gomock.AssignableToTypeOf(&QueryLog{}))
 			mockDeps.mockSession.EXPECT().Query(query).Return(mockDeps.mockQuery).AnyTimes()
-			mockDeps.mockQuery.EXPECT().Exec().Return(nil).Times(1)
+			mockDeps.mockQuery.EXPECT().ExecWithCtx(gomock.Any()).Return(nil).Times(1)
 		}, nil},
 		{"failure case", func() {
 			mockDeps.mockLogger.EXPECT().Debug(gomock.AssignableToTypeOf(&QueryLog{}))
 			mockDeps.mockSession.EXPECT().Query(query).Return(mockDeps.mockQuery).AnyTimes()
-			mockDeps.mockQuery.EXPECT().Exec().Return(errMock).Times(1)
+			mockDeps.mockQuery.EXPECT().ExecWithCtx(gomock.Any()).Return(errMock).Times(1)
 		}, errMock},
 	}
 

@@ -1074,6 +1074,7 @@ func TestInitDBResolver(t *testing.T) {
 			require.IsType(t, tc.expType, resolver)
 
 			r := resolver.(*Resolver)
+			assert.NotNil(t, r.tracer)
 			assert.Len(t, r.replicas, tc.expCount)
 			assert.IsType(t, &RandomStrategy{}, r.strategy)
 			assert.True(t, r.isPrimaryRoute("/admin/users"))

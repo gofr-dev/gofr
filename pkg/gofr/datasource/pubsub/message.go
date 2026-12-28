@@ -6,6 +6,8 @@ import (
 	"errors"
 	"reflect"
 	"strconv"
+
+	"go.opentelemetry.io/otel/trace"
 )
 
 var errNotPointer = errors.New("input should be a pointer to a variable")
@@ -33,6 +35,23 @@ func NewMessage(ctx context.Context) *Message {
 
 func (m *Message) Context() context.Context {
 	return m.ctx
+}
+
+// WithSpan returns a shallow copy carrying the receive span. Keep the broker
+// callback's values and cancellation lifetime when handing off to the handler.
+func (m *Message) WithSpan(span trace.Span) *Message {
+	if m == nil || span == nil || !span.SpanContext().IsValid() {
+		return m
+	}
+
+	delivered := *m
+	if delivered.ctx == nil {
+		delivered.ctx = context.Background()
+	}
+
+	delivered.ctx = trace.ContextWithSpan(delivered.ctx, span)
+
+	return &delivered
 }
 
 func (m *Message) Param(p string) string {
