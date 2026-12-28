@@ -117,6 +117,11 @@ same flag masks the message body in the debug log of each message published or r
 REDIS_REDACT_ARGS=true
 ```
 
+Passwords are always masked in the debug log, whatever `REDIS_REDACT_ARGS` says: the password GoFr's client sends on
+each new connection (`HELLO ... AUTH` and `AUTH`), and those in `CONFIG SET requirepass`/`masterauth`,
+`ACL SETUSER` password rules and `MIGRATE ... AUTH`/`AUTH2`. Only the password is replaced, so the username stays
+visible. Trace spans already show these as `<redacted>`.
+
 ## Example `.env` File
 
 ```env

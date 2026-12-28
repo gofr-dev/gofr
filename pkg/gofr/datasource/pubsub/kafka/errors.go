@@ -20,4 +20,5 @@ var (
 	errNotController               = errors.New("not a controller")
 	errUnreachable                 = errors.New("unreachable")
 	errClientClosed                = errors.New("kafka client is closed")
+	errInvalidReaderConfig         = errors.New("invalid kafka reader config")
 )

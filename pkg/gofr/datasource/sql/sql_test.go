@@ -1540,6 +1540,15 @@ func TestNewSQL_TLSRegistrationFailure(t *testing.T) {
 			},
 			expLogs: []string{"failed to register MySQL TLS config"},
 		},
+		{
+			desc: "empty host name is warned about before tls failure",
+			configs: map[string]string{
+				"DB_DIALECT":  dialectMysql,
+				"DB_SSL_MODE": sslModeVerifyFull,
+			},
+			expLogs: []string{"DB_HOST is not set, connecting to the mysql database on the local machine",
+				"failed to register MySQL TLS config"},
+		},
 	}
 
 	for _, tc := range tests {
@@ -1548,9 +1557,16 @@ func TestNewSQL_TLSRegistrationFailure(t *testing.T) {
 
 			var db *DB
 
-			logs := testutil.StderrOutputForFunc(func() {
-				db = NewSQL(config.NewMockConfig(tc.configs), logging.NewMockLogger(logging.DEBUG), NewMockMetrics(gomock.NewController(t)))
+			var errLogs string
+
+			infoLogs := testutil.StdoutOutputForFunc(func() {
+				errLogs = testutil.StderrOutputForFunc(func() {
+					db = NewSQL(config.NewMockConfig(tc.configs), logging.NewMockLogger(logging.DEBUG),
+						NewMockMetrics(gomock.NewController(t)))
+				})
 			})
+
+			logs := infoLogs + errLogs
 
 			assert.Nil(t, db)
 
@@ -1561,20 +1577,18 @@ func TestNewSQL_TLSRegistrationFailure(t *testing.T) {
 	}
 }
 
-// TestNewSQL_EmptyHostReturnsNil pins #4576: a networked dialect with no DB_HOST must not
-// build a DSN or open a pool. Without the early return, mysql dials ':3306' on the local
-// machine and postgres resolves a host named 'port=5432', and NewSQL returns a non-nil *DB
-// whose retry loop keeps trying.
-func TestNewSQL_EmptyHostReturnsNil(t *testing.T) {
+// TestNewSQL_EmptyHostConnectsLocally pins the v1.65.0 behavior restored after #4679: a
+// networked dialect with no DB_HOST still builds its DSN and opens a pool against the local
+// machine, and the only startup signal is a WARN. DB_PORT points at a closed port so the
+// test never reaches a real local database.
+func TestNewSQL_EmptyHostConnectsLocally(t *testing.T) {
 	for _, dialect := range []string{dialectMysql, dialectPostgres, cockroachDB, supabaseDialect} {
 		t.Run(dialect, func(t *testing.T) {
-			configs := map[string]string{"DB_DIALECT": dialect, "DB_USER": "gofr", "DB_NAME": "gofr"}
-			if dialect == dialectMysql {
-				// With TLS verification on, the empty host must stop NewSQL before TLS setup runs.
-				t.Setenv("DB_TLS_CA_CERT", t.TempDir()+"/missing-ca.pem")
+			configs := map[string]string{"DB_DIALECT": dialect, "DB_USER": "gofr", "DB_NAME": "gofr", "DB_PORT": "1"}
 
-				configs["DB_SSL_MODE"] = sslModeVerifyFull
-			}
+			// The returned pool pushes its stats in the background until Close.
+			mockMetrics := NewMockMetrics(gomock.NewController(t))
+			mockMetrics.EXPECT().SetGauge(gomock.Any(), gomock.Any()).AnyTimes()
 
 			var db *DB
 
@@ -1582,16 +1596,73 @@ func TestNewSQL_EmptyHostReturnsNil(t *testing.T) {
 
 			infoLogs := testutil.StdoutOutputForFunc(func() {
 				errLogs = testutil.StderrOutputForFunc(func() {
-					db = NewSQL(config.NewMockConfig(configs), logging.NewMockLogger(logging.DEBUG),
-						NewMockMetrics(gomock.NewController(t)))
+					db = NewSQL(config.NewMockConfig(configs), logging.NewMockLogger(logging.DEBUG), mockMetrics)
 				})
 			})
 
-			assert.Nil(t, db)
-			assert.Contains(t, errLogs, "connection to "+dialect+" failed: host name is empty.")
-			assert.NotContains(t, errLogs, "failed to register MySQL TLS config")
-			assert.NotContains(t, infoLogs, "generating database connection string")
-			assert.NotContains(t, infoLogs, "connecting to")
+			require.NotNil(t, db)
+			t.Cleanup(func() { _ = db.Close() })
+
+			assert.Empty(t, db.config.HostName, "an empty DB_HOST must not be rewritten")
+			assert.Contains(t, infoLogs, "DB_HOST is not set, connecting to the "+dialect+" database on the local machine")
+			assert.NotContains(t, errLogs, "connection to "+dialect+" failed")
+			assert.Contains(t, infoLogs, "generating database connection string")
+		})
+	}
+}
+
+// TestGetDBConnectionString_EmptyHost pins the DSN for an empty host to the bytes v1.65.0
+// built (taken from tag v1.65.0). Writing "localhost" instead would change how the drivers
+// resolve the address, for example trying IPv6 first.
+func TestGetDBConnectionString_EmptyHost(t *testing.T) {
+	tests := []struct {
+		desc string
+		cfg  DBConfig
+		want string
+	}{
+		{
+			desc: "mysql",
+			cfg:  DBConfig{Dialect: dialectMysql, User: "root", Password: "pw", Port: "3306", Database: "test"},
+			want: "root:pw@tcp(:3306)/test?charset=utf8&parseTime=True&loc=Local&interpolateParams=true",
+		},
+		{
+			desc: "mysql with connect timeout",
+			cfg: DBConfig{Dialect: dialectMysql, User: "root", Password: "pw", Port: "3306", Database: "test",
+				connectTimeout: 5},
+			want: "root:pw@tcp(:3306)/test?charset=utf8&parseTime=True&loc=Local&interpolateParams=true&timeout=5s",
+		},
+		{
+			desc: "postgres",
+			cfg: DBConfig{Dialect: dialectPostgres, User: "postgres", Password: "pw", Port: "5432", Database: "test",
+				SSLMode: "disable"},
+			want: "host='' port=5432 user=postgres password=pw dbname=test sslmode=disable",
+		},
+		{
+			desc: "postgres with connect timeout",
+			cfg: DBConfig{Dialect: dialectPostgres, User: "postgres", Password: "pw", Port: "5432", Database: "test",
+				SSLMode: "disable", connectTimeout: 5},
+			want: "host='' port=5432 user=postgres password=pw dbname=test sslmode=disable connect_timeout=5",
+		},
+		{
+			desc: "cockroachdb",
+			cfg: DBConfig{Dialect: cockroachDB, User: "root", Port: "26257", Database: "defaultdb",
+				SSLMode: "disable"},
+			want: "host='' port=26257 user=root password='' dbname=defaultdb sslmode=disable",
+		},
+		{
+			desc: "supabase without project ref",
+			cfg: DBConfig{Dialect: supabaseDialect, User: "postgres", Password: "pw", Port: "5432", Database: "postgres",
+				SSLMode: "require"},
+			want: "host='' port=5432 user=postgres password=pw dbname=postgres sslmode=require",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			got, err := getDBConnectionString(&tc.cfg)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
 		})
 	}
 }

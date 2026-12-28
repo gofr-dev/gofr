@@ -2,13 +2,17 @@ package kafka
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/segmentio/kafka-go"
+	"github.com/segmentio/kafka-go/sasl/plain"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -506,6 +510,95 @@ func TestKafkaClient_getNewReader(t *testing.T) {
 	reader := k.getNewReader("test")
 
 	assert.NotNil(t, reader)
+}
+
+func TestKafkaClient_createReader_UsesClientDialer(t *testing.T) {
+	k := &kafkaClient{
+		dialer: &kafka.Dialer{
+			Timeout:       time.Second,
+			SASLMechanism: plain.Mechanism{Username: "u", Password: "p"},
+			TLS:           &tls.Config{MinVersion: tls.VersionTLS12},
+		},
+		config: Config{Brokers: []string{"localhost:9092"}},
+	}
+
+	reader, err := k.createReader("orders", 5)
+	require.NoError(t, err)
+
+	defer reader.Close()
+
+	got := reader.Config().Dialer
+
+	assert.Same(t, k.dialer, got)
+	assert.NotNil(t, got.SASLMechanism)
+	assert.NotNil(t, got.TLS)
+}
+
+func TestKafkaClient_createReader_UsesDialerAfterReconnect(t *testing.T) {
+	first := &kafka.Dialer{Timeout: time.Second}
+	second := &kafka.Dialer{Timeout: 2 * time.Second}
+
+	k := &kafkaClient{
+		dialer: first,
+		config: Config{Brokers: []string{"localhost:9092"}},
+	}
+
+	r1, err := k.createReader("orders", 0)
+	require.NoError(t, err)
+
+	defer r1.Close()
+
+	// reconnectAdminLocked swaps the dialer under connMu.
+	k.connMu.Lock()
+	k.dialer = second
+	k.connMu.Unlock()
+
+	r2, err := k.createReader("orders", 0)
+	require.NoError(t, err)
+
+	defer r2.Close()
+
+	assert.Same(t, first, r1.Config().Dialer)
+	assert.Same(t, second, r2.Config().Dialer)
+}
+
+// TestKafkaClient_createReader_ConcurrentDialerSwap_NoRace runs createReader while
+// the dialer is swapped under connMu, as a reconnect does; -race fails if
+// createReader reads k.dialer without the lock.
+func TestKafkaClient_createReader_ConcurrentDialerSwap_NoRace(t *testing.T) {
+	k := &kafkaClient{
+		dialer: &kafka.Dialer{Timeout: time.Second},
+		config: Config{Brokers: []string{"localhost:9092"}},
+	}
+
+	const iters = 100
+
+	var wg sync.WaitGroup
+
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+
+		for i := 0; i < iters; i++ {
+			r, err := k.createReader("orders", 0)
+			if assert.NoError(t, err) {
+				_ = r.Close()
+			}
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+
+		for i := 0; i < iters; i++ {
+			k.connMu.Lock()
+			k.dialer = &kafka.Dialer{Timeout: time.Duration(i+1) * time.Second}
+			k.connMu.Unlock()
+		}
+	}()
+
+	wg.Wait()
 }
 
 func TestNewKafkaClient(t *testing.T) {
@@ -1058,4 +1151,111 @@ func TestKafkaClient_GetReadContext(t *testing.T) {
 
 		assert.NoError(t, parent.Err(), "cancel must not cancel the caller's context")
 	})
+}
+
+// New must not check the offset: an app that only publishes never uses it.
+func TestNew_UnsupportedOffsetIsNotReported(t *testing.T) {
+	conf := &Config{
+		Brokers:         []string{"127.0.0.1:1"},
+		ConsumerGroupID: "consumer",
+		BatchBytes:      1,
+		BatchSize:       1,
+		BatchTimeout:    1,
+		OffSet:          10,
+	}
+
+	var client *kafkaClient
+
+	logs := testutil.StderrOutputForFunc(func() {
+		client = New(conf, logging.NewMockLogger(logging.ERROR), NewMockMetrics(gomock.NewController(t)))
+	})
+
+	require.NotNil(t, client)
+	t.Cleanup(func() { _ = client.Close() })
+
+	assert.Equal(t, 10, client.config.OffSet)
+	assert.NotContains(t, logs, "PUBSUB_OFFSET")
+}
+
+func TestKafkaClient_ReaderFor_UnsupportedOffsetFallsBackToLatest(t *testing.T) {
+	testCases := []struct {
+		offset    int
+		want      int
+		expErrors int
+	}{
+		{offset: 10, want: -1, expErrors: 1},
+		{offset: 1, want: -1, expErrors: 1},
+		{offset: -3, want: -1, expErrors: 1},
+		{offset: 0, want: 0},
+		{offset: -1, want: -1},
+		{offset: -2, want: -2},
+	}
+
+	for _, tc := range testCases {
+		t.Run(strconv.Itoa(tc.offset), func(t *testing.T) {
+			var (
+				k                   *kafkaClient
+				firstErr, secondErr error
+			)
+
+			logs := testutil.StderrOutputForFunc(func() {
+				k = &kafkaClient{
+					dialer: &kafka.Dialer{},
+					logger: logging.NewMockLogger(logging.ERROR),
+					config: Config{ConsumerGroupID: "consumer", Brokers: []string{"127.0.0.1:1"}, OffSet: tc.offset},
+				}
+
+				// Two topics build two readers, and the error is still logged only once per client.
+				_, firstErr = k.readerFor("first")
+				_, secondErr = k.readerFor("second")
+			})
+
+			readers := k.snapshotReaders()
+
+			t.Cleanup(func() {
+				for _, r := range readers {
+					_ = r.Close()
+				}
+			})
+
+			require.NoError(t, firstErr)
+			require.NoError(t, secondErr)
+			assert.Len(t, readers, 2)
+			assert.Equal(t, tc.want, k.config.OffSet)
+			assert.Equal(t, tc.expErrors, strings.Count(logs, "unsupported PUBSUB_OFFSET"), "logs: %s", logs)
+		})
+	}
+}
+
+func TestKafkaClient_Subscribe_ReaderBuildErrorReturnsError(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	mockMetrics := NewMockMetrics(ctrl)
+	mockConnection := NewMockConnection(ctrl)
+
+	k := &kafkaClient{
+		dialer: &kafka.Dialer{},
+		conn:   &multiConn{conns: []Connection{mockConnection}},
+		logger: logging.NewMockLogger(logging.ERROR),
+		// No brokers: kafka.New rejects that, so it is set directly to make kafka-go panic in NewReader.
+		config:  Config{ConsumerGroupID: "consumer"},
+		metrics: mockMetrics,
+	}
+
+	mockConnection.EXPECT().Controller().Return(kafka.Broker{}, nil)
+	mockMetrics.EXPECT().IncrementCounter(gomock.Any(), "app_pubsub_subscribe_total_count", "topic", "test",
+		"consumer_group", gomock.Any())
+
+	var err error
+
+	assert.NotPanics(t, func() {
+		_, err = k.Subscribe(t.Context(), "test")
+	})
+
+	require.ErrorIs(t, err, errInvalidReaderConfig)
+	assert.True(t, k.mu.TryLock(), "reader map lock must be released")
+
+	k.mu.Unlock()
+
+	assert.Nil(t, k.reader["test"])
 }

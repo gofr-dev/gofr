@@ -99,12 +99,15 @@ func (am arangoMigrator) getAppliedMigrations(c *container.Container) (map[int64
 	return applied, nil
 }
 
-func (am arangoMigrator) beginTransaction(c *container.Container) transactionData {
-	data := am.migrator.beginTransaction(c)
+func (am arangoMigrator) beginTransaction(c *container.Container) (transactionData, error) {
+	data, err := am.migrator.beginTransaction(c)
+	if err != nil {
+		return transactionData{}, err
+	}
 
 	c.Debug("ArangoDB migrator begin successfully")
 
-	return data
+	return data, nil
 }
 
 func (am arangoMigrator) commitMigration(c *container.Container, data *transactionData) error {

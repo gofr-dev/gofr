@@ -65,6 +65,7 @@ func createEmployeeTable() migration.Migrate {
 
 `migration.Datasource` contains the supported datasources, i.e., Redis and SQL (MySQL and PostgreSQL).
 All migrations run within a transaction.
+If that transaction cannot be opened, for example because the database connection was reset, the migration is not run, any transaction already opened for another datasource is rolled back, and the application exits with a fatal error, the same as when a migration returns an error.
 
 For MySQL, use `IF EXISTS` and `IF NOT EXISTS` in DDL commands because MySQL implicitly commits these statements.
 
@@ -225,6 +226,7 @@ When running multiple instances of your application (e.g., in Kubernetes or Dock
 - Uses `SETNX` with TTL
 - Lock TTL: 15 seconds  
 - Heartbeat: Refreshes every 5 seconds for long migrations
+- When a migration fails, the lock is released before the application exits, so the next start does not wait for it to expire. Only a lock this instance owns is released.
 
 **Retry Behavior:**
 - Max retries: Indefinite (pods wait until migration is complete)
@@ -295,6 +297,8 @@ Migration records are stored in **gofr_migrations** table which has the followin
 **REDIS**
 
 Migration records are stored and maintained in a Redis Hash named **gofr_migrations** where key is the version and value contains other details in JSON format.
+
+The Redis commands in a migration are queued and sent together in one MULTI/EXEC when the migration's UP returns without an error (if UP returns an error, the queued commands are discarded). Redis does not roll back a transaction: if one command fails when it runs (for example WRONGTYPE), the other commands are still applied. For a migration that uses only Redis, GoFr records it in **gofr_migrations** only when every command succeeded, so a failed migration runs again on the next start. Write Redis migrations so that running them twice is safe.
 
 Example :
 

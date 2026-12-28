@@ -103,6 +103,8 @@ a request that looks correct can bind nothing.
     a `*multipart.FileHeader` must be opened and read inside the handler, not in a goroutine that outlives it.
   - A `file.Zip` field is unzipped in memory. Each file in it must be at most 100 MB uncompressed, and all of its
     files together at most 1 GB; a larger archive makes `Bind` return an error with status `413`.
+  - A comma-separated value such as `1,2,3` binds to a slice or array field (`[]int`, `[]*int`, `[3]string`); each element
+    gets its own value. A repeated key binds only its first value, and an element cannot contain a comma.
   - JSON objects in form fields can bind to structs. A numeric value such as `2` or `2.5` can bind to a `float32` or `float64` field.
     For example, set the value of the `item` form field to `{"Price":2}`.
     The value `2` binds to `Item.Price`.
