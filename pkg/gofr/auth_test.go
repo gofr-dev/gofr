@@ -3,6 +3,7 @@ package gofr
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -120,6 +121,51 @@ func TestEnableBasicAuth_EmptyCredentialsFailClosed(t *testing.T) {
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
 			req.SetBasicAuth(tc.user, tc.pass)
+
+			rec := httptest.NewRecorder()
+
+			a.httpServer.router.ServeHTTP(rec, req)
+
+			assert.Equal(t, tc.wantStatus, rec.Code, "TEST[%d], Failed.\n%s", i, tc.desc)
+		})
+	}
+}
+
+func TestEnableAPIKeyAuth_EmptyKeys(t *testing.T) {
+	tests := []struct {
+		desc       string
+		keys       []string
+		apiKey     string
+		wantLog    bool
+		wantStatus int
+	}{
+		{desc: "unset config key rejects every request", keys: []string{""}, wantLog: true, wantStatus: http.StatusUnauthorized},
+		{desc: "trailing comma keeps the real key working", keys: strings.Split("real-key,", ","), apiKey: "real-key",
+			wantLog: true, wantStatus: http.StatusOK},
+		{desc: "trailing comma rejects a wrong key", keys: strings.Split("real-key,", ","), apiKey: "wrong-key",
+			wantLog: true, wantStatus: http.StatusUnauthorized},
+		{desc: "no empty key logs nothing", keys: []string{"real-key"}, apiKey: "real-key", wantStatus: http.StatusOK},
+	}
+
+	for i, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			var a *App
+
+			logs := testutil.StdoutOutputForFunc(func() {
+				a = newAuthTestApp(t)
+				a.EnableAPIKeyAuth(tc.keys...)
+			})
+
+			if tc.wantLog {
+				assert.Contains(t, logs, errEmptyAPIKey.Error(), "TEST[%d], Failed.\n%s", i, tc.desc)
+			} else {
+				assert.NotContains(t, logs, errEmptyAPIKey.Error(), "TEST[%d], Failed.\n%s", i, tc.desc)
+			}
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
+			if tc.apiKey != "" {
+				req.Header.Set("X-Api-Key", tc.apiKey)
+			}
 
 			rec := httptest.NewRecorder()
 

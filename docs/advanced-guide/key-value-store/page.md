@@ -100,6 +100,10 @@ using `app.AddKVStore()` method, and user's can use NATS-KV across application w
 User's can easily inject a driver that supports this interface, this provides usability without
 compromising the extensibility to use multiple databases.
 
+The NATS-KV `Server` may carry credentials in the URL (for example `nats://user:password@host:4222`). In logs and in
+the health check details GoFr shows the URL with the password replaced by `REDACTED` (`nats://user:REDACTED@host:4222`).
+A token (`nats://token@host:4222`) is hidden whole (`nats://REDACTED@host:4222`), and so is any query string.
+
 Import the gofr's external driver for NATS-KV:
 
 ```go

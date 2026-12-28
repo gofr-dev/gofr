@@ -424,29 +424,26 @@ func TestCircuitBreaker_AllowRequest_StateOpen_WithinTimeout(t *testing.T) {
 	cb := newCircuitBreaker(3, 50*time.Millisecond)
 
 	// Set state to open
-	openState := circuitStateOpen
-	cb.state.Store(&openState)
+	cb.state.Store(int32(circuitStateOpen))
 
 	// Record a failure to set lastFailure
-	now := time.Now()
-	cb.lastFailure.Store(&now)
+	cb.lastFailure.Store(time.Now().UnixNano())
 
 	// Should not allow request (within timeout)
 	result := cb.allowRequest()
 
 	assert.False(t, result)
-	assert.Equal(t, circuitStateOpen, *cb.state.Load())
+	assert.Equal(t, circuitStateOpen, cb.currentState())
 }
 
-func TestCircuitBreaker_AllowRequest_StateOpen_NilLastFailure(t *testing.T) {
+func TestCircuitBreaker_AllowRequest_StateOpen_NoLastFailure(t *testing.T) {
 	cb := newCircuitBreaker(3, 50*time.Millisecond)
 
 	// Set state to open but no last failure
-	openState := circuitStateOpen
-	cb.state.Store(&openState)
-	cb.lastFailure.Store(nil)
+	cb.state.Store(int32(circuitStateOpen))
+	cb.lastFailure.Store(0)
 
-	// Should allow request when lastFailure is nil
+	// Should allow request when no failure is recorded
 	result := cb.allowRequest()
 
 	assert.True(t, result)
@@ -457,13 +454,13 @@ func TestCircuitBreaker_RecordFailure_OpensCircuit(t *testing.T) {
 
 	// Record failures up to threshold
 	cb.recordFailure() // 1
-	assert.Equal(t, circuitStateClosed, *cb.state.Load())
+	assert.Equal(t, circuitStateClosed, cb.currentState())
 
 	cb.recordFailure() // 2
-	assert.Equal(t, circuitStateClosed, *cb.state.Load())
+	assert.Equal(t, circuitStateClosed, cb.currentState())
 
 	cb.recordFailure() // 3 - should open circuit
-	assert.Equal(t, circuitStateOpen, *cb.state.Load())
+	assert.Equal(t, circuitStateOpen, cb.currentState())
 	assert.Equal(t, int32(3), cb.failures.Load())
 }
 
@@ -476,19 +473,17 @@ func TestCircuitBreaker_RecordFailure_LastFailureUpdated(t *testing.T) {
 
 	after := time.Now()
 
-	lastFailurePtr := cb.lastFailure.Load()
-	require.NotNil(t, lastFailurePtr)
+	lastFailure := cb.lastFailure.Load()
 
-	assert.True(t, lastFailurePtr.After(before) || lastFailurePtr.Equal(before))
-	assert.True(t, lastFailurePtr.Before(after) || lastFailurePtr.Equal(after))
+	assert.GreaterOrEqual(t, lastFailure, before.UnixNano())
+	assert.LessOrEqual(t, lastFailure, after.UnixNano())
 }
 
 func TestCircuitBreaker_AllowRequest_HalfOpenState(t *testing.T) {
 	cb := newCircuitBreaker(3, 50*time.Millisecond)
 
 	// Set state to half-open
-	halfOpenState := circuitStateHalfOpen
-	cb.state.Store(&halfOpenState)
+	cb.state.Store(int32(circuitStateHalfOpen))
 
 	// Should allow request in half-open state
 	result := cb.allowRequest()
@@ -508,8 +503,8 @@ func TestCircuitBreaker_RecordSuccess_ResetsCircuit(t *testing.T) {
 
 	// Should reset everything
 	assert.Equal(t, int32(0), cb.failures.Load())
-	assert.Nil(t, cb.lastFailure.Load())
-	assert.Equal(t, circuitStateClosed, *cb.state.Load())
+	assert.Zero(t, cb.lastFailure.Load())
+	assert.Equal(t, circuitStateClosed, cb.currentState())
 }
 
 func TestCircuitBreaker_AllowRequest_StateOpen_AfterTimeout(t *testing.T) {
@@ -521,55 +516,55 @@ func TestCircuitBreaker_AllowRequest_StateOpen_AfterTimeout(t *testing.T) {
 	cb.recordFailure()
 
 	// Verify it's open
-	assert.Equal(t, circuitStateOpen, *cb.state.Load())
-
-	// Capture the CURRENT state pointer (the one set by recordFailure)
-	currentStatePtr := cb.state.Load()
+	assert.Equal(t, circuitStateOpen, cb.currentState())
 
 	// Simulate timeout by setting lastFailure in the past
-	pastTime := time.Now().Add(-50 * time.Millisecond)
-	cb.lastFailure.Store(&pastTime)
+	cb.lastFailure.Store(time.Now().Add(-50 * time.Millisecond).UnixNano())
 
-	// Timeout has passed - CompareAndSwap will work because we're using the same pointer
-	halfOpenState := circuitStateHalfOpen
-	swapped := cb.state.CompareAndSwap(currentStatePtr, &halfOpenState)
-	assert.True(t, swapped)
-
-	// Now verify allowRequest works correctly
+	// allowRequest itself must move the breaker from open to half-open (#4726).
 	result := cb.allowRequest()
 	assert.True(t, result)
-	assert.Equal(t, circuitStateHalfOpen, *cb.state.Load())
+	assert.Equal(t, circuitStateHalfOpen, cb.currentState())
+}
+
+func TestCircuitBreaker_HalfOpen_FailedTrialReopens(t *testing.T) {
+	cb := newCircuitBreaker(2, 30*time.Millisecond)
+
+	cb.recordFailure()
+	cb.recordFailure()
+
+	cb.lastFailure.Store(time.Now().Add(-50 * time.Millisecond).UnixNano())
+
+	require.True(t, cb.allowRequest())
+	require.Equal(t, circuitStateHalfOpen, cb.currentState())
+
+	// The trial request fails: the breaker opens again and blocks until the next timeout.
+	cb.recordFailure()
+	assert.Equal(t, circuitStateOpen, cb.currentState())
+	assert.False(t, cb.allowRequest())
 }
 
 func TestCircuitBreaker_StateTransitions(t *testing.T) {
 	cb := newCircuitBreaker(2, 30*time.Millisecond)
 
 	// Start closed
-	assert.Equal(t, circuitStateClosed, *cb.state.Load())
+	assert.Equal(t, circuitStateClosed, cb.currentState())
 
 	// Record failures to open
 	cb.recordFailure()
 	cb.recordFailure()
-	assert.Equal(t, circuitStateOpen, *cb.state.Load())
-
-	// Capture current state pointer
-	currentStatePtr := cb.state.Load()
+	assert.Equal(t, circuitStateOpen, cb.currentState())
 
 	// Simulate timeout by setting lastFailure in the past
-	pastTime := time.Now().Add(-50 * time.Millisecond)
-	cb.lastFailure.Store(&pastTime)
+	cb.lastFailure.Store(time.Now().Add(-50 * time.Millisecond).UnixNano())
 
-	// Manually transition to half-open using the captured pointer
-	halfOpenState := circuitStateHalfOpen
-	swapped := cb.state.CompareAndSwap(currentStatePtr, &halfOpenState)
-	assert.True(t, swapped)
-
-	// Verify state changed
-	assert.Equal(t, circuitStateHalfOpen, *cb.state.Load())
+	// The first request after the timeout moves the breaker to half-open
+	assert.True(t, cb.allowRequest())
+	assert.Equal(t, circuitStateHalfOpen, cb.currentState())
 
 	// Record success to close
 	cb.recordSuccess()
-	assert.Equal(t, circuitStateClosed, *cb.state.Load())
+	assert.Equal(t, circuitStateClosed, cb.currentState())
 }
 
 func TestCircuitBreaker_AllowRequest_ClosedState(t *testing.T) {
@@ -579,7 +574,7 @@ func TestCircuitBreaker_AllowRequest_ClosedState(t *testing.T) {
 	result := cb.allowRequest()
 
 	assert.True(t, result)
-	assert.Equal(t, circuitStateClosed, *cb.state.Load())
+	assert.Equal(t, circuitStateClosed, cb.currentState())
 }
 
 func TestCircuitBreaker_MultipleFailuresUnderThreshold(t *testing.T) {
@@ -591,7 +586,7 @@ func TestCircuitBreaker_MultipleFailuresUnderThreshold(t *testing.T) {
 	cb.recordFailure()
 
 	// Should still be closed
-	assert.Equal(t, circuitStateClosed, *cb.state.Load())
+	assert.Equal(t, circuitStateClosed, cb.currentState())
 	assert.Equal(t, int32(3), cb.failures.Load())
 }
 
@@ -604,7 +599,7 @@ func TestNewCircuitBreaker(t *testing.T) {
 	require.NotNil(t, cb)
 	assert.Equal(t, maxFailures, cb.maxFailures)
 	assert.Equal(t, timeout, cb.timeout)
-	assert.Equal(t, circuitStateClosed, *cb.state.Load())
+	assert.Equal(t, circuitStateClosed, cb.currentState())
 	assert.Equal(t, int32(0), cb.failures.Load())
 }
 
@@ -629,7 +624,7 @@ func TestCircuitBreaker_ConcurrentFailures(t *testing.T) {
 	// Verify failures were recorded
 	failures := cb.failures.Load()
 	assert.Equal(t, int32(5), failures)
-	assert.Equal(t, circuitStateClosed, *cb.state.Load())
+	assert.Equal(t, circuitStateClosed, cb.currentState())
 }
 
 func TestConnectReplicas_EmptyConfig(t *testing.T) {
@@ -1028,10 +1023,12 @@ func TestResolverProvider_Connect(t *testing.T) {
 
 func TestInitDBResolver(t *testing.T) {
 	tests := []struct {
-		desc     string
-		cfg      Config
-		expType  any
-		expCount int
+		desc           string
+		cfg            Config
+		expType        any
+		expCount       int
+		expMaxFailures int32
+		expTimeout     time.Duration
 	}{
 		{
 			desc: "resolver with replica replaces primary SQL",
@@ -1041,8 +1038,28 @@ func TestInitDBResolver(t *testing.T) {
 				PrimaryRoutes: []string{"/admin/*"},
 				Replicas:      []ReplicaCredential{{Host: "localhost:3307", User: "user", Password: "pass"}},
 			},
-			expType:  &Resolver{},
-			expCount: 1,
+			expType:        &Resolver{},
+			expCount:       1,
+			expMaxFailures: defaultMaxFailures,
+			expTimeout:     defaultTimeoutSec * time.Second,
+		},
+		{
+			desc: "MaxFailures and TimeoutSec reach every replica circuit breaker",
+			cfg: Config{
+				Strategy:      StrategyRandom,
+				ReadFallback:  true,
+				MaxFailures:   1,
+				TimeoutSec:    5,
+				PrimaryRoutes: []string{"/admin/*"},
+				Replicas: []ReplicaCredential{
+					{Host: "localhost:3307", User: "user", Password: "pass"},
+					{Host: "localhost:3308", User: "user", Password: "pass"},
+				},
+			},
+			expType:        &Resolver{},
+			expCount:       2,
+			expMaxFailures: 1,
+			expTimeout:     5 * time.Second,
 		},
 	}
 
@@ -1060,6 +1077,11 @@ func TestInitDBResolver(t *testing.T) {
 			assert.Len(t, r.replicas, tc.expCount)
 			assert.IsType(t, &RandomStrategy{}, r.strategy)
 			assert.True(t, r.isPrimaryRoute("/admin/users"))
+
+			for i, replica := range r.replicas {
+				assert.Equal(t, tc.expMaxFailures, replica.breaker.maxFailures, "replica %d maxFailures", i)
+				assert.Equal(t, tc.expTimeout, replica.breaker.timeout, "replica %d timeout", i)
+			}
 		})
 	}
 }

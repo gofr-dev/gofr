@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/surrealdb/surrealdb.go/pkg/models"
 )
 
@@ -86,6 +87,62 @@ func Test_isAdministrativeOperation(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.desc, func(t *testing.T) {
 			assert.Equal(t, tc.want, isAdministrativeOperation(tc.query))
+		})
+	}
+}
+
+func Test_nameStatement(t *testing.T) {
+	tests := []struct {
+		desc    string
+		input   string
+		want    string
+		wantErr bool
+	}{
+		{desc: "plain name", input: "ns", want: "`ns`"},
+		{desc: "hyphen", input: "tenant-1", want: "`tenant-1`"},
+		{desc: "reserved word", input: "select", want: "`select`"},
+		{desc: "semicolon and spaces", input: "a; b", want: "`a; b`"},
+		{desc: "surrounding spaces dropped", input: "  ns\t", want: "`ns`"},
+		{desc: "inner spaces kept", input: " a b ", want: "`a b`"},
+		{desc: "angle brackets unwrapped", input: "⟨tenant-1⟩", want: "`tenant-1`"},
+		{desc: "angle brackets with surrounding spaces", input: " ⟨ns⟩ ", want: "`ns`"},
+		{desc: "spaces inside angle brackets kept", input: "⟨ ns ⟩", want: "` ns `"},
+		{desc: "opening angle bracket only", input: "⟨ns", want: "`⟨ns`"},
+		{desc: "closing angle bracket only", input: "ns⟩", want: "`ns⟩`"},
+		{desc: "backticks unwrapped", input: " `tenant-1` ", want: "`tenant-1`"},
+		{desc: "IF NOT EXISTS stays outside the quotes", input: "IF NOT EXISTS tenant-1", want: "IF NOT EXISTS `tenant-1`"},
+		{desc: "keywords in any case, with extra spaces", input: " if  not exists  ns", want: "if  not exists `ns`"},
+		{desc: "OVERWRITE before a quoted name", input: "OVERWRITE ⟨ns⟩", want: "OVERWRITE `ns`"},
+		{desc: "keyword only as a prefix of the name", input: "overwrite-1", want: "`overwrite-1`"},
+		{desc: "quoted name that is a keyword", input: "`OVERWRITE`", want: "`OVERWRITE`"},
+		{desc: "second statement after the keywords", input: "OVERWRITE a; REMOVE DATABASE b", want: "OVERWRITE `a; REMOVE DATABASE b`"},
+		{desc: "keywords without a name", input: "IF NOT EXISTS ", wantErr: true},
+		{desc: "empty backticks", input: "``", wantErr: true},
+		{desc: "single backtick", input: "`", wantErr: true},
+		{desc: "backtick inside backticks", input: "`a`b`", wantErr: true},
+		{desc: "backslash inside backticks", input: "`a\\`", wantErr: true},
+		{desc: "empty", input: "", wantErr: true},
+		{desc: "spaces only", input: "   ", wantErr: true},
+		{desc: "empty angle brackets", input: "⟨⟩", wantErr: true},
+		{desc: "backslash inside angle brackets", input: `⟨a\⟩b⟩`, wantErr: true},
+		{desc: "backtick", input: "a`b", wantErr: true},
+		{desc: "backslash", input: `a\`, wantErr: true},
+		{desc: "NUL byte", input: "a\x00b", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			got, err := nameStatement("DEFINE DATABASE", tc.input, defineKeywords)
+
+			if tc.wantErr {
+				require.ErrorIs(t, err, errInvalidIdentifier)
+				assert.Empty(t, got)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, "DEFINE DATABASE "+tc.want+";", got)
 		})
 	}
 }

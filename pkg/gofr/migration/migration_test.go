@@ -962,6 +962,58 @@ func Test_acquireLockAndRun_GetAppliedMigrationsErrorUnderLock(t *testing.T) {
 	assert.False(t, ran, "migration must not run")
 }
 
+// A failed migration hands rollback the owner of the lock, so a datasource that exits there can release it.
+func Test_acquireLockAndRun_RollbackGetsLockOwner(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockMigrator := NewMockmigrator(ctrl)
+	mockContainer, _ := container.NewMockContainer(t)
+	mockContainer.Logger = logging.NewMockLogger(logging.DEBUG)
+
+	var lockOwner, rollbackOwner string
+
+	migrationMap := map[int64]Migrate{
+		1: {UP: func(Datasource) error { return errRandomDB }},
+	}
+
+	mockMigrator.EXPECT().lock(gomock.Any(), gomock.Any(), mockContainer, gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ context.CancelFunc, _ *container.Container, ownerID string) error {
+			lockOwner = ownerID
+
+			return nil
+		})
+	mockMigrator.EXPECT().getAppliedMigrations(mockContainer).Return(map[int64]struct{}{}, nil)
+	mockMigrator.EXPECT().beginTransaction(mockContainer).Return(transactionData{}, nil)
+	mockMigrator.EXPECT().rollback(mockContainer, gomock.Any()).
+		Do(func(_ *container.Container, data *transactionData) { rollbackOwner = data.OwnerID })
+	mockMigrator.EXPECT().unlock(mockContainer, gomock.Any()).Return(nil)
+
+	acquireLockAndRun(mockContainer, mockMigrator, &Datasource{}, migrationMap, []int64{1})
+
+	assert.NotEmpty(t, lockOwner)
+	assert.Equal(t, lockOwner, rollbackOwner)
+}
+
+// A panic inside a migration unwinds through the deferred unlock, so the lock is released.
+func Test_acquireLockAndRun_PanicReleasesLock(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockMigrator := NewMockmigrator(ctrl)
+	mockContainer, _ := container.NewMockContainer(t)
+	mockContainer.Logger = logging.NewMockLogger(logging.DEBUG)
+
+	migrationMap := map[int64]Migrate{
+		1: {UP: func(Datasource) error { panic("boom") }},
+	}
+
+	mockMigrator.EXPECT().lock(gomock.Any(), gomock.Any(), mockContainer, gomock.Any()).Return(nil)
+	mockMigrator.EXPECT().getAppliedMigrations(mockContainer).Return(map[int64]struct{}{}, nil)
+	mockMigrator.EXPECT().beginTransaction(mockContainer).Return(transactionData{}, nil)
+	mockMigrator.EXPECT().unlock(mockContainer, gomock.Any()).Return(nil).Times(1)
+
+	assert.PanicsWithValue(t, "boom", func() {
+		acquireLockAndRun(mockContainer, mockMigrator, &Datasource{}, migrationMap, []int64{1})
+	})
+}
+
 func Test_runMigrations_LockRefreshFailure(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -1021,7 +1073,7 @@ func Test_runMigrations_LockRefreshFailure(t *testing.T) {
 			logs := testutil.StdoutOutputForFunc(func() {
 				mockContainer.Logger = logging.NewMockLogger(logging.DEBUG)
 
-				runMigrations(ctx, mockContainer, mockMigrator, &Datasource{}, migrationMap, []int64{1}, 0)
+				runMigrations(ctx, mockContainer, mockMigrator, &Datasource{}, migrationMap, []int64{1}, 0, "owner-1")
 			})
 
 			assert.Contains(t, logs, tc.expLog)
@@ -1129,7 +1181,7 @@ func Test_runMigrations_OracleWrapsSQL_SQLBeginErrorRollsBackOracle(t *testing.T
 		mockContainer.Logger = logging.NewMockLogger(logging.DEBUG)
 
 		panicked = runRecovering(func() {
-			runMigrations(t.Context(), mockContainer, mg, &Datasource{}, migrationMap, []int64{1}, 0)
+			runMigrations(t.Context(), mockContainer, mg, &Datasource{}, migrationMap, []int64{1}, 0, "owner")
 		})
 	})
 
@@ -1152,7 +1204,7 @@ func Test_runMigrations_BeginError(t *testing.T) {
 	logs := testutil.StdoutOutputForFunc(func() {
 		mockContainer.Logger = logging.NewMockLogger(logging.DEBUG)
 
-		runMigrations(t.Context(), mockContainer, mockMigrator, &Datasource{}, migrationMap, []int64{1}, 0)
+		runMigrations(t.Context(), mockContainer, mockMigrator, &Datasource{}, migrationMap, []int64{1}, 0, "owner")
 	})
 
 	assert.Zero(t, ran)

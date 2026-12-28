@@ -10,7 +10,7 @@ nextjs:
 
 ## Configuration
 To connect to `MongoDB`, you need to provide the following environment variables:
-- `URI`: Mongodb server URL that the client connects to.
+- `URI`: Mongodb server URL that the client connects to. It accepts `mongodb://host:port/db` and `mongodb+srv://user:pass@cluster.example.mongodb.net/db` (MongoDB Atlas and other SRV-based clusters). An SRV URI must not include a port. The database still comes from `DATABASE`, not from the path in the URI. The SRV lookup runs when the client is created and is not bounded by `CONNECTIONTIMEOUT`; if DNS fails at startup, the client stays unconnected until the app restarts. The host shown in logs, metrics and health details is the SRV name.
 - `DATABASE`: The name of the database to connect to.
 - `CONNECTIONTIMEOUT`: The maximum time the client will wait while trying to establish a connection.
 
