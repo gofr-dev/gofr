@@ -66,7 +66,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  METRICS_URL
--  Endpoint of the OTLP metrics collector/backend. host:port for gRPC, full URL for HTTP. Required when METRICS_EXPORTER is otlp (gcp defaults to telemetry.googleapis.com:443).
+-  Endpoint of the OTLP metrics collector/backend. host:port for gRPC, full URL for HTTP. Required when METRICS_EXPORTER is otlp (gcp defaults to telemetry.googleapis.com:443). Credentials in the URL's userinfo or query are not sent to the collector and, with METRICS_EXPORTER=otlp, are redacted in logs (a schemeless host:port with userinfo, query or fragment is rejected when METRICS_PROTOCOL is http); use METRICS_HEADERS or METRICS_AUTH_KEY.
 
 ---
 
@@ -398,7 +398,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  DB_SSL_MODE
--  TLS/SSL mode for database connections. Supported modes: **disable** (no TLS), **preferred** (attempts TLS, falls back to plain), **require** (enforces TLS, skips validation), **skip-verify** (enforces TLS, no certificate validation), **verify-ca** (enforces TLS, validates certificate against CA), **verify-full** (enforces TLS with full validation including hostname). Currently supported for MySQL/MariaDB and PostgreSQL.
+-  TLS/SSL mode for database connections. Supported modes: **disable** (no TLS), **preferred** (attempts TLS, falls back to plain), **require** (enforces TLS, skips validation), **skip-verify** (enforces TLS, no certificate validation), **verify-ca** (enforces TLS, validates certificate against CA), **verify-full** (enforces TLS with full validation including hostname). Currently supported for MySQL/MariaDB and PostgreSQL. For Supabase, modes weaker than `require` (and unknown or MySQL-only modes such as `preferred` and `skip-verify`) are raised to `require`; `verify-ca` and `verify-full` are kept when `DB_TLS_CA_CERT` is set, and otherwise become `require` with a warning.
 -  disable
 
 ---
@@ -410,7 +410,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 - DB_TLS_CA_CERT
-- Path to CA certificate file for TLS connections, used by the **verify-ca** and **verify-full** SSL modes. MySQL/MariaDB only, except that the [pgx](/docs/datasources/pgx) module also applies it to PostgreSQL, Supabase and CockroachDB; see that page for which SSL modes use it there.
+- Path to CA certificate file for TLS connections. Required for **verify-ca** and **verify-full** SSL modes. Applies to MySQL/MariaDB, PostgreSQL, Supabase and CockroachDB (passed to the last three as `sslrootcert`). On those three it is used only for **verify-ca** and **verify-full**; every other mode ignores it. The [pgx](/docs/datasources/pgx) module applies it in more modes; see that page.
 - None
 
 ---

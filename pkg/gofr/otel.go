@@ -50,6 +50,9 @@ func (a *App) initTracer() {
 	otel.SetErrorHandler(&otelErrorHandler{
 		logger:   a.container.Logger,
 		endpoint: tracerURL,
+
+		// Metric export errors reach the same global handler and quote METRICS_URL.
+		metricsEndpoint: strings.TrimSpace(a.Config.Get("METRICS_URL")),
 	})
 
 	// deprecated : tracer_host and tracer_port are deprecated and will be removed in upcoming versions.
@@ -229,6 +232,9 @@ type otelErrorHandler struct {
 	// endpoint is the configured TRACER_URL, kept so it can be redacted out of
 	// the SDK's own messages, which quote it verbatim.
 	endpoint string
+
+	// metricsEndpoint is the configured METRICS_URL, redacted for the same reason.
+	metricsEndpoint string
 }
 
 func (o *otelErrorHandler) Handle(e error) {
@@ -243,5 +249,7 @@ func (o *otelErrorHandler) Handle(e error) {
 		return
 	}
 
-	o.logger.Error(exporters.RedactMessage(msg, o.endpoint))
+	msg = exporters.RedactMessage(msg, o.endpoint)
+
+	o.logger.Error(exporters.RedactMessage(msg, o.metricsEndpoint))
 }
