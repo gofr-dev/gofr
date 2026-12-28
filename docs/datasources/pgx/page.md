@@ -91,7 +91,7 @@ The module reads the same variables as GoFr's built-in PostgreSQL support.
 | `DB_SSL_MODE` | pgx/libpq SSL mode: `disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full`. For Supabase, see below. | `disable` |
 | `DB_CONNECT_TIMEOUT` | Whole seconds allowed for establishing a connection. Unset or `0` means GoFr sets no timeout. A negative or non-numeric value logs a warning and is ignored. | `0` |
 | `DB_QUERY_EXEC_MODE` | pgx's `default_query_exec_mode`: `cache_statement`, `cache_describe`, `describe_exec`, `exec` or `simple_protocol`. Any other value is an error. See [Prepared statements and schema changes](#prepared-statements-and-schema-changes). | Unset: pgx's default, `cache_statement` |
-| `DB_TLS_CA_CERT` | Path to the CA certificate used to verify the server (`sslrootcert`). **pgx only: the built-in `lib/pq` connection ignores it.** | — |
+| `DB_TLS_CA_CERT` | Path to the CA certificate used to verify the server (`sslrootcert`). The built-in `lib/pq` connection uses it only with `verify-ca` and `verify-full`; for pgx, see [TLS](#tls). | — |
 | `DB_TLS_CLIENT_CERT` | Path to the client certificate for mutual TLS (`sslcert`). Must be set together with `DB_TLS_CLIENT_KEY`. **pgx only.** | — |
 | `DB_TLS_CLIENT_KEY` | Path to the client private key for mutual TLS (`sslkey`). Must be set together with `DB_TLS_CLIENT_CERT`. **pgx only.** | — |
 | `DB_MAX_IDLE_CONNECTION` / `DB_MAX_OPEN_CONNECTION` | Pool sizing, applied by GoFr exactly as for the built-in driver. | `2` / `0` (unlimited) |
@@ -152,8 +152,9 @@ With `DB_DIALECT=supabase` the module applies GoFr's built-in Supabase defaults:
 - if `DB_PORT` is empty, the port is `5432`;
 - the connection is always encrypted. `DB_SSL_MODE` values `disable`, `allow`,
   `prefer`, an unset value, or any other value are replaced by `require`, and a warning is logged. `verify-ca` and
-  `verify-full` are kept, because they are stricter. The built-in driver turns them
-  into `require` as well.
+  `verify-full` are kept, because they are stricter. The built-in driver keeps
+  them only when `DB_TLS_CA_CERT` is set. Without it, GoFr logs that it uses `require`; that applies to the
+  built-in connection, not to pgx.
 
 An explicit `DB_HOST`, `DB_NAME` or `DB_PORT` always wins.
 `SUPABASE_CONNECTION_TYPE` is not read.
@@ -203,7 +204,8 @@ because GoFr core does not know this key and would not report it.
 - With a DBResolver (read/write splitting, see the end of
   [Connecting to MySQL](/docs/quick-start/connecting-mysql)), only the
   primary uses pgx. Replicas are still opened with the built-in `lib/pq`
-  driver, so replica reads ignore `DB_TLS_*`, and `UnwrapConn` (below) cannot reach
+  driver, so replica connections ignore `DB_TLS_CLIENT_*` and use `DB_TLS_CA_CERT` only with
+  `verify-ca` and `verify-full`, and `UnwrapConn` (below) cannot reach
   a pgx connection on them. Call `app.AddSQLDB` **before** `app.AddDBResolver`:
   `AddSQLDB` replaces whatever `ctx.SQL` holds, so calling it afterwards closes the
   resolver and silently drops read/write splitting.
@@ -307,6 +309,7 @@ connector, not GoFr, chooses the port. Typical causes are settings only pgx hand
 - a server that requires the client certificate from `DB_TLS_*`.
 
 Other messages are not from the discarded connection and apply to the pgx
-connection: an invalid `DB_CONNECT_TIMEOUT`, the Supabase SSL override and
+connection: an invalid `DB_CONNECT_TIMEOUT`, the Supabase SSL override (except for
+`verify-ca` and `verify-full`, which pgx keeps) and
 `failed to initialize SQL connector`. GoFr logs the first two once; the module does
 not repeat them.
