@@ -1274,11 +1274,9 @@ func (ps *PubSub) waitForAllGoroutines(waitGroups map[string]*sync.WaitGroup) {
 }
 
 // monitorConnection periodically checks the connection status and triggers resubscription if connection is restored.
-func (ps *PubSub) monitorConnection(ctx context.Context) {
+func (ps *PubSub) monitorConnection(ctx context.Context, wasConnected bool) {
 	ticker := time.NewTicker(defaultRetryTimeout)
 	defer ticker.Stop()
-
-	wasConnected := ps.isConnected()
 
 	for {
 		select {

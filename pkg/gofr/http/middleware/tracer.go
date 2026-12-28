@@ -8,7 +8,6 @@ import (
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
 	gofrhttp "gofr.dev/pkg/gofr/http"
@@ -275,11 +274,5 @@ func traceProbe(w http.ResponseWriter, r *http.Request, inner http.Handler, tr t
 			attribute.Int("http.response.status_code", status))
 	}
 
-	verdict := "DOWN"
-	if degraded {
-		verdict = "DEGRADED"
-	}
-
-	span.SetAttributes(attribute.String("gofr.health.status", verdict))
-	span.SetStatus(codes.Error, verdict)
+	untraced.MarkFailure(span, degraded)
 }

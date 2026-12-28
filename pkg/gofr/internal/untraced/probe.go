@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
@@ -37,7 +38,24 @@ func TrackProbe(ctx context.Context, route string) (context.Context, *atomic.Boo
 func Degraded(ctx context.Context) {
 	if flag, ok := ctx.Value(probeKey{}).(*atomic.Bool); ok {
 		flag.Store(true)
+
+		// For a sampled caller the handler runs inside the router's SERVER
+		// span. HTTP 200 alone would leave that span looking successful.
+		if span := trace.SpanFromContext(ctx); span.IsRecording() {
+			MarkFailure(span, true)
+		}
 	}
+}
+
+// MarkFailure records the aggregate verdict without exposing dependency details.
+func MarkFailure(span trace.Span, degraded bool) {
+	verdict := "DOWN"
+	if degraded {
+		verdict = "DEGRADED"
+	}
+
+	span.SetAttributes(attribute.String("gofr.health.status", verdict))
+	span.SetStatus(codes.Error, verdict)
 }
 
 // CheckFailed records the duration of an independent background check. Use a
