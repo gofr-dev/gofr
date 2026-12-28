@@ -76,8 +76,8 @@ func TestUnmatchedRouteLabelMatchesRBAC(t *testing.T) {
 }
 
 // TestTracer_CatchAllIsNotARouteAtRoot is gofr#4457: the catch-all and a route at "/" share the
-// template "/", so the span name and http.route must come from which route matched, not from
-// the template.
+// template "/", so http.route must come from which route matched, not from the template. The span
+// name is the requested path for all of them.
 func TestTracer_CatchAllIsNotARouteAtRoot(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -88,10 +88,10 @@ func TestTracer_CatchAllIsNotARouteAtRoot(t *testing.T) {
 		wantRoute string
 	}{
 		{"route at / keeps its template", withRootRoute, "/", http.StatusOK, "GET /", "/"},
-		{"templated route is unaffected", withRootRoute, "/users/42", http.StatusOK, "GET /users/{id}", "/users/{id}"},
+		{"templated route is unaffected", withRootRoute, "/users/42", http.StatusOK, "GET /users/42", "/users/{id}"},
 		{"catch-all reports unmatched", withRootRoute, "/nowhere", http.StatusNotFound,
-			"GET " + unmatchedRouteLabelLiteral, unmatchedRouteLabelLiteral},
-		{"static directory at / keeps its template", withStaticRoot, "/readme", http.StatusOK, "GET /", "/"},
+			"GET /nowhere", unmatchedRouteLabelLiteral},
+		{"static directory at / keeps its template", withStaticRoot, "/readme", http.StatusOK, "GET /readme", "/"},
 	}
 
 	for _, matcher := range []string{gofrHTTP.MatcherMux, gofrHTTP.MatcherTrie} {
@@ -102,12 +102,15 @@ func TestTracer_CatchAllIsNotARouteAtRoot(t *testing.T) {
 
 				require.Equal(t, tt.wantCode, catchAllServe(t, h, tt.target))
 
+				// The Tracer's span ends last: a route added with Add has the router's span inside it.
 				spans := rec.Ended()
-				require.Len(t, spans, 1)
-				assert.Equal(t, tt.wantName, spans[0].Name())
+				require.NotEmpty(t, spans)
+
+				span := spans[len(spans)-1]
+				assert.Equal(t, tt.wantName, span.Name())
 
 				attrs := map[string]string{}
-				for _, kv := range spans[0].Attributes() {
+				for _, kv := range span.Attributes() {
 					attrs[string(kv.Key)] = kv.Value.String()
 				}
 
@@ -120,7 +123,8 @@ func TestTracer_CatchAllIsNotARouteAtRoot(t *testing.T) {
 // TestMetrics_CatchAllIsNotARouteAtRoot is gofr#4457 for the metrics middleware: a route at "/"
 // is a templated route, so it never spends the untemplated budget and is never folded into
 // __unmatched__. Its path label stays "" (Test_MetricsContractTrailingSlashTrimming). Catch-all
-// requests and a static directory at "/" are caller-controlled paths and stay untemplated.
+// requests are always __unmatched__. A static directory at "/" serves caller-controlled paths and
+// stays untemplated.
 func TestMetrics_CatchAllIsNotARouteAtRoot(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -135,8 +139,8 @@ func TestMetrics_CatchAllIsNotARouteAtRoot(t *testing.T) {
 			[3]string{"", http.MethodGet, "200"}},
 		{"catch-all collapses with a full budget", withRootRoute, "/nowhere", 0,
 			[3]string{unmatchedPathLabel, http.MethodGet, "404"}},
-		{"catch-all keeps its raw path with budget left", withRootRoute, "/nowhere", untemplatedLabelLimit,
-			[3]string{"/nowhere", http.MethodGet, "404"}},
+		{"catch-all collapses with budget left", withRootRoute, "/nowhere", untemplatedLabelLimit,
+			[3]string{unmatchedPathLabel, http.MethodGet, "404"}},
 		{"static directory at / collapses with a full budget", withStaticRoot, "/readme", 0,
 			[3]string{unmatchedPathLabel, http.MethodGet, "200"}},
 		{"static directory at / keeps its raw path with budget left", withStaticRoot, "/readme", untemplatedLabelLimit,

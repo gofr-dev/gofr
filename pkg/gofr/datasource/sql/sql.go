@@ -18,6 +18,7 @@ import (
 
 	"gofr.dev/pkg/gofr/config"
 	"gofr.dev/pkg/gofr/datasource"
+	"gofr.dev/pkg/gofr/internal/untraced"
 )
 
 const (
@@ -379,6 +380,9 @@ func retryConnection(ctx context.Context, database *DB) {
 
 	retryDuration := connRetryFrequencyInSeconds * time.Second
 
+	// The pings below check the health of the connection. They belong to no request.
+	ctx = untraced.Skip(ctx)
+
 	for {
 		select {
 		case <-database.stopSignal:
@@ -386,6 +390,7 @@ func retryConnection(ctx context.Context, database *DB) {
 		default:
 		}
 
+		start := time.Now()
 		if database.DB.PingContext(ctx) != nil {
 			select {
 			case <-database.stopSignal:
@@ -394,6 +399,7 @@ func retryConnection(ctx context.Context, database *DB) {
 			default:
 			}
 
+			untraced.CheckFailed("sql.connection.check", start)
 			database.logger.Info("retrying SQL database connection")
 
 			if !attemptReconnection(ctx, database, retryDuration) {
