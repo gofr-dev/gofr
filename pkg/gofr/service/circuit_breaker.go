@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"gofr.dev/pkg/gofr/internal/untraced"
 )
 
 // circuitBreaker states.
@@ -122,16 +124,23 @@ func (cb *circuitBreaker) isOpen() bool {
 	return cb.state == OpenState
 }
 
-func (cb *circuitBreaker) healthCheck(ctx context.Context) bool {
-	if httpSvc := extractHTTPService(cb.HTTP); httpSvc != nil && httpSvc.healthEndpoint != "" {
-		resp := cb.HTTP.getHealthResponseForEndpoint(ctx, httpSvc.healthEndpoint, httpSvc.healthTimeout)
+func (cb *circuitBreaker) healthCheck() bool {
+	start := time.Now()
+	ctx := untraced.Skip(context.Background())
 
-		return resp.Status == serviceUp
+	var resp *Health
+	if httpSvc := extractHTTPService(cb.HTTP); httpSvc != nil && httpSvc.healthEndpoint != "" {
+		resp = cb.HTTP.getHealthResponseForEndpoint(ctx, httpSvc.healthEndpoint, httpSvc.healthTimeout)
+	} else {
+		resp = cb.HTTP.HealthCheck(ctx)
 	}
 
-	resp := cb.HTTP.HealthCheck(ctx)
+	if resp.Status != serviceUp {
+		untraced.CheckFailed("http.circuit.recovery", start)
+		return false
+	}
 
-	return resp.Status == serviceUp
+	return true
 }
 
 // startHealthChecks initiates periodic health checks.
@@ -141,7 +150,7 @@ func (cb *circuitBreaker) startHealthChecks() {
 	for range ticker.C {
 		if cb.isOpen() {
 			go func() {
-				if cb.healthCheck(context.TODO()) {
+				if cb.healthCheck() {
 					cb.mu.Lock()
 					defer cb.mu.Unlock()
 
@@ -245,7 +254,7 @@ func (cb *circuitBreaker) tryCircuitRecovery() bool {
 		cb.lastChecked = time.Now()
 		cb.mu.Unlock()
 
-		if cb.healthCheck(context.TODO()) {
+		if cb.healthCheck() {
 			cb.mu.Lock()
 			defer cb.mu.Unlock()
 

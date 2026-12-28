@@ -26,7 +26,6 @@ import (
 	"gofr.dev/pkg/gofr/container"
 	gofrHTTP "gofr.dev/pkg/gofr/http"
 	"gofr.dev/pkg/gofr/http/middleware"
-	"gofr.dev/pkg/gofr/internal/routemark"
 	"gofr.dev/pkg/gofr/logging"
 	"gofr.dev/pkg/gofr/testutil"
 	"gofr.dev/pkg/gofr/websocket"
@@ -681,8 +680,8 @@ func TestNewHTTPServer_MetricsUnmatchedLimit(t *testing.T) {
 			c := container.NewContainer(config.NewMockConfig(map[string]string{"LOG_LEVEL": "ERROR"}))
 			s := newHTTPServer(c, 0, tt.configs())
 
-			// App.Run registers this catch-all, and it is what lets an unmatched request reach the middleware.
-			routemark.MarkCatchAll(s.router.PathPrefix("/")).Handler(http.NotFoundHandler())
+			// A static directory served from "/" records the request's own path, so it spends the budget.
+			s.router.PathPrefix("/").Handler(http.NotFoundHandler())
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tt.target, http.NoBody)
 			req.RemoteAddr = "1.2.3.4:5678"
