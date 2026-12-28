@@ -932,15 +932,36 @@ func TestClean(t *testing.T) {
 	}
 }
 
+// A replica whose breaker opened is selected again once the timeout has passed (#4726).
+func TestResolver_SelectHealthyReplica_RetriesTrippedReplicaAfterTimeout(t *testing.T) {
+	m := setupMocks(t)
+
+	tripped := m.Resolver.replicas[0]
+	for range defaultMaxFailures {
+		tripped.breaker.recordFailure()
+	}
+
+	require.Equal(t, circuitStateOpen, tripped.breaker.currentState())
+
+	// While the breaker is open, only the other replica is offered to the strategy.
+	m.Strategy.EXPECT().Next(1).Return(0)
+	assert.Same(t, m.Resolver.replicas[1], m.Resolver.selectHealthyReplica())
+
+	past := time.Now().Add(-2 * time.Duration(defaultTimeoutSec) * time.Second)
+	tripped.breaker.lastFailure.Store(past.UnixNano())
+
+	// After the timeout, both replicas are offered again and the tripped one can be picked.
+	m.Strategy.EXPECT().Next(2).Return(0)
+	assert.Same(t, tripped, m.Resolver.selectHealthyReplica())
+	assert.Equal(t, circuitStateHalfOpen, tripped.breaker.currentState())
+}
+
 // openAllBreakers marks every replica circuit breaker as open with a recent failure,
 // so no replica is considered healthy.
 func openAllBreakers(r *Resolver) {
 	for _, w := range r.replicas {
-		openState := circuitStateOpen
-		now := time.Now()
-
-		w.breaker.state.Store(&openState)
-		w.breaker.lastFailure.Store(&now)
+		w.breaker.state.Store(int32(circuitStateOpen))
+		w.breaker.lastFailure.Store(time.Now().UnixNano())
 	}
 }
 
@@ -1179,8 +1200,7 @@ func TestResolver_HealthCheck_CircuitStates(t *testing.T) {
 			mocks.Primary.EXPECT().HealthCheck().Return(&datasource.Health{Status: healthStatusUP})
 
 			for i, replica := range mocks.MockReplicas {
-				state := tc.states[i]
-				mocks.Resolver.replicas[i].breaker.state.Store(&state)
+				mocks.Resolver.replicas[i].breaker.state.Store(int32(tc.states[i]))
 
 				replica.EXPECT().HealthCheck().Return(&datasource.Health{Status: healthStatusUP})
 			}

@@ -58,7 +58,8 @@ type Config struct {
 	PubSubQueryLimit    int           // Default query message limit (default: 10)
 
 	// hideArgs masks command arguments in the debug query log and drops
-	// db.statement from trace spans (REDIS_REDACT_ARGS=true).
+	// db.statement from trace spans (REDIS_REDACT_ARGS=true). Passwords in
+	// credential commands are masked in the log whatever this is set to.
 	hideArgs bool
 }
 

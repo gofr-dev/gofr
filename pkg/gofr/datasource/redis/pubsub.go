@@ -924,27 +924,26 @@ func (ps *PubSub) waitForGoroutine(topic string) {
 }
 
 // cleanupSubscription cleans up subscription resources.
+// The channel is closed and every per-topic entry is removed under one lock, so no reader
+// of the maps on another topic can overlap a write.
 func (ps *PubSub) cleanupSubscription(topic string) {
 	ps.mu.Lock()
+	defer ps.mu.Unlock()
+
 	ch, chExists := ps.receiveChan[topic]
 	closeOnce, onceExists := ps.closeOnce[topic]
-	ps.mu.Unlock()
 
 	if chExists && onceExists {
-		ps.chanClosed[topic] = true
-
 		closeOnce.Do(func() {
 			close(ch)
 		})
 	}
 
-	ps.mu.Lock()
 	delete(ps.receiveChan, topic)
 	delete(ps.closeOnce, topic)
 	delete(ps.subStarted, topic)
 	delete(ps.chanClosed, topic)
 	delete(ps.pendingRead, topic)
-	ps.mu.Unlock()
 }
 
 // cleanupStreamConsumers cleans up stream consumer resources.
