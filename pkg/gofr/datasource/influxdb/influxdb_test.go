@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,8 +19,13 @@ import (
 	"github.com/influxdata/influxdb-client-go/v2/domain"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.opencensus.io/trace"
+	octrace "go.opencensus.io/trace"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 )
 
 var (
@@ -30,6 +36,7 @@ var (
 	errWritePoint        = errors.New("failed to write point")
 	errBucketOp          = errors.New("bucket operation failed")
 	errOrgOp             = errors.New("organization operation failed")
+	errDriver            = errors.New("driver failed")
 )
 
 func setupDB(t *testing.T, ctrl *gomock.Controller) *Client {
@@ -620,9 +627,12 @@ type fakeWriteAPIBlocking struct {
 	api.WriteAPIBlocking
 	err    error
 	points []*write.Point
+	ctx    context.Context
 }
 
-func (f *fakeWriteAPIBlocking) WritePoint(_ context.Context, point ...*write.Point) error {
+func (f *fakeWriteAPIBlocking) WritePoint(ctx context.Context, point ...*write.Point) error {
+	f.ctx = ctx
+
 	f.points = append(f.points, point...)
 
 	return f.err
@@ -720,13 +730,27 @@ func Test_BucketErrors(t *testing.T) {
 	}
 }
 
+// newRecordingTracer returns an OpenTelemetry tracer that records every span in memory.
+func newRecordingTracer(t *testing.T) (*tracetest.SpanRecorder, trace.Tracer) {
+	t.Helper()
+
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+
+	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+
+	return recorder, provider.Tracer("gofr-influxdb")
+}
+
 func Test_UseTracer(t *testing.T) {
+	_, otelTracer := newRecordingTracer(t)
+
 	tests := []struct {
 		desc      string
 		tracer    any
 		expTracer trace.Tracer
 	}{
-		{desc: "opencensus tracer is set", tracer: trace.DefaultTracer, expTracer: trace.DefaultTracer},
+		{desc: "opentelemetry tracer is set", tracer: otelTracer, expTracer: otelTracer},
 		{desc: "unsupported tracer is ignored", tracer: "invalid", expTracer: nil},
 	}
 
@@ -741,6 +765,43 @@ func Test_UseTracer(t *testing.T) {
 	}
 }
 
+func Test_UseTracer_ReportsAnUnsupportedTracer(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockLogger := NewMockLogger(ctrl)
+
+	client := New(Config{})
+	client.UseLogger(mockLogger)
+
+	mockLogger.EXPECT().Errorf(gomock.Any(), gomock.Any()).Times(1)
+
+	client.UseTracer("invalid")
+
+	assert.Nil(t, client.tracer)
+}
+
+func Test_WritePoint_RecordsSpan(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	recorder, tracer := newRecordingTracer(t)
+
+	client := setupDB(t, ctrl)
+	client.UseTracer(tracer)
+
+	mockClient := client.influx.client.(*Mockclient)
+	writer := &fakeWriteAPIBlocking{}
+
+	mockClient.EXPECT().WriteAPIBlocking("org", "bucket").Return(writer)
+
+	err := client.WritePoint(t.Context(), "org", "bucket", "cpu",
+		map[string]string{"host": "a"}, map[string]any{"usage": 1.5}, time.Unix(10, 0))
+
+	require.NoError(t, err)
+
+	spans := recorder.Ended()
+	require.Len(t, spans, 1)
+	assert.Equal(t, "influxdb-write-point", spans[0].Name())
+	assert.Equal(t, spans[0].SpanContext().SpanID(), trace.SpanFromContext(writer.ctx).SpanContext().SpanID())
+}
+
 func Test_QueryWithTracer(t *testing.T) {
 	ctrl := gomock.NewController(t)
 
@@ -748,15 +809,19 @@ func Test_QueryWithTracer(t *testing.T) {
 		desc   string
 		query  string
 		expErr error
+		expKV  []attribute.KeyValue
 	}{
-		{desc: "query with span attributes", query: "from(bucket: \"b\")", expErr: errFailedQuery},
-		{desc: "empty query uses method type", query: "", expErr: errFailedQuery},
+		{desc: "query with span attributes", query: "from(bucket: \"b\")", expErr: errFailedQuery,
+			expKV: []attribute.KeyValue{attribute.String("influxdb.query", "from(bucket: \"b\")")}},
+		{desc: "empty query has no query attribute", query: "", expErr: errFailedQuery},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.desc, func(t *testing.T) {
+			recorder, tracer := newRecordingTracer(t)
+
 			client := setupDB(t, ctrl)
-			client.UseTracer(trace.DefaultTracer)
+			client.UseTracer(tracer)
 
 			mockClient := client.influx.client.(*Mockclient)
 			mockQueryAPI := NewMockquery(ctrl)
@@ -768,6 +833,371 @@ func Test_QueryWithTracer(t *testing.T) {
 
 			require.ErrorIs(t, err, tc.expErr)
 			assert.Nil(t, res)
+
+			spans := recorder.Ended()
+			require.Len(t, spans, 1)
+			assert.Equal(t, "influxdb-query", spans[0].Name())
+			assert.ElementsMatch(t, tc.expKV, spans[0].Attributes())
+		})
+	}
+}
+
+func Test_Operations_NoTracer(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	client := setupDB(t, ctrl)
+	client.tracer = nil
+
+	mockClient := client.influx.client.(*Mockclient)
+	mockClient.EXPECT().Ping(gomock.Any()).Return(true, nil)
+
+	ok, err := client.Ping(t.Context())
+
+	require.NoError(t, err)
+	assert.True(t, ok)
+}
+
+type influxMocks struct {
+	client       *Mockclient
+	organization *Mockorganization
+	bucket       *Mockbucket
+	query        *Mockquery
+}
+
+// tracedOperation is one client operation: setup makes the driver return err, and call runs the operation.
+type tracedOperation struct {
+	span  string
+	setup func(m *influxMocks, err error)
+	call  func(ctx context.Context, c *Client) error
+}
+
+func tracedOrganizationOperations() []tracedOperation {
+	id := "id"
+
+	return []tracedOperation{
+		{
+			span: "influxdb-create-organization",
+			setup: func(m *influxMocks, err error) {
+				m.organization.EXPECT().CreateOrganizationWithName(gomock.Any(), "org").Return(&domain.Organization{Id: &id}, err)
+			},
+			call: func(ctx context.Context, c *Client) error {
+				_, err := c.CreateOrganization(ctx, "org")
+				return err
+			},
+		},
+		{
+			span: "influxdb-delete-organization",
+			setup: func(m *influxMocks, err error) {
+				m.organization.EXPECT().DeleteOrganizationWithID(gomock.Any(), id).Return(err)
+			},
+			call: func(ctx context.Context, c *Client) error { return c.DeleteOrganization(ctx, id) },
+		},
+		{
+			span: "influxdb-list-organizations",
+			setup: func(m *influxMocks, err error) {
+				m.organization.EXPECT().GetOrganizations(gomock.Any()).Return(&[]domain.Organization{}, err)
+			},
+			call: func(ctx context.Context, c *Client) error {
+				_, err := c.ListOrganization(ctx)
+				return err
+			},
+		},
+	}
+}
+
+func tracedBucketOperations() []tracedOperation {
+	id := "id"
+
+	return []tracedOperation{
+		{
+			span: "influxdb-create-bucket",
+			setup: func(m *influxMocks, err error) {
+				m.bucket.EXPECT().CreateBucketWithNameWithID(gomock.Any(), "org", "bucket").Return(&domain.Bucket{Id: &id}, err)
+			},
+			call: func(ctx context.Context, c *Client) error {
+				_, err := c.CreateBucket(ctx, "org", "bucket")
+				return err
+			},
+		},
+		{
+			span: "influxdb-delete-bucket",
+			setup: func(m *influxMocks, err error) {
+				m.bucket.EXPECT().DeleteBucketWithID(gomock.Any(), id).Return(err)
+			},
+			call: func(ctx context.Context, c *Client) error { return c.DeleteBucket(ctx, id) },
+		},
+		{
+			span: "influxdb-list-buckets",
+			setup: func(m *influxMocks, err error) {
+				m.bucket.EXPECT().FindBucketsByOrgName(gomock.Any(), "org").Return(&[]domain.Bucket{}, err)
+			},
+			call: func(ctx context.Context, c *Client) error {
+				_, err := c.ListBuckets(ctx, "org")
+				return err
+			},
+		},
+	}
+}
+
+func tracedClientOperations() []tracedOperation {
+	return []tracedOperation{
+		{
+			span: "influxdb-health-check",
+			setup: func(m *influxMocks, err error) {
+				m.client.EXPECT().Health(gomock.Any()).Return(&domain.HealthCheck{}, err)
+			},
+			call: func(ctx context.Context, c *Client) error {
+				_, err := c.HealthCheck(ctx)
+				return err
+			},
+		},
+		{
+			span: "influxdb-ping",
+			setup: func(m *influxMocks, err error) {
+				m.client.EXPECT().Ping(gomock.Any()).Return(err == nil, err)
+			},
+			call: func(ctx context.Context, c *Client) error {
+				_, err := c.Ping(ctx)
+				return err
+			},
+		},
+		{
+			span: "influxdb-query",
+			setup: func(m *influxMocks, err error) {
+				m.client.EXPECT().QueryAPI("org").Return(m.query)
+				m.query.EXPECT().Query(gomock.Any(), "from()").
+					Return(api.NewQueryTableResult(io.NopCloser(strings.NewReader(validQueryCSV))), err)
+			},
+			call: func(ctx context.Context, c *Client) error {
+				_, err := c.Query(ctx, "org", "from()")
+				return err
+			},
+		},
+		{
+			span: "influxdb-write-point",
+			setup: func(m *influxMocks, err error) {
+				m.client.EXPECT().WriteAPIBlocking("org", "bucket").Return(&fakeWriteAPIBlocking{err: err})
+			},
+			call: func(ctx context.Context, c *Client) error {
+				return c.WritePoint(ctx, "org", "bucket", "cpu", nil, map[string]any{"usage": 1.5}, time.Unix(10, 0))
+			},
+		},
+	}
+}
+
+// setupTracedDB returns a client whose driver is mocked and whose spans go to the returned recorder.
+func setupTracedDB(t *testing.T) (*Client, *influxMocks, *tracetest.SpanRecorder) {
+	t.Helper()
+
+	ctrl := gomock.NewController(t)
+	recorder, tracer := newRecordingTracer(t)
+	client := setupDB(t, ctrl)
+
+	client.UseTracer(tracer)
+
+	m := &influxMocks{
+		client:       client.influx.client.(*Mockclient),
+		organization: NewMockorganization(ctrl),
+		bucket:       NewMockbucket(ctrl),
+		query:        NewMockquery(ctrl),
+	}
+
+	client.influx.organization = m.organization
+	client.influx.bucket = m.bucket
+
+	return client, m, recorder
+}
+
+func Test_Operations_SpanStatus(t *testing.T) {
+	operations := slices.Concat(tracedOrganizationOperations(), tracedBucketOperations(), tracedClientOperations())
+
+	require.Len(t, operations, 10)
+
+	for _, op := range operations {
+		t.Run(op.span+" success", func(t *testing.T) {
+			client, m, recorder := setupTracedDB(t)
+
+			op.setup(m, nil)
+
+			require.NoError(t, op.call(t.Context(), client))
+
+			spans := recorder.Ended()
+			require.Len(t, spans, 1)
+			assert.Equal(t, op.span, spans[0].Name())
+			assert.Equal(t, codes.Unset, spans[0].Status().Code)
+			assert.Empty(t, spans[0].Events())
+		})
+
+		t.Run(op.span+" failure", func(t *testing.T) {
+			client, m, recorder := setupTracedDB(t)
+
+			op.setup(m, errDriver)
+
+			require.Error(t, op.call(t.Context(), client))
+
+			spans := recorder.Ended()
+			require.Len(t, spans, 1)
+			assert.Equal(t, op.span, spans[0].Name())
+			assertErrorSpan(t, spans[0], errDriver.Error())
+		})
+	}
+}
+
+// assertErrorSpan checks that the span failed with msg, the driver's own error and not a generic one.
+func assertErrorSpan(t *testing.T, span sdktrace.ReadOnlySpan, msg string) {
+	t.Helper()
+
+	assert.Equal(t, sdktrace.Status{Code: codes.Error, Description: msg}, span.Status())
+	require.Len(t, span.Events(), 1)
+	assert.Equal(t, "exception", span.Events()[0].Name)
+	assert.Contains(t, span.Events()[0].Attributes, attribute.String("exception.message", msg))
+}
+
+// A query can also fail after it was accepted, while its result is read.
+func Test_Query_ResultErrorMarksSpan(t *testing.T) {
+	client, m, recorder := setupTracedDB(t)
+
+	m.client.EXPECT().QueryAPI("org").Return(m.query)
+	m.query.EXPECT().Query(gomock.Any(), "from()").
+		Return(api.NewQueryTableResult(io.NopCloser(strings.NewReader(",result,table\n,,0\n"))), nil)
+
+	_, err := client.Query(t.Context(), "org", "from()")
+
+	require.Error(t, err)
+
+	spans := recorder.Ended()
+	require.Len(t, spans, 1)
+	assertErrorSpan(t, spans[0], err.Error())
+}
+
+// openCensusExporter keeps the spans that reach the global OpenCensus API.
+type openCensusExporter struct {
+	spans []*octrace.SpanData
+}
+
+func (e *openCensusExporter) ExportSpan(s *octrace.SpanData) {
+	e.spans = append(e.spans, s)
+}
+
+func Test_UseTracer_OpenCensusWins(t *testing.T) {
+	tests := []struct {
+		desc            string
+		openCensusFirst bool
+	}{
+		// An app calls UseTracer, then AddInfluxDB calls it again with GoFr's tracer.
+		{desc: "opencensus before opentelemetry", openCensusFirst: true},
+		{desc: "opencensus after opentelemetry"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			exporter := &openCensusExporter{}
+
+			octrace.RegisterExporter(exporter)
+			t.Cleanup(func() { octrace.UnregisterExporter(exporter) })
+
+			recorder, otelTracer := newRecordingTracer(t)
+
+			tracers := []any{otelTracer, octrace.DefaultTracer}
+			if tc.openCensusFirst {
+				slices.Reverse(tracers)
+			}
+
+			client := setupDB(t, gomock.NewController(t))
+			client.UseLogger(&warnLogger{Logger: client.logger})
+
+			for _, tracer := range tracers {
+				client.UseTracer(tracer)
+			}
+
+			writer := &fakeWriteAPIBlocking{err: errDriver}
+			client.influx.client.(*Mockclient).EXPECT().WriteAPIBlocking("org", "bucket").Return(writer)
+
+			// OpenCensus samples 1 span in 10,000 by default; a sampled parent makes its children sampled.
+			ctx, parent := octrace.StartSpan(t.Context(), "parent", octrace.WithSampler(octrace.AlwaysSample()))
+
+			err := client.WritePoint(ctx, "org", "bucket", "cpu", nil, map[string]any{"usage": 1.5}, time.Unix(10, 0))
+
+			require.ErrorIs(t, err, errDriver)
+			require.Len(t, exporter.spans, 1)
+			assert.Equal(t, "influxdb-write-point", exporter.spans[0].Name)
+			assert.Equal(t, parent.SpanContext().SpanID, exporter.spans[0].ParentSpanID)
+			assert.Equal(t, exporter.spans[0].SpanID, octrace.FromContext(writer.ctx).SpanContext().SpanID)
+			assert.Empty(t, recorder.Started())
+		})
+	}
+}
+
+func Test_Query_OpenCensusSpanHasQuery(t *testing.T) {
+	exporter := &openCensusExporter{}
+
+	octrace.RegisterExporter(exporter)
+	t.Cleanup(func() { octrace.UnregisterExporter(exporter) })
+
+	client, m, _ := setupTracedDB(t)
+
+	client.UseLogger(&warnLogger{Logger: client.logger})
+	client.UseTracer(octrace.DefaultTracer)
+
+	m.client.EXPECT().QueryAPI("org").Return(m.query)
+	m.query.EXPECT().Query(gomock.Any(), "from()").Return(nil, errDriver)
+
+	ctx, _ := octrace.StartSpan(t.Context(), "parent", octrace.WithSampler(octrace.AlwaysSample()))
+
+	_, err := client.Query(ctx, "org", "from()")
+
+	require.ErrorIs(t, err, errDriver)
+	require.Len(t, exporter.spans, 1)
+	assert.Equal(t, "influxdb-query", exporter.spans[0].Name)
+	assert.Equal(t, map[string]any{"influxdb.query": "from()"}, exporter.spans[0].Attributes)
+}
+
+// warnLogger is a logger with Warnf, which the Logger interface does not have.
+type warnLogger struct {
+	Logger
+	warns []string
+}
+
+func (l *warnLogger) Warnf(format string, args ...any) {
+	l.warns = append(l.warns, fmt.Sprintf(format, args...))
+}
+
+// errorLogger has only the Logger methods.
+type errorLogger struct {
+	Logger
+	errs []string
+}
+
+func (l *errorLogger) Errorf(format string, args ...any) {
+	l.errs = append(l.errs, fmt.Sprintf(format, args...))
+}
+
+func Test_UseTracer_OpenCensusDeprecation(t *testing.T) {
+	useLogger := func(c *Client, l Logger) { c.UseLogger(l) }
+	useTracer := func(c *Client, _ Logger) { c.UseTracer(octrace.DefaultTracer) }
+
+	tests := []struct {
+		desc  string
+		steps []func(c *Client, l Logger)
+	}{
+		{desc: "tracer before logger", steps: []func(*Client, Logger){useTracer, useLogger}},
+		{desc: "logger before tracer", steps: []func(*Client, Logger){useLogger, useTracer}},
+		{desc: "both set twice", steps: []func(*Client, Logger){useTracer, useLogger, useTracer, useLogger}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			withWarnf, withoutWarnf := &warnLogger{}, &errorLogger{}
+			first, second := New(Config{}), New(Config{})
+
+			for _, step := range tc.steps {
+				step(first, withWarnf)
+				step(second, withoutWarnf)
+			}
+
+			require.Len(t, withWarnf.warns, 1)
+			assert.Contains(t, withWarnf.warns[0], "OpenCensus tracers are deprecated")
+			assert.Equal(t, withWarnf.warns, withoutWarnf.errs)
 		})
 	}
 }

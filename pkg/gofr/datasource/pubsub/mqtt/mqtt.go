@@ -57,15 +57,20 @@ type MQTT struct {
 }
 
 type Config struct {
-	Protocol         string
-	Hostname         string
-	Port             int
-	Username         string
-	Password         string
-	ClientID         string
-	QoS              byte
-	Order            bool
+	Protocol string
+	Hostname string
+	Port     int
+	Username string
+	Password string
+	ClientID string
+	QoS      byte
+	Order    bool
+	// Deprecated: use PublishRetained. Despite its name, RetrieveRetained sets the retain flag on
+	// every published message; it does not control receiving retained messages, which MQTT 3.1.1
+	// brokers always deliver to new subscribers. When Hostname is set, it also enables paho's
+	// ResumeSubs option, which PublishRetained does not.
 	RetrieveRetained bool
+	PublishRetained  bool // retain every published message; the broker keeps the last one per topic for later subscribers
 	KeepAlive        time.Duration
 	CloseTimeout     time.Duration
 }
@@ -81,6 +86,8 @@ type subscription struct {
 // New establishes a connection to MQTT Broker using the configs and return pubsub.MqttPublisherSubscriber
 // with more MQTT focused functionalities related to subscribing(push), unsubscribing and disconnecting from broker.
 func New(config *Config, logger Logger, metrics Metrics) *MQTT {
+	warnDeprecated(config, logger)
+
 	if config.Hostname == "" {
 		return getDefaultClient(config, logger, metrics)
 	}
@@ -217,7 +224,7 @@ func (m *MQTT) Publish(ctx context.Context, topic string, message []byte) error 
 
 	s := time.Now()
 
-	token := m.Client.Publish(topic, m.config.QoS, m.config.RetrieveRetained, message)
+	token := m.Client.Publish(topic, m.config.QoS, m.config.retainOnPublish(), message)
 
 	// Check for errors during publishing (More on error reporting
 	// https://pkg.go.dev/github.com/eclipse/paho.mqtt.golang#readme-error-handling)
@@ -242,6 +249,20 @@ func (m *MQTT) Publish(ctx context.Context, topic string, message []byte) error 
 	m.metrics.IncrementCounter(ctx, "app_pubsub_publish_success_count", "topic", topic)
 
 	return nil
+}
+
+// warnDeprecated logs a warning for each deprecated setting in config.
+func warnDeprecated(config *Config, logger Logger) {
+	if config.RetrieveRetained {
+		logger.Warnf("MQTT_RETRIEVE_RETAINED (Config.RetrieveRetained) is deprecated: it sets the retain flag " +
+			"on every published message. Use MQTT_PUBLISH_RETAINED (Config.PublishRetained) instead.")
+	}
+}
+
+// retainOnPublish reports whether published messages carry the retain flag. The deprecated
+// RetrieveRetained keeps its original effect so existing configurations behave the same.
+func (c *Config) retainOnPublish() bool {
+	return c.PublishRetained || c.RetrieveRetained
 }
 
 func (m *MQTT) Health() datasource.Health {

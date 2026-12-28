@@ -1,3 +1,3 @@
 package version
 
-const Framework = "v1.66.0"
+const Framework = "v1.67.0"
