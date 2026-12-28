@@ -16,9 +16,12 @@ import (
 	"time"
 
 	"github.com/graphql-go/graphql"
+	"github.com/graphql-go/graphql/gqlerrors"
+	gqlast "github.com/graphql-go/graphql/language/ast"
+	gqlparser2 "github.com/graphql-go/graphql/language/parser"
+	"github.com/graphql-go/graphql/language/source"
 	"github.com/vektah/gqlparser/v2"
 	"github.com/vektah/gqlparser/v2/ast"
-	"github.com/vektah/gqlparser/v2/parser"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -459,7 +462,8 @@ func (m *graphQLManager) handleGraphQLRequest(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	opName, opType := m.parseOperation(req.Query, req.OperationName)
+	doc, valid, errs := m.parseAndValidate(req.Query)
+	opName, opType := m.parseOperation(doc, valid, req.OperationName)
 
 	ctx, span := m.tracer.Start(r.Context(), "graphql-request")
 	span.SetAttributes(attribute.String("graphql.operation_name", opName), attribute.String("graphql.operation_type", opType))
@@ -479,13 +483,17 @@ func (m *graphQLManager) handleGraphQLRequest(w http.ResponseWriter, r *http.Req
 
 	m.container.Metrics().IncrementCounter(ctx, "app_graphql_operations_total", "operation_name", opName, "type", opType)
 
-	result = graphql.Do(graphql.Params{
-		Schema:         m.schema,
-		RequestString:  req.Query,
-		VariableValues: req.Variables,
-		OperationName:  req.OperationName,
-		Context:        ctx,
-	})
+	if len(errs) > 0 {
+		result = &graphql.Result{Errors: errs}
+	} else {
+		result = graphql.Execute(graphql.ExecuteParams{
+			Schema:        m.schema,
+			AST:           doc,
+			OperationName: req.OperationName,
+			Args:          req.Variables,
+			Context:       ctx,
+		})
+	}
 
 	w.Header().Set("Content-Type", contentTypeJSON)
 
@@ -515,33 +523,111 @@ func (*graphQLManager) parseGraphQLRequest(r *http.Request) (gqlRequest, error) 
 	return req, err
 }
 
-func (*graphQLManager) parseOperation(query, operationName string) (opName, opType string) {
-	opName = operationName
-	opType = graphqlQuery
+// parseAndValidate does what graphql.Do does before it executes: it parses query and validates the document
+// against the schema. doc is nil when the query does not parse. errs holds the parse or validation errors, and
+// valid is true when there are none. It is done here so that the labels can depend on validity without
+// validating twice.
+func (m *graphQLManager) parseAndValidate(query string) (doc *gqlast.Document, valid bool, errs []gqlerrors.FormattedError) {
+	doc, err := gqlparser2.Parse(gqlparser2.ParseParams{Source: source.NewSource(&source.Source{
+		Body: []byte(query),
+		Name: "GraphQL request",
+	})})
+	if err != nil {
+		return nil, false, gqlerrors.FormatErrors(err)
+	}
 
-	astDoc, err := parser.ParseQuery(&ast.Source{Input: query})
-	if err != nil || len(astDoc.Operations) == 0 {
-		if opName == "" {
-			opName = graphqlUnknown
+	res := graphql.ValidateDocument(&m.schema, doc, nil)
+
+	return doc, res.IsValid, res.Errors
+}
+
+// parseOperation returns the operation name and type used as metric labels and span attributes. operationName
+// is client input, so it is used only when the request is valid, that is, doc passes schema validation and has
+// an operation of that name. For an unnamed request, the first field is used only when it is a registered query
+// or mutation. Anything else is labeled unknown, so invalid or made-up names cannot create new label values.
+func (m *graphQLManager) parseOperation(doc *gqlast.Document, valid bool, operationName string) (opName, opType string) {
+	if doc == nil {
+		return graphqlUnknown, graphqlQuery
+	}
+
+	op := findOperation(doc, operationName)
+	if op == nil {
+		return graphqlUnknown, graphqlQuery
+	}
+
+	opType = op.Operation
+
+	if operationName != "" {
+		if !valid {
+			return graphqlUnknown, opType
 		}
 
-		return opName, opType
+		return operationName, opType
 	}
 
-	op := astDoc.Operations[0]
-	opType = string(op.Operation)
+	return m.rootFieldName(op), opType
+}
 
-	if opName == "" && len(op.SelectionSet) > 0 {
-		if field, ok := op.SelectionSet[0].(*ast.Field); ok {
-			opName = field.Name
+// findOperation returns the operation that a request runs: the one named operationName, or the only operation
+// when no name is given. It returns nil when there is no such operation, which GraphQL rejects too.
+func findOperation(doc *gqlast.Document, operationName string) *gqlast.OperationDefinition {
+	var found *gqlast.OperationDefinition
+
+	count := 0
+
+	for _, def := range doc.Definitions {
+		op, ok := def.(*gqlast.OperationDefinition)
+		if !ok {
+			continue
 		}
+
+		if operationName != "" && op.Name != nil && op.Name.Value == operationName {
+			return op
+		}
+
+		found = op
+		count++
 	}
 
-	if opName == "" {
-		opName = graphqlUnknown
+	if operationName == "" && count == 1 {
+		return found
 	}
 
-	return opName, opType
+	return nil
+}
+
+// rootFieldName returns the first field of op when it is a registered query or mutation, or an introspection
+// field, and unknown otherwise.
+func (m *graphQLManager) rootFieldName(op *gqlast.OperationDefinition) string {
+	if op.SelectionSet == nil || len(op.SelectionSet.Selections) == 0 {
+		return graphqlUnknown
+	}
+
+	field, ok := op.SelectionSet.Selections[0].(*gqlast.Field)
+	if !ok || field.Name == nil {
+		return graphqlUnknown
+	}
+
+	name := field.Name.Value
+
+	switch name {
+	case "__schema", "__type", "__typename":
+		return name
+	}
+
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	registered := m.queries
+	if op.Operation == graphqlMutation {
+		registered = m.mutations
+	}
+
+	if _, ok := registered[name]; ok {
+		return name
+	}
+
+	return graphqlUnknown
 }
 
 func (m *graphQLManager) respondWithErrors(w http.ResponseWriter, status int, message string) {
