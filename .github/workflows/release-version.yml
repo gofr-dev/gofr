@@ -1,0 +1,52 @@
+---
+name: Release Version Check
+permissions:
+  contents: read
+
+# A release PR (release/vX.Y.Z into main) must set version.Framework in
+# pkg/gofr/version/version.go to exactly vX.Y.Z: a release version, equal to the
+# branch name, different from main and higher than the latest release tag.
+# Otherwise the release reports the wrong version (app_info metric, gofrVersion
+# log field, tracer scope names). v1.65.0 shipped with "v1.64.0" this way (#4713).
+#
+# Kept out of go.yml on purpose: it needs no Go toolchain and no services,
+# finishes in seconds, and can be made a required check on main on its own.
+on:
+  pull_request:
+    branches:
+      - main
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release-version:
+    name: Release Version Check 🏷️
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      # The gate is only as good as release-version.sh. Its self-test runs first,
+      # so a broken gate fails the release PR instead of passing it quietly.
+      - name: Self-test the release version gate
+        shell: bash
+        run: bash .github/scripts/release-version_test.sh
+
+      # Only a release branch into main is a release. Other PRs into main (a
+      # direct fix such as #4409) are not releases and are not checked.
+      # The branch name reaches the script through env, not as an expression
+      # inside run, so a crafted branch name cannot inject shell code.
+      - name: Check version.Framework is the new release version
+        if: github.base_ref == 'main' && startsWith(github.head_ref, 'release/')
+        shell: bash
+        env:
+          RELEASE_BRANCH: ${{ github.head_ref }}
+        run: |
+          git fetch --no-tags --depth=1 origin main
+          git show FETCH_HEAD:pkg/gofr/version/version.go > "$RUNNER_TEMP/main-version.go"
+          git ls-remote --tags --refs origin 'refs/tags/v*' | sed 's#.*refs/tags/##' > "$RUNNER_TEMP/tags.txt"
+          bash .github/scripts/release-version.sh "$RUNNER_TEMP/main-version.go" pkg/gofr/version/version.go \
+            "$RELEASE_BRANCH" "$RUNNER_TEMP/tags.txt"

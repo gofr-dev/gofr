@@ -7,13 +7,18 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	gWebsocket "github.com/gorilla/websocket"
 
+	"gofr.dev/pkg/gofr/config"
+	"gofr.dev/pkg/gofr/logging"
 	"gofr.dev/pkg/gofr/websocket"
 )
+
+const wsMaxMessageBytesKey = "WS_MAX_MESSAGE_BYTES"
 
 var (
 	ErrMarshalingResponse = errors.New("error marshaling response")
@@ -22,6 +27,36 @@ var (
 
 func (a *App) OverrideWebsocketUpgrader(wsUpgrader websocket.Upgrader) {
 	a.httpServer.ws.WebSocketUpgrader.Upgrader = wsUpgrader
+}
+
+// applyWebSocketReadLimit sets WS_MAX_MESSAGE_BYTES on an upgraded connection, before the first read.
+// Without a limit gorilla buffers a message of any size, so one client can exhaust the server's memory
+// (gofr#4767). A larger message closes the connection with close code 1009.
+func (a *App) applyWebSocketReadLimit(conn *gWebsocket.Conn) {
+	if a.httpServer == nil || a.httpServer.wsMaxMessageBytes <= 0 {
+		return
+	}
+
+	conn.SetReadLimit(a.httpServer.wsMaxMessageBytes)
+}
+
+// readWSMaxMessageBytes reads WS_MAX_MESSAGE_BYTES. Unset or 0 returns 0, which means no limit. A value that is
+// negative or not an integer also returns 0, after a warning that names the key but not the value.
+func readWSMaxMessageBytes(cfg config.Config, logger logging.Logger) int64 {
+	value := strings.TrimSpace(cfg.Get(wsMaxMessageBytesKey))
+	if value == "" {
+		return 0
+	}
+
+	n, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || n < 0 {
+		logger.Warnf("invalid value for config %s, expected a non-negative integer: no limit is applied",
+			wsMaxMessageBytesKey)
+
+		return 0
+	}
+
+	return n
 }
 
 // WebSocket registers a handler function for a WebSocket route. This method allows you to define a route handler for
@@ -52,6 +87,8 @@ func (a *App) WebSocket(route string, handler Handler) {
 		}
 
 		ctx.Request = conn
+
+		a.applyWebSocketReadLimit(conn.Conn)
 
 		// The parent must be ctx.currentContext(), not ctx nor ctx.Context: both
 		// forward to the context being set here, so the value context's parent
@@ -146,8 +183,12 @@ func handleWebSocketError(ctx *Context, msg string, err error) bool {
 
 	// Check if the error is a WebSocket close error or if the underlying TCP connection is closed.
 	// This prevents unnecessary retries and avoids an infinite loop of read/write operations on the WebSocket.
+	// ErrReadLimit is terminal too: gorilla has already closed the connection with code 1009, and reading a
+	// failed connection again only repeats the error until gorilla panics (gofr#4767).
+	// ErrCloseSent covers a handler that swallows that error: the close frame is already sent, so the next write fails with it.
 	return gWebsocket.IsCloseError(err, gWebsocket.CloseNormalClosure, gWebsocket.CloseGoingAway,
 		gWebsocket.CloseAbnormalClosure) || errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, gWebsocket.ErrReadLimit) || errors.Is(err, gWebsocket.ErrCloseSent) ||
 		strings.Contains(err.Error(), "broken pipe") ||
 		strings.Contains(err.Error(), "connection reset by peer")
 }

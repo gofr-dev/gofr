@@ -64,12 +64,15 @@ func (cs cassandraMigrator) getAppliedMigrations(c *container.Container) (map[in
 	return applied, nil
 }
 
-func (cs cassandraMigrator) beginTransaction(c *container.Container) transactionData {
-	cmt := cs.migrator.beginTransaction(c)
+func (cs cassandraMigrator) beginTransaction(c *container.Container) (transactionData, error) {
+	cmt, err := cs.migrator.beginTransaction(c)
+	if err != nil {
+		return transactionData{}, err
+	}
 
 	c.Debug("cassandra migrator begin successfully")
 
-	return cmt
+	return cmt, nil
 }
 
 func (cs cassandraMigrator) commitMigration(c *container.Container, data *transactionData) error {

@@ -272,21 +272,15 @@ func TestContainer_Health_WithoutProbe(t *testing.T) {
 	assert.Contains(t, result, "redis")
 }
 
-// HEALTH_CHECK_TIMEOUT bounds one round. What did not answer is missing from the body, and the
-// aggregate is DEGRADED rather than a confident UP built out of a partial map.
+// HEALTH_CHECK_TIMEOUT bounds one round, even when a check ignores its context: the probe returns
+// at the timeout, the backend that did not answer is reported DOWN with the context error, the
+// aggregate is DEGRADED, and the partial result is not cached.
 func TestContainer_Health_TimesOutSlowBackend(t *testing.T) {
-	released := make(chan struct{})
+	const timeout = 200 * time.Millisecond
 
-	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		<-released
-		w.WriteHeader(http.StatusOK)
-	}))
-
-	// Close releases the handler first, so the abandoned check finishes before the server goes.
-	t.Cleanup(func() {
-		close(released)
-		slow.Close()
-	})
+	// mongo answers at once, so the timeout must keep its own result next to the hung service
+	mongo := NewMockMongo(gomock.NewController(t))
+	mongo.EXPECT().HealthCheck(gomock.Any()).Return(&datasource.Health{Status: datasource.StatusUp}, nil)
 
 	logger := logging.NewMockLogger(logging.ERROR)
 
@@ -294,20 +288,119 @@ func TestContainer_Health_TimesOutSlowBackend(t *testing.T) {
 		Logger:     logger,
 		appName:    "test-app",
 		appVersion: "test",
-		health:     newHealthProbe(time.Minute, 50*time.Millisecond),
-		Services: map[string]service.HTTP{
-			"slow-service": service.NewHTTPService(slow.URL, logger, nil),
-		},
+		health:     newHealthProbe(time.Minute, timeout),
+		Mongo:      mongo,
+		Services:   hungServices(t, logger, true),
 	}
+
+	start := time.Now()
 
 	result, ok := c.Health(t.Context()).(map[string]any)
 	require.True(t, ok)
 
+	// a service health check does not stop at its context, so this is only the timeout; the margin
+	// is for scheduling, well below the 100 ms a grace period would add
+	assert.Less(t, time.Since(start), timeout+90*time.Millisecond, "the probe must return at HEALTH_CHECK_TIMEOUT")
 	assert.Equal(t, datasource.StatusDegraded, result["status"], "a timed-out round must not report UP")
-	assert.NotContains(t, result, "slow-service", "a backend that never answered must not appear")
+	assertDownWith(t, result, "hung-service", context.DeadlineExceeded)
+	assert.Equal(t, &datasource.Health{Status: datasource.StatusUp}, result["mongo"], "a backend that answered keeps its result")
 
 	_, cached := c.health.get()
 	assert.False(t, cached, "a partial result must never be cached")
+}
+
+// A check that honors its context is canceled by HEALTH_CHECK_TIMEOUT and is reported DOWN with the
+// context error instead of missing from the body, whether or not another check ignores the timeout.
+func TestContainer_Health_ReportsCheckCanceledByTimeout(t *testing.T) {
+	tests := []struct {
+		desc        string
+		withHungSvc bool
+	}{
+		{desc: "canceled check is reported"},
+		{desc: "canceled check is reported next to a hung one", withHungSvc: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			mongo := NewMockMongo(gomock.NewController(t))
+			mongo.EXPECT().HealthCheck(gomock.Any()).DoAndReturn(func(ctx context.Context) (any, error) {
+				<-ctx.Done()
+
+				return &datasource.Health{Status: datasource.StatusDown, Details: map[string]any{"error": ctx.Err().Error()}},
+					ctx.Err()
+			})
+
+			logger := logging.NewMockLogger(logging.ERROR)
+
+			c := &Container{
+				Logger:     logger,
+				appName:    "test-app",
+				appVersion: "test",
+				health:     newHealthProbe(time.Minute, 50*time.Millisecond),
+				Mongo:      mongo,
+				Services:   hungServices(t, logger, tc.withHungSvc),
+			}
+
+			result, ok := c.Health(t.Context()).(map[string]any)
+			require.True(t, ok)
+
+			assert.Equal(t, datasource.StatusDegraded, result["status"])
+			assertDownWith(t, result, "mongo", context.DeadlineExceeded)
+
+			if tc.withHungSvc {
+				assertDownWith(t, result, "hung-service", context.DeadlineExceeded)
+
+				_, cached := c.health.get()
+				assert.False(t, cached, "a round with a check still running must not be cached")
+			}
+		})
+	}
+}
+
+// assertDownWith checks that result reports key DOWN with err as its error detail. The mongo check
+// returns at the same moment the timeout fires, so its entry is either its own *datasource.Health or
+// the placeholder the timeout adds; both carry the same status and error.
+func assertDownWith(t *testing.T, result map[string]any, key string, err error) {
+	t.Helper()
+
+	require.Contains(t, result, key, "a backend that did not answer in time must be reported")
+
+	var health datasource.Health
+
+	switch h := result[key].(type) {
+	case datasource.Health:
+		health = h
+	case *datasource.Health:
+		health = *h
+	default:
+		require.Failf(t, "unexpected health value", "%s is %T", key, result[key])
+	}
+
+	assert.Equal(t, datasource.StatusDown, health.Status)
+	assert.Equal(t, err.Error(), health.Details[errorDetailKey])
+}
+
+// hungServices returns a service whose health endpoint never answers until the test ends, or no service.
+func hungServices(t *testing.T, logger logging.Logger, withHung bool) map[string]service.HTTP {
+	t.Helper()
+
+	if !withHung {
+		return nil
+	}
+
+	released := make(chan struct{})
+
+	hung := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		<-released
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	t.Cleanup(func() {
+		close(released)
+		hung.Close()
+	})
+
+	return map[string]service.HTTP{"hung-service": service.NewHTTPService(hung.URL, logger, nil)}
 }
 
 // With no timeout configured the round is bounded only by each backend client's own timeout, which
