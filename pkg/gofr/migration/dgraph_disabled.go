@@ -56,7 +56,7 @@ func (dgraphMigrator) getAppliedMigrations(*container.Container) (map[int64]stru
 	return nil, errDgraphMigratorOmitted
 }
 
-func (dm dgraphMigrator) beginTransaction(c *container.Container) transactionData {
+func (dm dgraphMigrator) beginTransaction(c *container.Container) (transactionData, error) {
 	return dm.migrator.beginTransaction(c)
 }
 

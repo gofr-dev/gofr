@@ -23,7 +23,7 @@ If the custom handlers ain't implemented on the struct, GoFr provides default ha
 - **Delete**  `/entity/{primary_key}` Deletes an existing record identified by the {primary_key} path parameter.
 
 `{primary_key}` is the snake_case name of the struct's first field, for example `id` for `ID` and `book_id` for `BookID`.
-GET and DELETE return `404 Not Found` when no row matches.
+GET, PUT and DELETE return `404 Not Found` when no row matches the primary key; PUT never creates a record.
 
 > [!NOTE]
 > The registered routes will have the same name as the given struct, but if we want to change route name, we can implement `RestPath` method in the struct:
@@ -154,4 +154,11 @@ The first field of the struct is always used as the primary key for data operati
 | `bool` | `BOOLEAN` or `TINYINT(1)` | Use `BOOLEAN` (supported by most SQL databases like PostgreSQL, MySQL) or `TINYINT(1)` in MySQL (where `0` is false, and `1` is true). |
 | `float32`, `float64` | `FLOAT`, `DOUBLE`, `DECIMAL` | Use `DECIMAL` for precise decimal numbers (e.g., financial data), `FLOAT` or `DOUBLE` for approximate floating-point numbers. |
 | `time.Time` | `DATE`, `TIME`, `DATETIME`, `TIMESTAMP` | Use `DATE` for just the date, `TIME` for the time of day, and `DATETIME` or `TIMESTAMP` for both date and time. |
+
+**5. SQL Dialects**
+
+The default handlers work with every SQL dialect GoFr supports. For `postgres`, `supabase` and `cockroachdb`,
+which all speak the PostgreSQL protocol, the generated queries quote identifiers with double quotes and use
+`$1, $2, ...` placeholders. For `mysql` and `sqlite` they use backticks and `?` placeholders.
+
 > #### Check out the example on how to add REST Handlers in GoFr: [Visit GitHub](https://github.com/gofr-dev/gofr/tree/main/examples/using-add-rest-handlers)

@@ -37,6 +37,11 @@ func (m *recordingMetrics) RecordHistogram(_ context.Context, _ string, _ float6
 }
 
 func (m *recordingMetrics) statuses() []string {
+	return m.values("status")
+}
+
+// values returns the value of the given label in every observation, in order.
+func (m *recordingMetrics) values(label string) []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -44,7 +49,7 @@ func (m *recordingMetrics) statuses() []string {
 
 	for _, l := range m.labels {
 		for i := 0; i+1 < len(l); i += 2 {
-			if l[i] == "status" {
+			if l[i] == label {
 				out = append(out, l[i+1])
 			}
 		}
@@ -249,6 +254,67 @@ func TestCommonFileSystem_RemoveAll(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
+		})
+	}
+}
+
+// Object stores list by plain string prefix, so listing "logs" also returns
+// "logs.txt" and "logs-archive/...": RemoveAll must delete only the directory
+// and what is under it (#4725).
+func TestCommonFileSystem_RemoveAll_ScopedToDirectory(t *testing.T) {
+	tests := []struct {
+		name    string
+		dirPath string
+		listed  []string
+		deleted []string
+	}{
+		{
+			name:    "siblings sharing the prefix are kept",
+			dirPath: "logs",
+			listed: []string{
+				"logs", "logs/", "logs/a.txt", "logs/sub/b.txt",
+				"logs.txt", "logs-archive/2025.tar", "logs2/c.txt",
+			},
+			deleted: []string{"logs", "logs/", "logs/a.txt", "logs/sub/b.txt"},
+		},
+		{
+			name:    "trailing slash on the directory",
+			dirPath: "logs/",
+			listed:  []string{"logs/", "logs/a.txt", "logs.txt"},
+			deleted: []string{"logs/", "logs/a.txt"},
+		},
+		{
+			name:    "leading ./ on the directory, listed without it",
+			dirPath: "./logs",
+			listed:  []string{"logs/a.txt", "logs.txt"},
+			deleted: []string{"logs/a.txt"},
+		},
+		{
+			name:    "repeated trailing slash, listed with one",
+			dirPath: "logs//",
+			listed:  []string{"logs/a.txt", "logs.txt"},
+			deleted: []string{"logs/a.txt"},
+		},
+		{
+			name:    "root has no boundary and deletes everything listed",
+			dirPath: "",
+			listed:  []string{"a.txt", "dir/b.txt"},
+			deleted: []string{"a.txt", "dir/b.txt"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl, mockProvider, fs := setupCommonFS(t)
+			defer ctrl.Finish()
+
+			mockProvider.EXPECT().ListObjects(gomock.Any(), tt.dirPath).Return(tt.listed, nil)
+
+			for _, obj := range tt.deleted {
+				mockProvider.EXPECT().DeleteObject(gomock.Any(), obj).Return(nil)
+			}
+
+			require.NoError(t, fs.RemoveAll(tt.dirPath))
 		})
 	}
 }
@@ -694,6 +760,159 @@ func TestCommonFileSystem_Create_Success(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.NotNil(t, f)
+}
+
+// A provider whose NewWriter cannot start a write returns a writer that reports the error
+// from Err() (#3146). Every call that opens a file for writing returns that error, together
+// with a file whose Write and Close return it too, so code that ignores the error does not
+// dereference a nil File.
+func TestCommonFileSystem_WriterStartError(t *testing.T) {
+	errStart := fmt.Errorf("cannot start write: %w", os.ErrPermission)
+
+	tests := []struct {
+		name string
+		open func(fs *CommonFileSystem) (File, error)
+	}{
+		{"Create", func(fs *CommonFileSystem) (File, error) { return fs.Create("out.txt") }},
+		{"CreateWithOptions", func(fs *CommonFileSystem) (File, error) {
+			return fs.CreateWithOptions(t.Context(), "out.txt", nil)
+		}},
+		{"OpenFile O_CREATE", func(fs *CommonFileSystem) (File, error) {
+			return fs.OpenFile("out.txt", os.O_CREATE|os.O_WRONLY, 0)
+		}},
+		{"OpenFile O_TRUNC", func(fs *CommonFileSystem) (File, error) {
+			return fs.OpenFile("out.txt", os.O_TRUNC|os.O_WRONLY, 0)
+		}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, mockProvider, fs := setupCommonFS(t)
+
+			mockProvider.EXPECT().
+				NewWriter(gomock.Any(), "out.txt").
+				Return(&failWriter{err: errStart})
+
+			f, err := tc.open(fs)
+			require.ErrorIs(t, err, errStart)
+			require.NotNil(t, f)
+
+			_, writeErr := f.Write([]byte("x"))
+			require.ErrorIs(t, writeErr, errStart)
+			require.ErrorIs(t, f.Close(), errStart)
+		})
+	}
+}
+
+// metadataProvider is a StorageProvider that also implements MetadataWriter.
+type metadataProvider struct {
+	*MockStorageProvider
+}
+
+func (metadataProvider) NewWriterWithOptions(context.Context, string, *FileOptions) io.WriteCloser {
+	return &bufWriteCloser{}
+}
+
+func TestCommonFileSystem_FileOperationsCarryProviderName(t *testing.T) {
+	expectWriter := func(p *MockStorageProvider) {
+		p.EXPECT().NewWriter(gomock.Any(), "a.txt").Return(&bufWriteCloser{})
+	}
+	write := func(f File) error {
+		_, err := f.Write([]byte("abc"))
+		return err
+	}
+
+	tests := []struct {
+		name         string
+		withMetadata bool
+		expect       func(p *MockStorageProvider)
+		open         func(fs *CommonFileSystem) (File, error)
+		use          func(f File) error
+		wantTypes    []string
+	}{
+		{
+			name:      "Create",
+			expect:    expectWriter,
+			open:      func(fs *CommonFileSystem) (File, error) { return fs.Create("a.txt") },
+			use:       write,
+			wantTypes: []string{OpCreate, OpWrite, OpClose},
+		},
+		{
+			name:   "CreateWithOptions without metadata support",
+			expect: expectWriter,
+			open: func(fs *CommonFileSystem) (File, error) {
+				return fs.CreateWithOptions(t.Context(), "a.txt", nil)
+			},
+			use:       write,
+			wantTypes: []string{OpCreateWithOptions, OpWrite, OpClose},
+		},
+		{
+			name:         "CreateWithOptions with metadata support",
+			withMetadata: true,
+			expect:       func(*MockStorageProvider) {},
+			open: func(fs *CommonFileSystem) (File, error) {
+				return fs.CreateWithOptions(t.Context(), "a.txt", nil)
+			},
+			use:       write,
+			wantTypes: []string{OpCreateWithOptions, OpWrite, OpClose},
+		},
+		{
+			name:   "OpenFile for append",
+			expect: expectWriter,
+			open: func(fs *CommonFileSystem) (File, error) {
+				return fs.OpenFile("a.txt", os.O_WRONLY|os.O_APPEND, 0)
+			},
+			use:       write,
+			wantTypes: []string{OpOpenFile, OpWrite, OpClose},
+		},
+		{
+			name: "Open",
+			expect: func(p *MockStorageProvider) {
+				p.EXPECT().StatObject(gomock.Any(), "a.txt").Return(&ObjectInfo{Name: "a.txt", Size: 3}, nil)
+				p.EXPECT().NewReader(gomock.Any(), "a.txt").Return(io.NopCloser(strings.NewReader("abc")), nil)
+			},
+			open: func(fs *CommonFileSystem) (File, error) { return fs.Open("a.txt") },
+			use: func(f File) error {
+				_, err := f.Read(make([]byte, 3))
+				return err
+			},
+			wantTypes: []string{OpOpen, OpRead, OpClose},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockProvider := NewMockStorageProvider(gomock.NewController(t))
+			tt.expect(mockProvider)
+
+			metrics := &recordingMetrics{}
+			fs := &CommonFileSystem{Provider: mockProvider, ProviderName: "GCS", Metrics: metrics}
+
+			if tt.withMetadata {
+				fs.Provider = metadataProvider{mockProvider}
+			}
+
+			f, err := tt.open(fs)
+			require.NoError(t, err)
+			require.NoError(t, tt.use(f))
+			require.NoError(t, f.Close())
+
+			assert.Equal(t, tt.wantTypes, metrics.values("type"))
+			assert.Equal(t, []string{"GCS", "GCS", "GCS"}, metrics.values("provider"))
+		})
+	}
+}
+
+func TestCommonFileSystem_Create_NilWriter(t *testing.T) {
+	_, mockProvider, fs := setupCommonFS(t)
+
+	mockProvider.EXPECT().
+		NewWriter(gomock.Any(), "out.txt").
+		Return(nil)
+
+	f, err := fs.Create("out.txt")
+	require.ErrorIs(t, err, errWriterNil)
+	assert.Nil(t, f)
 }
 
 func TestCommonFileSystem_Open_Success(t *testing.T) {

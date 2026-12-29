@@ -163,7 +163,8 @@ func Test_ClickHouseCommitMigration(t *testing.T) {
 func Test_ClickHouseBeginTransaction(t *testing.T) {
 	logs := testutil.StdoutOutputForFunc(func() {
 		mg, _, mockContainer := clickHouseSetup(t)
-		mg.beginTransaction(mockContainer)
+		_, err := mg.beginTransaction(mockContainer)
+		require.NoError(t, err)
 	})
 
 	assert.Contains(t, logs, "Clickhouse Migrator begin successfully")

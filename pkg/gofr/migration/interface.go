@@ -194,7 +194,7 @@ type migrator interface {
 	// getAppliedMigrations returns the versions of every migration recorded as applied, across the whole chain.
 	getAppliedMigrations(c *container.Container) (map[int64]struct{}, error)
 
-	beginTransaction(c *container.Container) transactionData
+	beginTransaction(c *container.Container) (transactionData, error)
 
 	commitMigration(c *container.Container, data *transactionData) error
 	rollback(c *container.Container, data *transactionData)

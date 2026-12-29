@@ -310,6 +310,11 @@ func (fw *failWriter) Close() error {
 	return fw.err
 }
 
+// Err returns the error, so that file.CommonFileSystem returns it from Create at once.
+func (fw *failWriter) Err() error {
+	return fw.err
+}
+
 // StatObject returns metadata for the given object.
 func (s *storageAdapter) StatObject(ctx context.Context, name string) (*file.ObjectInfo, error) {
 	if name == "" {

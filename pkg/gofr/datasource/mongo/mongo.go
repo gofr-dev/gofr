@@ -38,7 +38,8 @@ type Config struct {
 	Password string
 	Port     int
 	Database string
-	// Deprecated Provide Host User Password Port Instead and driver will generate the URI
+	// URI is the full connection string, mongodb:// or mongodb+srv://, and is the way to reach SRV clusters
+	// such as MongoDB Atlas. When it is empty, the URI is built from Host, Port, User, Password and Database.
 	URI               string
 	ConnectionTimeout time.Duration
 }
@@ -46,6 +47,9 @@ type Config struct {
 const (
 	defaultTimeout = 5 * time.Second
 	statusDown     = "DOWN"
+
+	schemeMongoDB    = "mongodb"
+	schemeMongoDBSRV = "mongodb+srv"
 )
 
 var (
@@ -118,7 +122,7 @@ func (c *Client) Connect() {
 	// Only the host is stored, never the full URI, as it may contain credentials.
 	c.uri = host
 
-	c.logger.Debugf("connecting to MongoDB at %v to database %v", c.config.Host, c.config.Database)
+	c.logger.Debugf("connecting to MongoDB at %v to database %v", host, c.config.Database)
 
 	ctx, cancel := context.WithTimeout(context.Background(), c.connectionTimeout())
 	defer cancel()
@@ -195,16 +199,18 @@ func generateMongoURI(config *Config) (uri, host string, err error) {
 	q.Set("authSource", "admin")
 	u.RawQuery = q.Encode()
 
-	return u.String(), u.Hostname(), nil
+	// Keep the host used for logs, metrics and health independent of the credentials in u.
+	return u.String(), config.Host, nil
 }
 
 func getDBHost(uri string) (host string, err error) {
 	parsedURL, err := url.ParseRequestURI(uri)
 	if err != nil {
-		return "", err
+		// The parser error quotes the input URI, which may contain credentials.
+		return "", errParseHost
 	}
 
-	if parsedURL.Scheme != "mongodb" {
+	if parsedURL.Scheme != schemeMongoDB && parsedURL.Scheme != schemeMongoDBSRV {
 		return "", errIncorrectURI
 	}
 

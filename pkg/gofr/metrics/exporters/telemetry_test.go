@@ -2,7 +2,6 @@ package exporters
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -11,79 +10,92 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"gofr.dev/pkg/gofr/version"
 )
 
-func TestSendFrameworkStartupTelemetry_Disabled(t *testing.T) {
+// runInline runs the launched function synchronously, so tests need no sleeps.
+func runInline(f func()) { f() }
+
+// The tests below never call SendFrameworkStartupTelemetry, the only path to defaultTelemetryEndpoint,
+// so no test sends anything to gofr.dev.
+
+// newTelemetryServer returns a server that forwards every decoded payload to the returned buffered channel.
+func newTelemetryServer(t *testing.T) (server *httptest.Server, payloads chan TelemetryData) {
+	t.Helper()
+
+	ch := make(chan TelemetryData, 4)
+
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var data TelemetryData
+
+		assert.Equal(t, http.MethodPost, r.Method)
+		assert.Equal(t, "application/json", r.Header.Get("Content-Type"))
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&data))
+
+		ch <- data
+
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	t.Cleanup(server.Close)
+
+	payloads = ch
+
+	return server, payloads
+}
+
+func TestSendStartupTelemetry_Disabled(t *testing.T) {
+	t.Setenv("GOFR_TELEMETRY", "false")
+
+	server, ch := newTelemetryServer(t)
+
+	sendStartupTelemetry("test-app", "1.0.0", server.URL, runInline)
+
+	assert.Empty(t, ch, "Expected no telemetry when disabled")
+}
+
+func TestSendStartupTelemetry_Enabled(t *testing.T) {
 	t.Setenv("GOFR_TELEMETRY", "true")
 
-	requestMade := false
+	server, ch := newTelemetryServer(t)
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		requestMade = true
+	sendStartupTelemetry("test-app", "1.0.0", server.URL, runInline)
 
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
+	require.Len(t, ch, 1)
 
-	SendFrameworkStartupTelemetry("test-app", "1.0.0")
-	time.Sleep(100 * time.Millisecond)
+	got := <-ch
 
-	assert.False(t, requestMade, "Expected no telemetry when disabled")
+	assert.Equal(t, "test-app", got.ServiceName)
+	assert.Equal(t, "1.0.0", got.ServiceVersion)
+	assert.Equal(t, telemetrySource, got.Source)
+	assert.Equal(t, version.Framework, got.FrameworkVersion)
+	assert.Equal(t, runtime.Version(), got.GoVersion)
+	assert.Equal(t, runtime.GOOS, got.OS)
+	assert.Equal(t, runtime.GOARCH, got.Architecture)
+
+	_, err := uuid.Parse(got.EventID)
+	require.NoError(t, err)
+
+	_, err = time.Parse(time.RFC3339, got.Timestamp)
+	require.NoError(t, err)
 }
 
-func TestSendFrameworkStartupTelemetry_DefaultValues(t *testing.T) {
-	var receivedData TelemetryData
+func TestSendTelemetryData_DefaultValues(t *testing.T) {
+	server, ch := newTelemetryServer(t)
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		assert.NoError(t, err)
+	// Empty values must fall back to the defaults.
+	sendTelemetryData("", "", server.URL)
 
-		err = json.Unmarshal(body, &receivedData)
-		assert.NoError(t, err)
+	require.Len(t, ch, 1)
 
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
+	got := <-ch
 
-	// Test with empty values to verify defaults.
-	testSendTelemetryData("", "", server.URL)
-	time.Sleep(100 * time.Millisecond)
-
-	assert.Equal(t, defaultAppName, receivedData.ServiceName)
-	assert.Equal(t, "unknown", receivedData.ServiceVersion)
-	assert.Equal(t, "gofr-framework", receivedData.Source)
-	assert.Equal(t, 0, receivedData.RawDataSize)
-}
-
-// Helper function that replicates sendTelemetryData but with configurable endpoint.
-func testSendTelemetryData(appName, appVersion, endpoint string) {
-	if appName == "" {
-		appName = defaultAppName
-	}
-
-	if appVersion == "" {
-		appVersion = "unknown"
-	}
-
-	now := time.Now().UTC()
-
-	data := TelemetryData{
-		Timestamp:        now.Format(time.RFC3339),
-		EventID:          uuid.New().String(),
-		Source:           "gofr-framework",
-		ServiceName:      appName,
-		ServiceVersion:   appVersion,
-		RawDataSize:      0,
-		FrameworkVersion: version.Framework,
-		GoVersion:        runtime.Version(),
-		OS:               runtime.GOOS,
-		Architecture:     runtime.GOARCH,
-		StartupTime:      now.Format(time.RFC3339),
-	}
-
-	sendToEndpoint(&data, endpoint)
+	assert.Equal(t, defaultAppName, got.ServiceName)
+	assert.Equal(t, "unknown", got.ServiceVersion)
+	assert.Equal(t, telemetrySource, got.Source)
+	assert.Equal(t, 0, got.RawDataSize)
 }
 
 func TestSendToEndpoint(t *testing.T) {

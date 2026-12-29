@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"gofr.dev/pkg/gofr/datasource"
+	"gofr.dev/pkg/gofr/internal/untraced"
 )
 
 const (
@@ -21,7 +22,7 @@ func (r *Redis) HealthCheck() datasource.Health {
 
 	h.Details["host"] = r.config.addr()
 
-	ctx, cancel := context.WithTimeout(context.Background(), healthCheckTimeout)
+	ctx, cancel := context.WithTimeout(untraced.Skip(context.Background()), healthCheckTimeout)
 	defer cancel()
 
 	if r.Client == nil {
@@ -63,7 +64,7 @@ func (ps *PubSub) Health() datasource.Health {
 
 	res.Details["mode"] = mode
 
-	ctx, cancel := context.WithTimeout(context.Background(), defaultRetryTimeout)
+	ctx, cancel := context.WithTimeout(untraced.Skip(context.Background()), defaultRetryTimeout)
 	defer cancel()
 
 	if err := ps.client.Ping(ctx).Err(); err != nil {

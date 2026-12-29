@@ -15,6 +15,8 @@ With GoFr, connecting to different SQL databases is as straightforward as settin
 
 If `DB_DIALECT` is not set, GoFr does not initialize SQL and `ctx.SQL` is nil, so an app can guard on `ctx.SQL == nil`.
 GoFr logs an error at startup when `DB_DIALECT` is missing but `DB_HOST` or `DB_NAME` is set, since that usually means the dialect was forgotten.
+`DB_HOST` is optional. When `DB_DIALECT` is a networked dialect (`mysql`, `postgres`, `cockroachdb`, or `supabase` without `SUPABASE_PROJECT_REF`)
+and `DB_HOST` is empty, GoFr logs a warning and connects to the database on the local machine.
 
 ## Usage for PostgreSQL and MySQL
 To connect with PostgreSQL, set `DB_DIALECT` to `postgres`. Similarly, To connect with MySQL, simply set `DB_DIALECT` to `mysql`.
@@ -34,6 +36,14 @@ quoted when it is empty or holds a space, a single quote or a backslash, and pas
 unchanged when it is already quoted or escaped: that covers `DB_HOST`, `DB_PORT`, `DB_USER`,
 `DB_PASSWORD`, `DB_NAME` and `DB_SSL_MODE`. Keep the raw value in `.env` — a password such as
 `p@ss w0rd` or `ab\cd` works as it is.
+
+With `DB_SSL_MODE=verify-ca` or `verify-full`, `DB_TLS_CA_CERT` is added to that connection string as
+`sslrootcert`, so the server certificate is checked against the CA file you name. Every other mode
+ignores `DB_TLS_CA_CERT`: `require` encrypts the connection but does not check the certificate against it.
+
+Supabase serves a certificate signed by its own CA. To use `verify-ca` or `verify-full` with it, set
+`DB_TLS_CA_CERT` to Supabase's root certificate (download it from the database settings in the
+Supabase dashboard). Without it, GoFr logs a warning and connects with `require`.
 
 ## Usage for SQLite
 To connect with SQLite, set `DB_DIALECT` to `sqlite` and `DB_NAME` to the name of your DB File. If the DB file already exists then it will be used otherwise a new one will be created.

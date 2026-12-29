@@ -22,8 +22,6 @@ func (uf *formData) setSliceOrArrayValue(value reflect.Value, data string) (bool
 		return false, fmt.Errorf("%w: %s", errUnsupportedKind, value.Kind())
 	}
 
-	elemType := value.Type().Elem()
-
 	elements := strings.Split(data, ",")
 
 	// Create a new slice/array with appropriate length and capacity
@@ -37,17 +35,12 @@ func (uf *formData) setSliceOrArrayValue(value reflect.Value, data string) (bool
 		newSlice = reflect.New(value.Type()).Elem()
 	}
 
-	// Create a reusable element value to avoid unnecessary allocations
-	elemValue := reflect.New(elemType).Elem()
-
-	// Set the elements of the slice/array
+	// Bind straight into each destination element: every index is a fresh zero value, so pointer
+	// elements get their own pointee and struct elements start empty.
 	for i, strVal := range elements {
-		// Update the reusable element value
-		if _, err := uf.setFieldValue(elemValue, strVal); err != nil {
+		if _, err := uf.setFieldValue(newSlice.Index(i), strVal); err != nil {
 			return false, fmt.Errorf("%w %d: %w", errSettingValueFailure, i, err)
 		}
-
-		newSlice.Index(i).Set(elemValue)
 	}
 
 	value.Set(newSlice)

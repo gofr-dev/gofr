@@ -109,8 +109,17 @@ func (m *metricsManager) NewUpDownCounter(name, desc string) {
 //	within a certain range, and the last bucket includes all values above 1000ms (represented by +Inf,
 //	which stands for positive infinity).
 func (m *metricsManager) NewHistogram(name, desc string, buckets ...float64) {
-	histogram, err := m.meter.Float64Histogram(name, metric.WithDescription(desc),
-		metric.WithExplicitBucketBoundaries(buckets...))
+	opts := []metric.Float64HistogramOption{metric.WithDescription(desc)}
+
+	// Only set explicit boundaries when the caller provides them. From OpenTelemetry
+	// 1.48, passing WithExplicitBucketBoundaries with no values sets an empty boundary
+	// set, which exports a single +Inf bucket; omitting it keeps the SDK default
+	// boundaries, as before.
+	if len(buckets) > 0 {
+		opts = append(opts, metric.WithExplicitBucketBoundaries(buckets...))
+	}
+
+	histogram, err := m.meter.Float64Histogram(name, opts...)
 	if err != nil {
 		m.logger.Error(err)
 
