@@ -513,3 +513,29 @@ func TestCreateLocalCopies_DirectoryCreationErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestNewZip_BadChecksum(t *testing.T) {
+	content := []byte("file1.txt content")
+	zipContent := bytes.NewBuffer(nil)
+	zipWriter := zip.NewWriter(zipContent)
+
+	fileWriter, err := zipWriter.CreateHeader(&zip.FileHeader{Name: "file1.txt", Method: zip.Store})
+	require.NoError(t, err)
+
+	_, err = fileWriter.Write(content)
+	require.NoError(t, err)
+	require.NoError(t, zipWriter.Close())
+
+	raw := zipContent.Bytes()
+	// Flip one byte of the stored CRC-32 in the local header (offset 14)
+	// and in the central directory entry (CRC at offset 16 of PK\\x01\\x02).
+	raw[14] ^= 0xFF
+
+	central := bytes.Index(raw, []byte{'P', 'K', 1, 2})
+	require.NotEqual(t, -1, central)
+
+	raw[central+16] ^= 0xFF
+
+	_, err = NewZip(raw)
+	require.ErrorIs(t, err, zip.ErrChecksum)
+}

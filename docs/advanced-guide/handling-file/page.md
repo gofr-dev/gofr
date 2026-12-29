@@ -384,33 +384,19 @@ err := ctx.File.MkdirAll("my_dir/sub_dir", os.ModePerm)
 
 ### Get current Directory
 
+`Getwd` returns the store's configured location, for example `local` on the local store or the bucket name on cloud stores. It is not a filesystem path.
+
 ```go
-currentDir, err := ctx.File.Getwd()
+location, err := ctx.File.Getwd()
 ```
 
 ### Change current Directory
 
-To switch to parent directory
+`ChDir(dirname string) error` is not supported on any built-in store, local and Azure included. Every store returns a "changing directory is not supported in cloud storage" error, because the file stores have no concept of a current directory. Pass full paths to the other methods instead.
 
 ```go
-currentDir, err := ctx.File.Chdir("..")
+err := ctx.File.ChDir("sub_dir") // always returns an error
 ```
-
-To switch to another directory in same parent directory
-
-```go
-currentDir, err := ctx.File.Chdir("../my_dir2")
-```
-
-To switch to a subfolder of the current directory
-
-```go
-currentDir, err := ctx.File.Chdir("sub_dir")
-```
-
-> Note: This method attempts to change the directory, but S3's flat structure and fixed bucket
-> make this operation inapplicable. Similarly, GCS uses a flat structure where directories are simulated through object prefixes.
-> Azure File Storage supports directory operations natively, so `Chdir` works as expected.
 
 ### Read a Directory
 

@@ -14,6 +14,8 @@ type ErrorDB struct {
 
 func (e ErrorDB) Error() string {
 	switch {
+	case e.Err == nil && e.Message == "":
+		return "database error"
 	case e.Message == "":
 		return e.Err.Error()
 	case e.Err == nil:
@@ -35,6 +37,10 @@ func (ErrorDB) StatusCode() int {
 
 // ErrorRecordNotFound represents the scenario where no records are found in the DB for the given ID.
 type ErrorRecordNotFound ErrorDB
+
+func (e ErrorRecordNotFound) Error() string {
+	return ErrorDB(e).Error()
+}
 
 // StatusCode implementation on the ErrorRecordNotFound is an aberration
 // since the errors in datasource package should not have anything to do with HTTP status codes.

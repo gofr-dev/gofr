@@ -46,3 +46,19 @@ func TestErrorRecordNotFound_StatusCode(t *testing.T) {
 
 	assert.Equal(t, http.StatusNotFound, dbErr.StatusCode(), "TEST Failed.\n")
 }
+
+func TestErrorDB_ZeroValue(t *testing.T) {
+	var err error = ErrorDB{}
+
+	assert.Equal(t, "database error", err.Error())
+}
+
+func TestErrorRecordNotFound_IsError(t *testing.T) {
+	var err error = ErrorRecordNotFound{Message: "no such record"}
+
+	assert.Equal(t, "no such record", err.Error())
+
+	var zero error = ErrorRecordNotFound{}
+
+	assert.Equal(t, "database error", zero.Error())
+}
