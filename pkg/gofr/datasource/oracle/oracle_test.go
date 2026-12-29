@@ -1155,12 +1155,20 @@ func TestClient_Exec_RecordsHistogram(t *testing.T) {
 	mockMetrics := NewMockMetrics(gomock.NewController(t))
 	c.metrics = mockMetrics
 
-	mockConn.EXPECT().Exec(gomock.Any(), "SELECT 1").Return(nil)
+	const insertQuery = "\n\tinsert INTO users (id) VALUES (1)"
+
+	mockConn.EXPECT().Exec(gomock.Any(), insertQuery).Return(nil)
 	mockLogger.EXPECT().Debug(gomock.Any())
 	mockMetrics.EXPECT().RecordHistogram(gomock.Any(), "app_oracle_stats", gomock.Any(),
-		"hostname", "localhost", "database", "FREEPDB1", "type", "exec")
+		"hostname", "localhost", "database", "FREEPDB1", "type", "INSERT")
 
-	require.NoError(t, c.Exec(t.Context(), "SELECT 1"))
+	require.NoError(t, c.Exec(t.Context(), insertQuery))
+}
+
+func TestGetOperationType(t *testing.T) {
+	assert.Equal(t, "SELECT", getOperationType("select 1 FROM dual"))
+	assert.Equal(t, "MERGE", getOperationType("\n\tMerge\nINTO users"))
+	assert.Empty(t, getOperationType(" \n"))
 }
 
 func TestClient_Select_RecordsHistogram(t *testing.T) {
@@ -1173,7 +1181,7 @@ func TestClient_Select_RecordsHistogram(t *testing.T) {
 	mockConn.EXPECT().Select(gomock.Any(), dest, "SELECT 1").Return(nil)
 	mockLogger.EXPECT().Debug(gomock.Any())
 	mockMetrics.EXPECT().RecordHistogram(gomock.Any(), "app_oracle_stats", gomock.Any(),
-		"hostname", "localhost", "database", "FREEPDB1", "type", "select")
+		"hostname", "localhost", "database", "FREEPDB1", "type", "SELECT")
 
 	require.NoError(t, c.Select(t.Context(), dest, "SELECT 1"))
 }

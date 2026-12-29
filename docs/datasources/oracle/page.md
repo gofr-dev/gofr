@@ -31,7 +31,7 @@ This approach allows users to easily inject any compatible Oracle driver, provid
 If the connection could not be set up (for example an empty host or an invalid port), `Exec` and `Select` return the error `oracle connection not established` and the health check reports `DOWN`.
 
 ## Metrics
-`Exec` and `Select` record the `app_oracle_stats` histogram (response time in microseconds, the same unit as the ClickHouse, MongoDB and Redis datasources) with the labels `hostname`, `database` and `type` (`exec` or `select`). Statements run inside a transaction are logged but not recorded. The `hostname` and `database` labels come from the configured host and service, which may differ from the host named in a connection string.
+`Exec` and `Select` record the `app_oracle_stats` histogram (response time in microseconds, the same unit as the ClickHouse, MongoDB and Redis datasources) with the labels `hostname`, `database` and `type` (the SQL verb, such as `SELECT` or `INSERT`). Statements run inside a transaction are logged but not recorded. The `hostname` and `database` labels come from the configured host and service, which may differ from the host named in a connection string.
 
 ## Important: Oracle Database Must Exist
 

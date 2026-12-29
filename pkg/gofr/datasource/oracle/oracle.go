@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
 	// Import for Oracle driver registration.
@@ -330,7 +331,7 @@ func (c *Client) sendOperationStats(start time.Time, methodType, query, method s
 
 	if c.metrics != nil {
 		c.metrics.RecordHistogram(context.Background(), "app_oracle_stats", float64(duration),
-			"hostname", c.config.Host, "database", c.config.Service, "type", method)
+			"hostname", c.config.Host, "database", c.config.Service, "type", getOperationType(query))
 	}
 
 	if span != nil {
@@ -338,6 +339,17 @@ func (c *Client) sendOperationStats(start time.Time, methodType, query, method s
 
 		span.SetAttributes(attribute.Int64(fmt.Sprintf("oracle.%v.duration", method), duration))
 	}
+}
+
+// getOperationType returns the SQL verb of a query (SELECT, INSERT, ...): its first whitespace-separated
+// token, upper-cased.
+func getOperationType(query string) string {
+	fields := strings.Fields(query)
+	if len(fields) == 0 {
+		return ""
+	}
+
+	return strings.ToUpper(fields[0])
 }
 
 type Health struct {
