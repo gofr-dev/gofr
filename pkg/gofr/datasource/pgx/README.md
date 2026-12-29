@@ -3,7 +3,7 @@
 `pgx` runs GoFr's SQL datasource (`ctx.SQL`) over
 [`jackc/pgx/v5`](https://github.com/jackc/pgx) instead of `lib/pq`, for
 PostgreSQL, Supabase and CockroachDB. It reads the same `DB_*` configuration as
-GoFr's built-in PostgreSQL support, and adds the `DB_TLS_*` certificate settings.
+GoFr's built-in PostgreSQL support, and adds the `DB_TLS_CLIENT_*` certificate settings.
 
 It is published as a separate module, so pgx is only added to applications that
 use it. The module does not import GoFr core.

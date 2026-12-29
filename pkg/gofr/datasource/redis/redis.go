@@ -175,15 +175,23 @@ func NewClient(c config.Config, logger datasource.Logger, metrics Metrics) *Redi
 	return r
 }
 
-// tracingOptions returns the redisotel options derived from the config. With
-// hideArgs set, spans omit db.statement, which would otherwise carry the full
-// command including keys and values.
+// go-redis dials from a background context, losing both the caller's trace and
+// the health-check marker. One pool checkout can otherwise start a separate
+// trace for every retry. The command span still records latency and errors.
 func tracingOptions(cfg *Config) []otel.TracingOption {
-	if cfg.hideArgs {
-		return []otel.TracingOption{otel.WithDBStatement(false)}
+	return []otel.TracingOption{
+		otel.WithDialFilter(true),
+		otel.WithDBStatement(!cfg.hideArgs),
+		otel.WithCommandFilter(skipTrace),
 	}
+}
 
-	return nil
+// The client can be created before GoFr installs its sampler. Filter framework
+// checks at the source and retain redisotel's credential filtering.
+func skipTrace(cmd redis.Cmder) bool {
+	_, probe := cmd.(healthCommand)
+
+	return probe || otel.DefaultCommandFilter(cmd)
 }
 
 // retryConnect pings Redis every interval until it answers, then adds tracing instrumentation.
@@ -256,17 +264,21 @@ func NewPubSub(conf config.Config, logger datasource.Logger, metrics Metrics) pu
 	ctx, cancel := context.WithTimeout(ps.ctx, redisPingTimeout)
 	defer cancel()
 
-	if err := rc.Ping(ctx).Err(); err == nil {
-		if err = otel.InstrumentTracing(rc, tracingOptions(redisConfig)...); err != nil {
+	pingErr := rc.Ping(ctx).Err()
+	if pingErr == nil {
+		if err := otel.InstrumentTracing(rc, tracingOptions(redisConfig)...); err != nil {
 			logger.Errorf("could not add tracing instrumentation, error: %s", err)
 		}
 
 		logger.Infof("connected to redis at %s on database %d", redisConfig.addr(), redisConfig.DB)
 	} else {
-		logger.Errorf("could not connect to redis at '%s' on database %d, error: %s", redisConfig.addr(), redisConfig.DB, err)
+		logger.Errorf("could not connect to redis at '%s' on database %d, error: %s", redisConfig.addr(), redisConfig.DB, pingErr)
 
 		go retryConnect(rc, redisConfig, logger, defaultRetryTimeout, ps.ctx.Done())
 	}
+
+	// Reuse the startup result instead of racing a second PING against hook setup.
+	go ps.monitorConnection(ps.ctx, pingErr == nil)
 
 	return ps
 }
@@ -313,7 +325,6 @@ func newPubSub(client *redis.Client, redisCfg *Config, logger datasource.Logger,
 	}
 
 	ps.ctx, ps.cancel = context.WithCancel(context.Background())
-	go ps.monitorConnection(ps.ctx)
 
 	return ps
 }

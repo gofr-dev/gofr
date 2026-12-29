@@ -12,6 +12,8 @@ import (
 
 	"gofr.dev/pkg/gofr/config"
 	"gofr.dev/pkg/gofr/container"
+	"gofr.dev/pkg/gofr/http/middleware"
+	"gofr.dev/pkg/gofr/internal/untraced"
 	"gofr.dev/pkg/gofr/metrics"
 )
 
@@ -107,7 +109,11 @@ func metricsHealthCacheTTL(conf config.Config) time.Duration {
 // signature, and the metrics package's independence from container, stay untouched.
 func newMetricsMux(c *container.Container, healthCacheTTL time.Duration) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/health", detailedHealthHandler(c, healthCacheTTL))
+	health := middleware.Tracer(detailedHealthHandler(c, healthCacheTTL))
+
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		health.ServeHTTP(w, r.WithContext(untraced.Skip(r.Context())))
+	})
 	mux.Handle("/", metrics.GetHandler(c.Metrics()))
 
 	return mux
@@ -120,26 +126,31 @@ type healthBodyCache struct {
 
 	// Guarded by mu.
 	mu       sync.Mutex
-	body     []byte
+	result   healthBody
 	storedAt time.Time
 }
 
-func (h *healthBodyCache) get() ([]byte, bool) {
+type healthBody struct {
+	data     []byte
+	degraded bool
+}
+
+func (h *healthBodyCache) get() (healthBody, bool) {
 	if h.ttl == 0 {
-		return nil, false
+		return healthBody{}, false
 	}
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	if h.body == nil || time.Since(h.storedAt) > h.ttl {
-		return nil, false
+	if h.result.data == nil || time.Since(h.storedAt) > h.ttl {
+		return healthBody{}, false
 	}
 
-	return h.body, true
+	return h.result, true
 }
 
-func (h *healthBodyCache) set(body []byte) {
+func (h *healthBodyCache) set(body healthBody) {
 	if h.ttl == 0 {
 		return
 	}
@@ -147,7 +158,7 @@ func (h *healthBodyCache) set(body []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	h.body = body
+	h.result = body
 	h.storedAt = time.Now()
 }
 
@@ -178,7 +189,10 @@ func detailedHealthHandler(c *container.Container, cacheTTL time.Duration) http.
 		if !ok {
 			var err error
 
-			body, err = json.Marshal(c.Health(r.Context()))
+			result, _ := c.Health(r.Context()).(map[string]any)
+			body.degraded = result["status"] != statusUp
+
+			body.data, err = json.Marshal(result)
 			if err != nil {
 				c.Errorf("failed to encode detailed health response: %v", err)
 				http.Error(w, "failed to encode health response", http.StatusInternalServerError)
@@ -189,9 +203,13 @@ func detailedHealthHandler(c *container.Container, cacheTTL time.Duration) http.
 			cache.set(body)
 		}
 
+		if body.degraded {
+			untraced.Degraded(r.Context())
+		}
+
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 
-		_, _ = w.Write(body)
+		_, _ = w.Write(body.data)
 	}
 }

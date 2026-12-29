@@ -12,6 +12,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"gofr.dev/pkg/gofr/datasource"
+	"gofr.dev/pkg/gofr/internal/untraced"
 )
 
 // redisHook is a custom Redis hook for logging queries and their durations.
@@ -83,13 +84,22 @@ func (*redisHook) DialHook(next redis.DialHook) redis.DialHook {
 	return next
 }
 
+// redisotel's command filter receives only the command. Carry the health
+// marker through to it without filtering an application's own INFO or PING.
+type healthCommand struct{ redis.Cmder }
+
 // ProcessHook implements the redis.ProcessHook interface.
 func (r *redisHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
+		name := cmd.Name()
+		if (name == "info" || name == "ping") && untraced.Skipped(ctx) {
+			cmd = healthCommand{cmd}
+		}
+
 		start := time.Now()
 		err := next(ctx, cmd)
 
-		r.sendOperationStats(start, cmd.Name(), logArgs(cmd.Args(), r.config.hideArgs)...)
+		r.sendOperationStats(start, name, logArgs(cmd.Args(), r.config.hideArgs)...)
 
 		return err
 	}
