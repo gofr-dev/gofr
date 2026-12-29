@@ -138,7 +138,7 @@ func (c *Client) QueryWithCtx(ctx context.Context, dest any, stmt string, values
 	rv := rvo.Elem()
 	iter := c.cassandra.session.query(stmt, values...).iter()
 
-	// gocql only reports a failed query through Close, scan/numRows just look
+	// gocql only reports a failed query through Close, a failed scan just looks
 	// like an empty result set. Close on every path and keep the first error.
 	defer func() {
 		if closeErr := iter.close(); closeErr != nil {
@@ -152,21 +152,7 @@ func (c *Client) QueryWithCtx(ctx context.Context, dest any, stmt string, values
 
 	switch rv.Kind() {
 	case reflect.Slice:
-		numRows := iter.numRows()
-
-		for numRows > 0 {
-			val := reflect.New(rv.Type().Elem())
-
-			if rv.Type().Elem().Kind() == reflect.Struct {
-				c.rowsToStruct(iter, val)
-			} else {
-				_ = iter.scan(val.Interface())
-			}
-
-			rv = reflect.Append(rv, val.Elem())
-
-			numRows--
-		}
+		rv = c.scanRows(iter, rv)
 
 		if rvo.Elem().CanSet() {
 			rvo.Elem().Set(rv)
@@ -266,7 +252,31 @@ func toGocqlBatchType(batchType int) (gocql.BatchType, bool) {
 	}
 }
 
-func (c *Client) rowsToStruct(iter iterator, vo reflect.Value) {
+// scanRows scans every row of iter into the slice rv and returns the grown slice. gocql fetches the next page
+// when a scan reaches the end of the current one, so it scans until the iterator is exhausted; stopping after
+// the rows of the first page would drop the rest. The columns and field pointers are worked out once and every
+// row is scanned into the same element, which is copied into the slice and then zeroed, so the end of the
+// result costs only the final scan that reports no row.
+func (c *Client) scanRows(iter iterator, rv reflect.Value) reflect.Value {
+	val := reflect.New(rv.Type().Elem())
+
+	var dest []any
+	if val.Elem().Kind() == reflect.Struct {
+		dest = c.getFields(c.getColumnsFromColumnsInfo(iter.columns()), c.getFieldNameIndex(val.Elem()), val.Elem())
+	} else {
+		dest = []any{val.Interface()}
+	}
+
+	for iter.scan(dest...) {
+		rv = reflect.Append(rv, val.Elem())
+		val.Elem().SetZero()
+	}
+
+	return rv
+}
+
+// rowsToStruct scans the next row into the struct vo, and reports whether there was one.
+func (c *Client) rowsToStruct(iter iterator, vo reflect.Value) bool {
 	v := vo
 	if vo.Kind() == reflect.Pointer {
 		v = vo.Elem()
@@ -276,11 +286,13 @@ func (c *Client) rowsToStruct(iter iterator, vo reflect.Value) {
 	fieldNameIndex := c.getFieldNameIndex(v)
 	fields := c.getFields(columns, fieldNameIndex, v)
 
-	_ = iter.scan(fields...)
+	scanned := iter.scan(fields...)
 
 	if vo.CanSet() {
 		vo.Set(v)
 	}
+
+	return scanned
 }
 
 func (c *Client) rowsToStructCAS(query query, vo reflect.Value) (bool, error) {

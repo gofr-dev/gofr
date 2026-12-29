@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/gocql/gocql"
@@ -134,6 +135,7 @@ func Test_Query(t *testing.T) {
 	}
 
 	mockStructSlice := make([]Users, 0)
+	mockStructSliceNull := make([]Users, 0)
 	mockIntSlice := make([]int, 0)
 	mockStruct := Users{}
 	mockInt := 0
@@ -149,31 +151,39 @@ func Test_Query(t *testing.T) {
 		expRes   any
 		expErr   error
 	}{
-		{"success case: struct slice", &mockStructSlice, func() {
+		{"success case: struct slice reads every row", &mockStructSlice, func() {
 			mockDeps.mockLogger.EXPECT().Debug(gomock.AssignableToTypeOf(&QueryLog{}))
 			mockDeps.mockSession.EXPECT().Query(query).Return(mockDeps.mockQuery).Times(1)
 			mockDeps.mockQuery.EXPECT().Iter().Return(mockDeps.mockIter).Times(1)
-			mockDeps.mockIter.EXPECT().NumRows().Return(1).Times(1)
 			mockDeps.mockIter.EXPECT().Columns().Return([]gocql.ColumnInfo{{Name: "id"}, {Name: "name"}}).Times(1)
-			mockDeps.mockIter.EXPECT().Scan(gomock.Any()).Times(1)
+			mockDeps.mockIter.EXPECT().Scan(gomock.Any(), gomock.Any()).
+				DoAndReturn(scanRows([]any{1, "a"}, []any{2, "b"}, []any{3, "c"})).Times(4)
 			mockDeps.mockIter.EXPECT().Close().Return(nil).Times(1)
-		}, &mockStructSlice, nil},
-		{"success case: int slice", &mockIntSlice, func() {
+		}, &[]Users{{ID: 1, Name: "a"}, {ID: 2, Name: "b"}, {ID: 3, Name: "c"}}, nil},
+		{"success case: a row does not keep the previous row's values", &mockStructSliceNull, func() {
 			mockDeps.mockLogger.EXPECT().Debug(gomock.AssignableToTypeOf(&QueryLog{}))
 			mockDeps.mockSession.EXPECT().Query(query).Return(mockDeps.mockQuery).Times(1)
 			mockDeps.mockQuery.EXPECT().Iter().Return(mockDeps.mockIter).Times(1)
-			mockDeps.mockIter.EXPECT().NumRows().Return(1).Times(1)
-			mockDeps.mockIter.EXPECT().Scan(gomock.Any()).Times(1)
+			mockDeps.mockIter.EXPECT().Columns().Return([]gocql.ColumnInfo{{Name: "id"}, {Name: "name"}}).Times(1)
+			mockDeps.mockIter.EXPECT().Scan(gomock.Any(), gomock.Any()).
+				DoAndReturn(scanRows([]any{1, "a"}, []any{2, nil})).Times(3)
 			mockDeps.mockIter.EXPECT().Close().Return(nil).Times(1)
-		}, &mockIntSlice, nil},
+		}, &[]Users{{ID: 1, Name: "a"}, {ID: 2}}, nil},
+		{"success case: int slice reads every row", &mockIntSlice, func() {
+			mockDeps.mockLogger.EXPECT().Debug(gomock.AssignableToTypeOf(&QueryLog{}))
+			mockDeps.mockSession.EXPECT().Query(query).Return(mockDeps.mockQuery).Times(1)
+			mockDeps.mockQuery.EXPECT().Iter().Return(mockDeps.mockIter).Times(1)
+			mockDeps.mockIter.EXPECT().Scan(gomock.Any()).DoAndReturn(scanRows([]any{4}, []any{5})).Times(3)
+			mockDeps.mockIter.EXPECT().Close().Return(nil).Times(1)
+		}, &[]int{4, 5}, nil},
 		{"success case: struct", &mockStruct, func() {
 			mockDeps.mockLogger.EXPECT().Debug(gomock.AssignableToTypeOf(&QueryLog{}))
 			mockDeps.mockSession.EXPECT().Query(query).Return(mockDeps.mockQuery).Times(1)
 			mockDeps.mockQuery.EXPECT().Iter().Return(mockDeps.mockIter).Times(1)
 			mockDeps.mockIter.EXPECT().Columns().Return([]gocql.ColumnInfo{{Name: "id"}, {Name: "name"}}).Times(1)
-			mockDeps.mockIter.EXPECT().Scan(gomock.Any()).Times(1)
+			mockDeps.mockIter.EXPECT().Scan(gomock.Any(), gomock.Any()).DoAndReturn(scanRows([]any{1, "a"})).Times(1)
 			mockDeps.mockIter.EXPECT().Close().Return(nil).Times(1)
-		}, &mockStruct, nil},
+		}, &Users{ID: 1, Name: "a"}, nil},
 		{"failure case: dest is not pointer", mockStructSlice, func() {
 			mockDeps.mockLogger.EXPECT().Debug("we did not get a pointer. data is not settable.")
 			mockDeps.mockLogger.EXPECT().Debug(gomock.AssignableToTypeOf(&QueryLog{}))
@@ -188,17 +198,16 @@ func Test_Query(t *testing.T) {
 			mockDeps.mockLogger.EXPECT().Debug(gomock.AssignableToTypeOf(&QueryLog{}))
 			mockDeps.mockSession.EXPECT().Query(query).Return(mockDeps.mockQuery).Times(1)
 			mockDeps.mockQuery.EXPECT().Iter().Return(mockDeps.mockIter).Times(1)
-			mockDeps.mockIter.EXPECT().NumRows().Return(0).Times(1)
+			mockDeps.mockIter.EXPECT().Scan(gomock.Any()).Return(false).Times(1)
 			mockDeps.mockIter.EXPECT().Close().Return(errMock).Times(1)
-		}, &mockErrSlice, errMock},
+		}, &[]int{}, errMock},
 		{"failure case: query fails after a row is read", &mockErrSliceAfterScan, func() {
 			mockDeps.mockLogger.EXPECT().Debug(gomock.AssignableToTypeOf(&QueryLog{}))
 			mockDeps.mockSession.EXPECT().Query(query).Return(mockDeps.mockQuery).Times(1)
 			mockDeps.mockQuery.EXPECT().Iter().Return(mockDeps.mockIter).Times(1)
-			mockDeps.mockIter.EXPECT().NumRows().Return(1).Times(1)
-			mockDeps.mockIter.EXPECT().Scan(gomock.Any()).Times(1)
+			mockDeps.mockIter.EXPECT().Scan(gomock.Any()).DoAndReturn(scanRows([]any{6})).Times(2)
 			mockDeps.mockIter.EXPECT().Close().Return(errMock).Times(1)
-		}, &mockErrSliceAfterScan, errMock},
+		}, &[]int{6}, errMock},
 	}
 
 	for i, tc := range testCases {
@@ -208,6 +217,29 @@ func Test_Query(t *testing.T) {
 
 		assert.Equalf(t, tc.expRes, tc.dest, "TEST[%d], Failed.\n%s", i, tc.desc)
 		assert.Equalf(t, tc.expErr, err, "TEST[%d], Failed.\n%s", i, tc.desc)
+	}
+}
+
+// scanRows returns a scan function that fills dest from the next of rows, and reports false once they run out,
+// as a gocql iterator does at the end of the result.
+func scanRows(rows ...[]any) func(dest ...any) bool {
+	next := 0
+
+	return func(dest ...any) bool {
+		if next == len(rows) {
+			return false
+		}
+
+		for i, v := range rows[next] {
+			// nil leaves the destination untouched, as a scan into a type that ignores NULL does
+			if v != nil {
+				reflect.ValueOf(dest[i]).Elem().Set(reflect.ValueOf(v))
+			}
+		}
+
+		next++
+
+		return true
 	}
 }
 
@@ -643,4 +675,89 @@ func Test_HealthCheck_PropagatesContext(t *testing.T) {
 
 	require.NoError(t, err)
 	require.True(t, mockDeps.ctrl.Satisfied(), "health-check query was not executed")
+}
+
+// benchIter is an in-memory iterator, so the benchmark measures the scan loop rather than gomock.
+type benchIter struct {
+	cols []gocql.ColumnInfo
+	rows [][]any
+	next int
+}
+
+func (it *benchIter) Columns() []gocql.ColumnInfo { return it.cols }
+
+func (it *benchIter) Scan(dest ...any) bool {
+	if it.next == len(it.rows) {
+		return false
+	}
+
+	*dest[0].(*int) = it.rows[it.next][0].(int)
+	*dest[1].(*string) = it.rows[it.next][1].(string)
+	it.next++
+
+	return true
+}
+
+func (*benchIter) Close() error { return nil }
+
+type benchQuery struct {
+	query
+
+	it *benchIter
+}
+
+func (q benchQuery) Iter() iterator {
+	q.it.next = 0
+
+	return q.it
+}
+
+type benchSession struct {
+	session
+
+	q benchQuery
+}
+
+func (s benchSession) Query(string, ...any) query { return s.q }
+
+func Benchmark_QueryStructSlice(b *testing.B) {
+	type user struct {
+		ID   int    `json:"id"`
+		Name string `json:"name"`
+	}
+
+	for _, n := range []int{1, 100} {
+		b.Run(fmt.Sprintf("rows=%d", n), func(b *testing.B) {
+			ctrl := gomock.NewController(b)
+			logger := NewMockLogger(ctrl)
+			logger.EXPECT().Debug(gomock.Any()).AnyTimes()
+			logger.EXPECT().Debugf(gomock.Any(), gomock.Any()).AnyTimes()
+
+			metrics := NewMockMetrics(ctrl)
+			metrics.EXPECT().RecordHistogram(gomock.Any(), "app_scylla_stats", gomock.Any(), gomock.Any(), gomock.Any(),
+				gomock.Any(), gomock.Any()).AnyTimes()
+
+			rows := make([][]any, n)
+			for i := range rows {
+				rows[i] = []any{i, "name"}
+			}
+
+			client := New(Config{Host: "host1", Port: 9042, Keyspace: "ks"})
+			client.UseLogger(logger)
+			client.UseMetrics(metrics)
+			client.scylla.session = benchSession{q: benchQuery{it: &benchIter{
+				cols: []gocql.ColumnInfo{{Name: "id"}, {Name: "name"}},
+				rows: rows,
+			}}}
+
+			b.ReportAllocs()
+
+			for b.Loop() {
+				var users []user
+				if err := client.Query(&users, "SELECT id, name FROM users"); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 }

@@ -28,11 +28,6 @@ func (s *scylladbIterator) Scan(dest ...any) bool {
 	return s.iter.Scan(dest...)
 }
 
-// NumRows returns a number of rows.
-func (s *scylladbIterator) NumRows() int {
-	return s.iter.NumRows()
-}
-
 // Close releases the iterator and returns any error the query failed with.
 func (s *scylladbIterator) Close() error {
 	return s.iter.Close()
@@ -189,8 +184,31 @@ func (*Client) getColumnsFromColumnsInfo(columns []gocql.ColumnInfo) []string {
 	return cols
 }
 
-// rowsToStruct Scans the iterator row data and maps it to the fields of the provided struct.
-func (c *Client) rowsToStruct(iter iterator, vo reflect.Value) {
+// scanRows scans every row of iter into the slice rv and returns the grown slice. gocql fetches the next page
+// when a scan reaches the end of the current one, so it scans until the iterator is exhausted; stopping after
+// the rows of the first page would drop the rest. The columns and field pointers are worked out once and every
+// row is scanned into the same element, which is copied into the slice and then zeroed, so the end of the
+// result costs only the final scan that reports no row.
+func (c *Client) scanRows(iter iterator, rv reflect.Value) reflect.Value {
+	val := reflect.New(rv.Type().Elem())
+
+	var dest []any
+	if val.Elem().Kind() == reflect.Struct {
+		dest = c.getFields(c.getColumnsFromColumnsInfo(iter.Columns()), c.getFieldNameIndex(val.Elem()), val.Elem())
+	} else {
+		dest = []any{val.Interface()}
+	}
+
+	for iter.Scan(dest...) {
+		rv = reflect.Append(rv, val.Elem())
+		val.Elem().SetZero()
+	}
+
+	return rv
+}
+
+// rowsToStruct scans the next row into the struct vo, and reports whether there was one.
+func (c *Client) rowsToStruct(iter iterator, vo reflect.Value) bool {
 	v := vo
 	if vo.Kind() == reflect.Pointer {
 		v = vo.Elem()
@@ -200,11 +218,13 @@ func (c *Client) rowsToStruct(iter iterator, vo reflect.Value) {
 	fieldNameIndex := c.getFieldNameIndex(v)
 	fields := c.getFields(columns, fieldNameIndex, v)
 
-	_ = iter.Scan(fields...)
+	scanned := iter.Scan(fields...)
 
 	if vo.CanSet() {
 		vo.Set(v)
 	}
+
+	return scanned
 }
 
 // getFieldNameIndex Returns a map of field names from struct convert  toSnakeCase to their index positions in the struct.

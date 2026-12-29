@@ -354,20 +354,6 @@ func (mr *MockiteratorMockRecorder) columns() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "columns", reflect.TypeOf((*Mockiterator)(nil).columns))
 }
 
-// numRows mocks base method.
-func (m *Mockiterator) numRows() int {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "numRows")
-	ret0, _ := ret[0].(int)
-	return ret0
-}
-
-// numRows indicates an expected call of numRows.
-func (mr *MockiteratorMockRecorder) numRows() *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "numRows", reflect.TypeOf((*Mockiterator)(nil).numRows))
-}
-
 // scan mocks base method.
 func (m *Mockiterator) scan(dest ...any) bool {
 	m.ctrl.T.Helper()

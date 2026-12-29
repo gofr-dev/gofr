@@ -15,10 +15,9 @@ type clusterConfig interface {
 type iterator interface {
 	Columns() []gocql.ColumnInfo
 	Scan(dest ...any) bool
-	NumRows() int
 	// Close releases the iterator and returns the first error encountered
 	// while executing the query, if any. gocql only surfaces a failed
-	// query through Close, not through Scan or NumRows.
+	// query through Close, not through Scan.
 	Close() error
 }
 
