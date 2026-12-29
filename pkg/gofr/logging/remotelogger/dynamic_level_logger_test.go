@@ -814,18 +814,20 @@ func TestRemoteLogger_InitLogRedactsURL(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	out := testutil.StdoutOutputForFunc(func() {
-		l := New(logging.INFO, "http://user:secret@"+strings.TrimPrefix(srv.URL, "http://"), time.Hour)
+		l := New(logging.INFO, "http://user:secret@"+strings.TrimPrefix(srv.URL, "http://")+"/level?token=querysecret", time.Hour)
 
 		// Close waits for the poller goroutine, which writes the init line before it polls.
 		assert.NoError(t, l.(io.Closer).Close())
 	})
 
-	assert.NotContains(t, out, "secret")
-	assert.Contains(t, out, "REDACTED")
-}
+	assert.NotContains(t, out, "user:secret")
 
-func TestRedactURL(t *testing.T) {
-	assert.Equal(t, "http://host/x", redactURL("http://host/x"))
-	assert.Equal(t, "http://REDACTED@host/x", redactURL("http://user:pw@host/x"))
-	assert.NotContains(t, redactURL("http://user:p%zzw@host/x"), "p%zzw")
+	// Only the init line is checked for the query: the service client's own request log keeps it.
+	_, initLine, found := strings.Cut(out, "Remote logger monitoring initialized with URL: ")
+	require.True(t, found)
+
+	initLine, _, _ = strings.Cut(initLine, "\n")
+	assert.Contains(t, initLine, "REDACTED@")
+	assert.Contains(t, initLine, "?REDACTED")
+	assert.NotContains(t, initLine, "querysecret")
 }

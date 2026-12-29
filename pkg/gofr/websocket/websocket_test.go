@@ -3,6 +3,7 @@ package websocket
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -1544,4 +1545,37 @@ func TestConnection_OpenNextWriterDoesNotBlockWrites(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, want, string(msg))
 	}
+}
+
+// TestConnection_PreparedMessageAndCompression calls the remaining serialized write methods on a real connection.
+func TestConnection_PreparedMessageAndCompression(t *testing.T) {
+	server := setupWebSocketServer(t, func(wsConn *Connection) {
+		pm, err := websocket.NewPreparedMessage(websocket.TextMessage, []byte("prepared"))
+		if err != nil {
+			t.Errorf("NewPreparedMessage: %v", err)
+			return
+		}
+
+		wsConn.EnableWriteCompression(true)
+
+		if wsConn.SetCompressionLevel(100) == nil {
+			t.Error("an invalid compression level must be reported")
+		}
+
+		assert.NoError(t, errors.Join(wsConn.SetCompressionLevel(1), wsConn.WritePreparedMessage(pm)))
+	})
+	defer server.Close()
+
+	conn, resp := connectToWebSocket(t, server.URL)
+	defer conn.Close()
+
+	if resp != nil {
+		resp.Body.Close()
+	}
+
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+
+	_, msg, err := conn.ReadMessage()
+	require.NoError(t, err)
+	assert.Equal(t, "prepared", string(msg))
 }

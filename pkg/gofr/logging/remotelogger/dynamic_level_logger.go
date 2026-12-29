@@ -6,20 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"gofr.dev/pkg/gofr/internal/redact"
 	"gofr.dev/pkg/gofr/logging"
 	"gofr.dev/pkg/gofr/service"
 )
 
 const (
 	requestTimeout = 5 * time.Second
-	// redactedUserInfo replaces the userinfo of a URL that is logged.
-	redactedUserInfo = "REDACTED"
 	// ANSI color codes for terminal output.
 	colorBlue   = 34  // For successful responses (2xx)
 	colorYellow = 220 // For client errors (4xx)
@@ -298,28 +296,6 @@ func (r *remoteLogger) Close() error {
 	return err
 }
 
-// redactURL replaces the userinfo of a URL (https://user:pass@host) so it can be logged.
-// A URL without userinfo is returned unchanged.
-func redactURL(address string) string {
-	if !strings.Contains(address, "@") {
-		return address
-	}
-
-	u, err := url.Parse(address)
-	if err != nil {
-		// A bad escape in a password fails the parse; drop everything up to the last '@'.
-		return redactedUserInfo + address[strings.LastIndex(address, "@"):]
-	}
-
-	if u.User == nil {
-		return address
-	}
-
-	u.User = url.User(redactedUserInfo)
-
-	return u.String()
-}
-
 // UpdateLogLevel continuously fetches the log level from the remote configuration URL at the specified interval
 // and updates the underlying log level if it has changed.
 func (r *remoteLogger) UpdateLogLevel() {
@@ -338,7 +314,7 @@ func (r *remoteLogger) UpdateLogLevel() {
 	remoteService := service.NewHTTPService(r.remoteURL, filteredLogger, nil)
 
 	r.Infof("Remote logger monitoring initialized with URL: %s, interval: %s",
-		redactURL(r.remoteURL), r.levelFetchInterval)
+		redact.URL(r.remoteURL), r.levelFetchInterval)
 
 	checkAndUpdateLevel := func() {
 		r.mu.RLock()
