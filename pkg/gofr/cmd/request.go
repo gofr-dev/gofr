@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"reflect"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -100,60 +99,49 @@ func (r *Request) Params(key string) []string {
 	return strings.Split(value, ",")
 }
 
-// errBindTarget is returned by Bind when its argument is not a non-nil pointer to a struct.
-var errBindTarget = errors.New("bind target must be a non-nil pointer to a struct")
-
-// errBindKind is returned by Bind when a flag names a field of a kind Bind cannot set.
-var errBindKind = errors.New("unsupported field kind")
+// errBindTarget is returned by Bind when its argument is not a pointer.
+var errBindTarget = errors.New("bind target must be a pointer to a struct")
 
 // Bind copies the flags onto the exported fields of the struct i points to, matching the flag name to
 // the field name exactly. It supports string, bool, signed and unsigned integers, floats and
-// time.Duration. It returns an error if i is not a non-nil pointer to a struct, if a value cannot be
-// parsed into its field, or if a flag names a field of an unsupported kind; every such error is reported.
+// time.Duration, and skips fields of any other kind. A value that does not fit its field is not an
+// error: an int field becomes 0, or its limit if the number is too large, and any other field keeps the
+// value it had. Bind returns an error only if i is not a pointer.
 func (r *Request) Bind(i any) error {
 	// pointer to struct - addressable
 	ps := reflect.ValueOf(i)
-	if ps.Kind() != reflect.Pointer || ps.IsNil() || ps.Elem().Kind() != reflect.Struct {
+	if ps.Kind() != reflect.Pointer {
 		return fmt.Errorf("%w, got %T", errBindTarget, i)
 	}
 
+	// struct
 	s := ps.Elem()
 
-	keys := make([]string, 0, len(r.params))
-	for k := range r.params {
-		keys = append(keys, k)
+	if s.Kind() != reflect.Struct {
+		return nil
 	}
 
-	sort.Strings(keys) // deterministic order for the joined error
-
-	var errs []error
-
-	for _, k := range keys {
+	for k, v := range r.params {
 		f := s.FieldByName(k)
 		// A Value can be changed only if it is addressable and not unexported struct field
 		if !f.IsValid() || !f.CanSet() {
 			continue
 		}
 
-		if err := setField(f, r.params[k]); err != nil {
-			errs = append(errs, fmt.Errorf("flag %q: %w", k, err))
-		}
+		setField(f, v)
 	}
 
-	return errors.Join(errs...)
+	return nil
 }
 
-// setField parses v into f according to the field's kind.
-func setField(f reflect.Value, v string) error {
-	if f.Type() == reflect.TypeOf(time.Duration(0)) {
-		d, err := time.ParseDuration(v)
-		if err != nil {
-			return err
+// setField sets f to v according to the field's kind.
+func setField(f reflect.Value, v string) {
+	if f.Type() == reflect.TypeFor[time.Duration]() {
+		if d, err := time.ParseDuration(v); err == nil {
+			f.SetInt(int64(d))
 		}
 
-		f.SetInt(int64(d))
-
-		return nil
+		return
 	}
 
 	//nolint:exhaustive // Bind supports only basic field kinds.
@@ -161,47 +149,33 @@ func setField(f reflect.Value, v string) error {
 	case reflect.String:
 		f.SetString(v)
 	case reflect.Bool:
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return err
+		if v == trueString {
+			f.SetBool(true)
 		}
-
-		f.SetBool(b)
+	case reflect.Int:
+		// The error is ignored so that commands which pass a value that is not a number keep working.
+		n, _ := strconv.Atoi(v)
+		f.SetInt(int64(n))
 	default:
-		return setNumber(f, v)
+		setNumber(f, v)
 	}
-
-	return nil
 }
 
-// setNumber parses v into a numeric field and rejects every other kind.
-func setNumber(f reflect.Value, v string) error {
+// setNumber sets f to v if f is a numeric field and v fits it.
+func setNumber(f reflect.Value, v string) {
 	//nolint:exhaustive // Bind supports only basic field kinds.
 	switch f.Kind() {
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		n, err := strconv.ParseInt(v, 10, f.Type().Bits())
-		if err != nil {
-			return err
+	case reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		if n, err := strconv.ParseInt(v, 10, f.Type().Bits()); err == nil {
+			f.SetInt(n)
 		}
-
-		f.SetInt(n)
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		n, err := strconv.ParseUint(v, 10, f.Type().Bits())
-		if err != nil {
-			return err
+		if n, err := strconv.ParseUint(v, 10, f.Type().Bits()); err == nil {
+			f.SetUint(n)
 		}
-
-		f.SetUint(n)
 	case reflect.Float32, reflect.Float64:
-		n, err := strconv.ParseFloat(v, f.Type().Bits())
-		if err != nil {
-			return err
+		if n, err := strconv.ParseFloat(v, f.Type().Bits()); err == nil {
+			f.SetFloat(n)
 		}
-
-		f.SetFloat(n)
-	default:
-		return fmt.Errorf("%w %s", errBindKind, f.Kind())
 	}
-
-	return nil
 }

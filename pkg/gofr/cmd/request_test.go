@@ -166,70 +166,81 @@ func TestNewRequest_OptionParsing(t *testing.T) {
 	}
 }
 
-// Old code: ps.Elem() on a struct value panics (request.go Bind).
-func TestRequest_Bind_NonPointer(t *testing.T) {
+func TestRequest_Bind_Target(t *testing.T) {
 	r := NewRequest([]string{"-Name=x"})
 
 	type s struct{ Name string }
 
-	var np *s
+	var (
+		nilStruct *s
+		text      string
+		values    map[string]string
+	)
 
-	var n int
+	// These panicked before Bind checked its argument.
+	require.ErrorIs(t, r.Bind(s{}), errBindTarget)
+	require.ErrorIs(t, r.Bind(nil), errBindTarget)
 
-	require.NotPanics(t, func() {
-		require.ErrorIs(t, r.Bind(s{}), errBindTarget)
-		require.ErrorIs(t, r.Bind(np), errBindTarget)
-		require.ErrorIs(t, r.Bind(nil), errBindTarget)
-		require.ErrorIs(t, r.Bind(&n), errBindTarget)
-	})
+	// A pointer to anything but a struct has nothing to bind.
+	require.NoError(t, r.Bind(nilStruct))
+	require.NoError(t, r.Bind(&text))
+	require.NoError(t, r.Bind(&values))
 }
 
-// Old code: strconv.Atoi error was dropped, so -Count=abc silently set 0; -Valid=yes silently stayed false.
-func TestRequest_Bind_ParseError(t *testing.T) {
-	var a struct {
-		Count int
-		Valid bool
+func TestRequest_Bind_ValueThatDoesNotFit(t *testing.T) {
+	type target struct {
+		Count   int
+		Verbose bool
+		Tags    []string
+		Port    uint16
+		Small   int8
+		Ratio   float32
+		Wait    time.Duration
 	}
 
-	err := NewRequest([]string{"-Count=abc", "-Valid=yes"}).Bind(&a)
+	// Count becomes 0, as before; every other field keeps the value it had.
+	want := target{Verbose: true, Tags: []string{"x"}, Port: 80, Small: 1, Ratio: 0.5, Wait: time.Second}
 
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "Count")
-	assert.Contains(t, err.Error(), "Valid")
+	testCases := []struct {
+		desc string
+		args []string
+	}{
+		{"values that do not parse", []string{"-Count=abc", "-Verbose=yes", "-Tags=a,b", "-Port=abc", "-Small=abc",
+			"-Ratio=abc", "-Wait=abc"}},
+		{"flags without a value", []string{"-Count", "-Tags", "-Port", "-Small", "-Ratio", "-Wait"}},
+		{"values out of range", []string{"-Count=0", "-Port=70000", "-Small=300", "-Ratio=1e99", "-Wait=1"}},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			got := want
+			got.Count = 5
+
+			require.NoError(t, NewRequest(tc.args).Bind(&got))
+			assert.Equal(t, want, got)
+		})
+	}
 }
 
-// Old code only handled string, bool and int.
 func TestRequest_Bind_MoreKinds(t *testing.T) {
 	var a struct {
 		Big   int64
 		U     uint
+		Port  uint16
 		F     float64
 		D     time.Duration
 		Small int8
 	}
 
-	r := NewRequest([]string{"-Big=9000000000", "-U=7", "-F=1.5", "-D=2s", "-Small=-3"})
+	r := NewRequest([]string{"-Big=9000000000", "-U=7", "-Port=8080", "-F=1.5", "-D=2s", "-Small=-3"})
 
 	require.NoError(t, r.Bind(&a))
 	assert.Equal(t, int64(9000000000), a.Big)
 	assert.Equal(t, uint(7), a.U)
+	assert.Equal(t, uint16(8080), a.Port)
 	assert.InDelta(t, 1.5, a.F, 0)
 	assert.Equal(t, 2*time.Second, a.D)
 	assert.Equal(t, int8(-3), a.Small)
-
-	var overflow struct{ Small int8 }
-
-	require.Error(t, NewRequest([]string{"-Small=300"}).Bind(&overflow))
-}
-
-// Old code ignored a flag naming a field of an unsupported kind.
-func TestRequest_Bind_UnsupportedKind(t *testing.T) {
-	var a struct{ Tags []string }
-
-	err := NewRequest([]string{"-Tags=a,b"}).Bind(&a)
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "Tags")
 }
 
 func TestRequest_Bind_IgnoresUnknownAndUnexported(t *testing.T) {
