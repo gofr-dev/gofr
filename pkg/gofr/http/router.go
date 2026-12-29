@@ -107,6 +107,12 @@ type Router struct {
 	// logger is optional and set by the server. Nothing on the request path uses
 	// it; it exists so Use can report a late registration.
 	logger logging.Logger
+
+	// userMW reports whether any application middleware has been registered
+	// through UseMiddleware. Such middleware may keep per-request state in its
+	// outer function, which the default matcher runs on every request, so its
+	// presence disables the chain cache: see chainFor.
+	userMW atomic.Bool
 }
 
 type Middleware func(handler http.Handler) http.Handler
@@ -294,6 +300,17 @@ func (rou *Router) chainFor(route *mux.Route, h http.Handler) http.Handler {
 		return composeMiddleware(rou.mws, h)
 	}
 
+	// Application middleware is not cached either. Its outer function may set
+	// up state meant for one request -- the default matcher runs it on every
+	// request -- so reusing the composed chain would share that state between
+	// requests to the route, and race if they run at once. GoFr's own
+	// middleware, registered through Use, keeps the cache; an app that adds
+	// its own loses that part of the allocation saving and behaves the same
+	// under both matchers.
+	if rou.userMW.Load() {
+		return composeMiddleware(rou.mws, h)
+	}
+
 	if v, ok := rou.chains.Load(route); ok {
 		if composed, isHandler := v.(http.Handler); isHandler {
 			return composed
@@ -349,7 +366,7 @@ func (rou *Router) UseLogger(l logging.Logger) {
 // a late registration takes effect and there is nothing to report. The atomic
 // read costs nothing against a call made a handful of times at startup.
 func (rou *Router) reportLateRegistration(n int) {
-	if n == 0 || !rou.useTrie || !rou.cached.Load() || rou.logger == nil {
+	if n == 0 || !rou.useTrie || rou.userMW.Load() || !rou.cached.Load() || rou.logger == nil {
 		return
 	}
 
@@ -525,8 +542,15 @@ func (rou *Router) AllowedMethods(r *http.Request) []string {
 	return allowed
 }
 
-// UseMiddleware registers middlewares to the router.
+// UseMiddleware registers application middlewares to the router. Unlike Use,
+// which GoFr's own middleware goes through, this marks the chain as carrying
+// application code, which disables the per-route chain cache in trie mode:
+// see the userMW field.
 func (rou *Router) UseMiddleware(mws ...Middleware) {
+	if len(mws) > 0 {
+		rou.userMW.Store(true)
+	}
+
 	middlewares := make([]mux.MiddlewareFunc, 0, len(mws))
 	for _, m := range mws {
 		middlewares = append(middlewares, mux.MiddlewareFunc(m))

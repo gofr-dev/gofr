@@ -339,12 +339,12 @@ func TestLateMiddlewareRegistrationIsReported(t *testing.T) {
 
 		// Before the first request there is nothing cached, so this is the ordinary
 		// startup path and must stay silent.
-		r.UseMiddleware(func(inner http.Handler) http.Handler { return inner })
+		r.Use(func(inner http.Handler) http.Handler { return inner })
 
 		serveBody(t, r, "/ping")
 
 		// After it, the route's chain is fixed and this middleware will never run.
-		r.UseMiddleware(func(inner http.Handler) http.Handler { return inner })
+		r.Use(func(inner http.Handler) http.Handler { return inner })
 	})
 
 	if !strings.Contains(out, "registered after the router began serving") {
@@ -373,5 +373,34 @@ func TestLateMiddlewareRegistrationSilentInMuxMode(t *testing.T) {
 
 	if strings.Contains(out, "registered after the router began serving") {
 		t.Errorf("mux mode applies late middleware, so it must not warn, got: %q", out)
+	}
+}
+
+// TestUserMiddlewareOuterRunsPerRequestInTrieMode pins that application
+// middleware behaves the same under both matchers: state set up in its outer
+// function is per request, not shared by every request to a route. The chain
+// cache must not reuse a chain carrying application middleware.
+func TestUserMiddlewareOuterRunsPerRequestInTrieMode(t *testing.T) {
+	t.Setenv(RouterEnvVar, MatcherTrie)
+
+	r := NewRouter()
+	r.UseMiddleware(func(inner http.Handler) http.Handler {
+		n := 0
+
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			n++
+			w.Header().Set("X-Count", strconv.Itoa(n))
+			inner.ServeHTTP(w, req)
+		})
+	})
+	r.Add(http.MethodGet, "/hello", chainOKHandler())
+
+	for range 3 {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/hello", http.NoBody))
+
+		if got := w.Header().Get("X-Count"); got != "1" {
+			t.Errorf("X-Count %q, want 1 on every request; user middleware state is shared", got)
+		}
 	}
 }
