@@ -148,6 +148,49 @@ func (f *fileSystem) startRetryConnect() {
 	}
 }
 
+// Stat returns the metadata of a file or directory. The shared Stat lists "name/" when the lookup of
+// name fails. After a timeout that listing would run on a new connection, find nothing and report an
+// existing file as missing, so statProvider returns the timeout instead.
+func (f *fileSystem) Stat(name string) (file.FileInfo, error) {
+	adapter, ok := f.CommonFileSystem.Provider.(*storageAdapter)
+	if !ok {
+		return f.CommonFileSystem.Stat(name)
+	}
+
+	common := &file.CommonFileSystem{
+		Provider:     &statProvider{storageAdapter: adapter},
+		Location:     f.CommonFileSystem.Location,
+		Logger:       f.CommonFileSystem.Logger,
+		Metrics:      f.CommonFileSystem.Metrics,
+		ProviderName: f.CommonFileSystem.ProviderName,
+	}
+
+	return common.Stat(name)
+}
+
+// statProvider is the storage adapter for one Stat call. It remembers a lookup that timed out.
+type statProvider struct {
+	*storageAdapter
+	timeout error
+}
+
+func (p *statProvider) StatObject(ctx context.Context, name string) (*file.ObjectInfo, error) {
+	info, err := p.storageAdapter.StatObject(ctx, name)
+	if isTimeout(err) {
+		p.timeout = err
+	}
+
+	return info, err
+}
+
+func (p *statProvider) ListDir(ctx context.Context, prefix string) ([]file.ObjectInfo, []string, error) {
+	if p.timeout != nil {
+		return nil, nil, p.timeout
+	}
+
+	return p.storageAdapter.ListDir(ctx, prefix)
+}
+
 // validateConfig checks if the configuration is valid.
 func (f *fileSystem) validateConfig() error {
 	adapter, ok := f.CommonFileSystem.Provider.(*storageAdapter)

@@ -1477,9 +1477,10 @@ func TestStorageAdapter_SilentGreetingTimesOut(t *testing.T) {
 	})
 }
 
-// startStallOnceFTPServer answers DELE with 250, except that the first DELE of the server, on
-// any connection, is read and never answered. The counter holds the control connections accepted.
-func startStallOnceFTPServer(t *testing.T) (port int, conns *atomic.Int32) {
+// startStallOnceFTPServer answers DELE with 250 and most other commands with 502, except that the
+// first stallVerb of the server, on any connection, is read and never answered. The counter holds
+// the control connections accepted.
+func startStallOnceFTPServer(t *testing.T, stallVerb string) (port int, conns *atomic.Int32) {
 	t.Helper()
 
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -1514,7 +1515,7 @@ func startStallOnceFTPServer(t *testing.T) (port int, conns *atomic.Int32) {
 				lines := bufio.NewScanner(conn)
 				for lines.Scan() {
 					verb, _, _ := strings.Cut(lines.Text(), " ")
-					if verb == "DELE" && stalled.CompareAndSwap(false, true) {
+					if verb == stallVerb && stalled.CompareAndSwap(false, true) {
 						<-done
 
 						return
@@ -1539,7 +1540,7 @@ func startStallOnceFTPServer(t *testing.T) (port int, conns *atomic.Int32) {
 
 // After a timeout closed the shared connection, the next call opens a new one and works.
 func TestStorageAdapter_ReconnectsAfterTimeout(t *testing.T) {
-	port, conns := startStallOnceFTPServer(t)
+	port, conns := startStallOnceFTPServer(t, "DELE")
 	cfg := getTestConfig(port)
 	cfg.CommandTimeout = 200 * time.Millisecond
 
@@ -1555,9 +1556,53 @@ func TestStorageAdapter_ReconnectsAfterTimeout(t *testing.T) {
 	assert.Equal(t, int32(2), conns.Load(), "one connection before the timeout, one after")
 }
 
+// The lookup that timed out must not be answered by the listing the shared Stat falls back to: on a
+// new connection it finds nothing, and an existing file would be reported as missing.
+func TestFileSystem_StatKeepsTimeoutError(t *testing.T) {
+	port, conns := startStallOnceFTPServer(t, "PASV")
+	cfg := getTestConfig(port)
+	cfg.CommandTimeout = 200 * time.Millisecond
+
+	fs, ok := New(cfg).(*fileSystem)
+	require.True(t, ok)
+
+	fs.Connect()
+	require.True(t, fs.IsConnected())
+
+	finishWithin(t, 2*time.Second, func(gt require.TestingT) {
+		info, err := fs.Stat("file.txt")
+
+		require.ErrorIs(gt, err, os.ErrDeadlineExceeded)
+		require.NotErrorIs(gt, err, os.ErrNotExist)
+		require.Nil(gt, info)
+	})
+
+	assert.Equal(t, int32(1), conns.Load(), "nothing is listed on a new connection")
+}
+
+// RemoveAll uses the same reconnect as every other command.
+func TestFileSystem_RemoveAllReconnectsAfterTimeout(t *testing.T) {
+	port, conns := startStallOnceFTPServer(t, "DELE")
+	cfg := getTestConfig(port)
+	cfg.CommandTimeout = 200 * time.Millisecond
+
+	fs, ok := New(cfg).(*fileSystem)
+	require.True(t, ok)
+
+	fs.Connect()
+	require.True(t, fs.IsConnected())
+
+	finishWithin(t, 2*time.Second, func(gt require.TestingT) {
+		require.ErrorIs(gt, fs.RemoveAll("a.txt"), os.ErrDeadlineExceeded)
+		require.NoError(gt, fs.RemoveAll("a.txt"))
+	})
+
+	assert.Equal(t, int32(2), conns.Load(), "one connection before the timeout, one after")
+}
+
 // Callers that queue behind a timed-out call share the one new connection.
 func TestStorageAdapter_ConcurrentCallersReconnectOnce(t *testing.T) {
-	port, conns := startStallOnceFTPServer(t)
+	port, conns := startStallOnceFTPServer(t, "DELE")
 	cfg := getTestConfig(port)
 	cfg.CommandTimeout = 200 * time.Millisecond
 
