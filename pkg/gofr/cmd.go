@@ -47,7 +47,12 @@ func (cmd *cmd) Run(c *container.Container) bool {
 		return false
 	}
 
-	r := cmd.handler(subCommand)
+	r, partial := cmd.handler(subCommand)
+	if partial {
+		c.Warnf("command %q ran %q, which matches only a part of a word: partial matches will stop working in a future release",
+			strings.TrimSpace(subCommand), r.pattern)
+	}
+
 	responder := &cmd2.Responder{}
 	ctx := newCMDContext(responder, cmd2.NewRequest(args), c, cmd.out)
 
@@ -125,17 +130,18 @@ func (cmd *cmd) noCommandResponse(r *route, ctx *Context, subCommand string) boo
 	return false
 }
 
-func (cmd *cmd) handler(path string) *route {
+// handler returns the route for path, or nil if none matches. The longest pattern that matches whole
+// words wins. If there is none, it returns the first pattern that path starts with, as earlier releases
+// did, and partial is true if that pattern ends inside a word.
+func (cmd *cmd) handler(path string) (matched *route, partial bool) {
 	// Trim leading dashes
 	path = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(path, "--"), "-"))
 
 	words := strings.Fields(path)
-	longest := -1
+	longest := 0
 
-	var matched *route
-
-	// Compare whole words, so "helloworld" does not run "hello", and keep the longest match,
-	// so "user add" does not run "user".
+	// Keep the longest match, so "user add" does not run "user". An empty pattern has no words to
+	// match, so it is left to the prefix match below.
 	for i := range cmd.routes {
 		pattern := strings.Fields(cmd.routes[i].pattern)
 
@@ -145,8 +151,17 @@ func (cmd *cmd) handler(path string) *route {
 		}
 	}
 
-	// matched is nil if no handler matches
-	return matched
+	if matched != nil {
+		return matched, false
+	}
+
+	for i := range cmd.routes {
+		if strings.HasPrefix(path, cmd.routes[i].pattern) {
+			return &cmd.routes[i], cmd.routes[i].pattern != ""
+		}
+	}
+
+	return nil, false
 }
 
 // AddDescription adds the description text for a specified subcommand.

@@ -3,6 +3,7 @@ package gofr
 import (
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -367,7 +368,8 @@ func Test_Run_MatchesLongestCommandByWholeWords(t *testing.T) {
 		{"extra word after the command", []string{"user", "user add"}, []string{"user", "add", "bob"}, []string{"user add"}},
 		{"extra word after the shorter command", []string{"user", "user add"}, []string{"user", "bob"}, []string{"user"}},
 		{"extra word starting with a command word", []string{"user", "user add"}, []string{"user", "address"}, []string{"user"}},
-		{"word starting with a command", []string{"hello"}, []string{"helloworld"}, nil},
+		{"whole word wins over a partial match registered first", []string{"st", "status"}, []string{"status"}, []string{"status"}},
+		{"no command matches", []string{"hello"}, []string{"other"}, nil},
 		{"only the first word of a command", []string{"user add"}, []string{"user"}, nil},
 		{"same command registered twice runs the first", []string{"user", "user "}, []string{"user"}, []string{"user"}},
 		{"empty command runs when no other matches", []string{"", "user"}, []string{"other"}, []string{""}},
@@ -392,6 +394,62 @@ func Test_Run_MatchesLongestCommandByWholeWords(t *testing.T) {
 			c.Run(container.NewContainer(config.NewEnvFile("", logging.NewMockLogger(logging.DEBUG))))
 
 			assert.Equal(t, tc.want, called)
+		})
+	}
+}
+
+func Test_Run_PartialMatchStillRunsAndWarns(t *testing.T) {
+	testCases := []struct {
+		desc     string
+		patterns []string
+		arg      string
+		want     string
+		wantWarn bool
+	}{
+		{"pattern ends inside the word", []string{"db:"}, "db:migrate", "db:", true},
+		{"first registered partial match runs", []string{"s", "st"}, "status", "s", true},
+		{"whole word", []string{"st", "status"}, "status", "status", false},
+		{"empty pattern", []string{""}, "other", "", false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			originalArgs := os.Args
+			os.Args = []string{"", tc.arg}
+
+			t.Cleanup(func() { os.Args = originalArgs })
+
+			var (
+				called  []string
+				errored bool
+			)
+
+			logs := testutil.StdoutOutputForFunc(func() {
+				c := cmd{}
+
+				for _, pattern := range tc.patterns {
+					c.addRoute(pattern, func(*Context) (any, error) {
+						called = append(called, pattern)
+
+						return nil, nil
+					})
+				}
+
+				errored = c.Run(&container.Container{Logger: logging.NewLogger(logging.WARN)})
+			})
+
+			assert.False(t, errored)
+			assert.Equal(t, []string{tc.want}, called)
+
+			if !tc.wantWarn {
+				assert.NotContains(t, logs, "partial matches")
+
+				return
+			}
+
+			assert.Equal(t, 1, strings.Count(logs, "partial matches will stop working"))
+			assert.Contains(t, logs, tc.arg)
+			assert.Contains(t, logs, tc.want)
 		})
 	}
 }
