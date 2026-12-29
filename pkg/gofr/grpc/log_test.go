@@ -462,6 +462,7 @@ func TestStreamObservabilityInterceptor_WithError(t *testing.T) {
 	}
 
 	// Set up expectations
+	mockLogger.EXPECT().Errorf(gomock.Any(), gomock.Any(), gomock.Any()).Times(1)
 	mockLogger.EXPECT().Info(gomock.Any()).Times(1)
 	mockMetrics.EXPECT().RecordHistogram(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(1)
 

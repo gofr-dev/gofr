@@ -115,6 +115,9 @@ func StreamObservabilityInterceptor(logger Logger, metrics Metrics) grpc.StreamS
 
 		// Process the stream
 		err := handler(srv, wrappedStream)
+		if err != nil && isServerError(err) {
+			logger.Errorf("error while handling gRPC request to method %q: %q", info.FullMethod, err)
+		}
 
 		streamType, grpcMethodName := getStreamTypeAndMethod(info)
 
