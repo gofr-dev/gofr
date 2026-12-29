@@ -242,6 +242,21 @@ func TestPendingMessages_TakeStripsSharedSubscriptionPrefix(t *testing.T) {
 	assert.Len(t, p.msgs, 1)
 }
 
+func TestStripSharePrefix(t *testing.T) {
+	tests := []struct {
+		filter string
+		want   string
+	}{
+		{"orders/+", "orders/+"},
+		{"$share/workers/orders/+", "orders/+"},
+		{"$share/workers", "$share/workers"}, // no topic filter after the group: left as it is
+	}
+
+	for _, tc := range tests {
+		assert.Equal(t, tc.want, stripSharePrefix(tc.filter), tc.filter)
+	}
+}
+
 func TestMQTT_DisconnectKeepsSubscriptionsOfPersistentSession(t *testing.T) {
 	ctrl, client, mockClient, _, _ := getMockMQTT(t, mockConfigs)
 	defer ctrl.Finish()
@@ -1223,6 +1238,68 @@ func TestMQTT_Query_SuccessCases(t *testing.T) {
 			assert.Equal(t, tc.expectedData, string(result))
 		})
 	}
+}
+
+func TestMQTT_Query_Errors(t *testing.T) {
+	t.Run("client not connected", func(t *testing.T) {
+		_, mq, mockClient, _, _ := getMockMQTT(t, mockConfigs)
+
+		mockClient.EXPECT().IsConnected().Return(false)
+
+		result, err := mq.Query(t.Context(), "test/query")
+
+		require.ErrorIs(t, err, errClientNotConnected)
+		assert.Nil(t, result)
+	})
+
+	t.Run("empty topic", func(t *testing.T) {
+		_, mq, mockClient, _, _ := getMockMQTT(t, mockConfigs)
+
+		mockClient.EXPECT().IsConnected().Return(true)
+
+		result, err := mq.Query(t.Context(), "")
+
+		require.ErrorIs(t, err, errEmptyTopicName)
+		assert.Nil(t, result)
+	})
+
+	t.Run("subscribe fails", func(t *testing.T) {
+		_, mq, mockClient, _, mockToken := getMockMQTT(t, mockConfigs)
+
+		mockClient.EXPECT().IsConnected().Return(true)
+		mockClient.EXPECT().Subscribe("test/query", mockConfigs.QoS, gomock.Any()).Return(mockToken)
+		mockToken.EXPECT().WaitTimeout(defaultQueryCollectTimeout).Return(true)
+		mockToken.EXPECT().Error().Return(errToken)
+
+		result, err := mq.Query(t.Context(), "test/query")
+
+		require.ErrorIs(t, err, errSubscriptionFailed)
+		require.ErrorIs(t, err, errToken)
+		assert.Nil(t, result)
+	})
+}
+
+// A canceled Query returns the cancellation and still unsubscribes, even when the broker does not answer in time.
+func TestMQTT_Query_CanceledWhileCollecting(t *testing.T) {
+	ctrl, mq, mockClient, _, mockSubToken := getMockMQTT(t, mockConfigs)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	mockUnsubToken := NewMockToken(ctrl)
+
+	mockClient.EXPECT().IsConnected().Return(true)
+	mockClient.EXPECT().Subscribe("test/query", mockConfigs.QoS, gomock.Any()).Return(mockSubToken)
+	mockSubToken.EXPECT().WaitTimeout(defaultQueryCollectTimeout).Return(true)
+	mockSubToken.EXPECT().Error().Return(nil)
+	mockClient.EXPECT().Unsubscribe("test/query").Return(mockUnsubToken)
+	mockUnsubToken.EXPECT().WaitTimeout(unsubscribeOpTimeout).Return(false)
+
+	result, err := mq.Query(ctx, "test/query")
+
+	require.ErrorIs(t, err, errQueryCancelled)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Nil(t, result)
 }
 
 func TestMQTT_PublishRetainFlag(t *testing.T) {

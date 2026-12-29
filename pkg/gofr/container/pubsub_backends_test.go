@@ -13,6 +13,7 @@ import (
 	"gofr.dev/pkg/gofr/datasource/pubsub/kafka"
 	"gofr.dev/pkg/gofr/datasource/pubsub/mqtt"
 	"gofr.dev/pkg/gofr/logging"
+	"gofr.dev/pkg/gofr/testutil"
 )
 
 func TestContainer_googlePubSubInt(t *testing.T) {
@@ -101,6 +102,23 @@ func TestContainer_mqttConfigFromEnv_PersistentSession(t *testing.T) {
 
 	assert.False(t, cfg.PersistentSession)
 	assert.Empty(t, cfg.FixedClientID)
+}
+
+func TestContainer_mqttConfigFromEnv_InvalidCleanSession(t *testing.T) {
+	var cfg *mqtt.Config
+
+	logs := testutil.StderrOutputForFunc(func() {
+		c := &Container{Logger: logging.NewMockLogger(logging.ERROR)}
+
+		cfg = c.mqttConfigFromEnv(config.NewMockConfig(map[string]string{
+			"MQTT_CLEAN_SESSION": "sometimes",
+			"MQTT_CLIENT_ID":     "orders-1",
+		}))
+	})
+
+	assert.False(t, cfg.PersistentSession, "an invalid value must keep the default clean session")
+	assert.Empty(t, cfg.FixedClientID)
+	assert.Contains(t, logs, "Invalid value for MQTT_CLEAN_SESSION, using default: true")
 }
 
 func TestContainer_googleConfigFromEnv_Defaults(t *testing.T) {
