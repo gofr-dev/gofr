@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -374,13 +375,29 @@ func (c *Client) HealthCheck(ctx context.Context) datasource.Health {
 	return cloneHealth(health)
 }
 
+// redactBaseURL strips credentials from the configured base URL before it is
+// exposed in health details. Userinfo and query parameters can carry secrets,
+// and the detailed health map is served on the metrics port.
+func redactBaseURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return raw
+	}
+
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+
+	return u.String()
+}
+
 func (c *Client) probe(ctx context.Context) datasource.Health {
 	health := datasource.Health{
 		Status: datasource.StatusDown,
 		Details: map[string]any{
 			"provider": string(c.Provider),
 			"model":    c.Model,
-			"base_url": c.baseURL,
+			"base_url": redactBaseURL(c.baseURL),
 		},
 	}
 
