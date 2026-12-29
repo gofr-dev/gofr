@@ -94,19 +94,19 @@ func TestNewCMD_FileLoggerClosedAfterRun(t *testing.T) {
 	assert.ErrorIs(t, err, os.ErrClosed)
 }
 
-func TestNewCMD_LogDestinations(t *testing.T) {
+// TestNewCMD_LogsStayOffTheTerminal checks that a command that logs an error and still succeeds prints
+// only its own output, whatever CMD_LOGS_FILE is.
+func TestNewCMD_LogsStayOffTheTerminal(t *testing.T) {
 	dir := t.TempDir()
 
 	tests := []struct {
 		desc      string
 		logsFile  string
-		expStderr []string
 		expInFile bool
 	}{
-		{desc: "no log file", expStderr: []string{"error line"}},
+		{desc: "no log file"},
 		{desc: "log file", logsFile: filepath.Join(dir, "cmd.log"), expInFile: true},
-		{desc: "log file cannot be opened", logsFile: filepath.Join(dir, "missing", "cmd.log"),
-			expStderr: []string{"CMD_LOGS_FILE", "error line"}},
+		{desc: "log file cannot be opened", logsFile: filepath.Join(dir, "missing", "cmd.log")},
 	}
 
 	for _, tc := range tests {
@@ -115,18 +115,8 @@ func TestNewCMD_LogDestinations(t *testing.T) {
 
 			stdout, stderr := runLoggingCMD(t)
 
-			assert.Equal(t, "done\n", stdout, "logs must not mix with the command's output")
-
-			lines := strings.Split(strings.TrimSuffix(stderr, "\n"), "\n")
-			if len(tc.expStderr) == 0 {
-				assert.Empty(t, stderr)
-			} else {
-				require.Len(t, lines, len(tc.expStderr), "stderr: %s", stderr)
-			}
-
-			for i, exp := range tc.expStderr {
-				assert.Contains(t, lines[i], exp)
-			}
+			assert.Equal(t, "done\n", stdout)
+			assert.Empty(t, stderr)
 
 			if !tc.expInFile {
 				return
@@ -170,8 +160,69 @@ func runLoggingCMD(t *testing.T) (stdout, stderr string) {
 	return stdout, stderr
 }
 
+// runExitingTest runs the named test again in a subprocess, in dir and with GOFR_EXITER=1, because the
+// logger exits the process. It checks that the exit code is 1 and returns what was written to stderr.
+func runExitingTest(t *testing.T, name, dir string, env ...string) string {
+	t.Helper()
+
+	binary, err := os.Executable()
+	require.NoError(t, err)
+
+	var stderr strings.Builder
+
+	cmd := exec.CommandContext(t.Context(), binary, "-test.run=^"+name+"$")
+	cmd.Dir = dir
+	cmd.Stderr = &stderr
+
+	cmd.Env = append(append(os.Environ(), "GOFR_EXITER=1"), env...)
+
+	var exitErr *exec.ExitError
+
+	require.ErrorAs(t, cmd.Run(), &exitErr)
+	assert.Equal(t, 1, exitErr.ExitCode())
+
+	return stderr.String()
+}
+
+func TestNewCMD_FatalIsAlsoOnStderr(t *testing.T) {
+	if os.Getenv("GOFR_EXITER") == "1" {
+		logger := NewCMD().Logger()
+		logger.Error("error line")
+
+		if os.Getenv("TEST_FATAL_METHOD") == "Fatalf" {
+			logger.Fatalf("fatal %s", "line")
+		}
+
+		logger.Fatal("fatal line")
+
+		return
+	}
+
+	for _, method := range []string{"Fatal", "Fatalf"} {
+		for _, logsFile := range []string{"", "app.log"} {
+			t.Run(fmt.Sprintf("%s with log file %q", method, logsFile), func(t *testing.T) {
+				dir := t.TempDir()
+
+				stderr := runExitingTest(t, "TestNewCMD_FatalIsAlsoOnStderr", dir,
+					"TEST_FATAL_METHOD="+method, "CMD_LOGS_FILE="+logsFile)
+
+				assert.Equal(t, "fatal line\n", stderr)
+
+				if logsFile == "" {
+					return
+				}
+
+				logs, err := os.ReadFile(filepath.Join(dir, logsFile))
+				require.NoError(t, err)
+
+				assert.Contains(t, string(logs), "error line")
+				assert.Equal(t, 1, strings.Count(string(logs), "fatal line"))
+			})
+		}
+	}
+}
+
 func TestNewCMD_BrokenEnvFileIsReported(t *testing.T) {
-	// The logger exits the process, so the app runs in a subprocess.
 	if os.Getenv("GOFR_EXITER") == "1" {
 		NewCMD()
 
@@ -180,26 +231,11 @@ func TestNewCMD_BrokenEnvFileIsReported(t *testing.T) {
 
 	dir := t.TempDir()
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "configs"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "configs", ".env"), []byte("KEY=\"unterminated\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "configs", ".env"), []byte("DB_PASSWORD=\"pwsecret\n"), 0o600))
 
-	binary, err := os.Executable()
-	require.NoError(t, err)
+	stderr := runExitingTest(t, "TestNewCMD_BrokenEnvFileIsReported", dir)
 
-	var stderr strings.Builder
-
-	cmd := exec.CommandContext(t.Context(), binary, "-test.run=^TestNewCMD_BrokenEnvFileIsReported$")
-	cmd.Dir = dir
-	cmd.Stderr = &stderr
-
-	cmd.Env = append(os.Environ(), "GOFR_EXITER=1")
-
-	var exitErr *exec.ExitError
-
-	require.ErrorAs(t, cmd.Run(), &exitErr)
-	assert.Equal(t, 1, exitErr.ExitCode())
-	assert.Contains(t, stderr.String(), `"level":"FATAL"`)
-	assert.Contains(t, stderr.String(), "configs/.env")
-	assert.Contains(t, stderr.String(), "unterminated quoted value")
+	assert.Equal(t, "Failed to load config from file: ./configs/.env, Err: unterminated quoted value\n", stderr)
 }
 
 // TestNewCMD_ShutdownMetricsCalledAfterRun pins the CMD flush path in

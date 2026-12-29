@@ -1,6 +1,8 @@
 package gofr
 
 import (
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,8 +14,6 @@ import (
 	"gofr.dev/pkg/gofr/internal/errhide"
 	"gofr.dev/pkg/gofr/logging"
 )
-
-const cmdLogsFileMode = 0644
 
 // New creates an HTTP Server Application and returns that App.
 func New() *App {
@@ -91,27 +91,36 @@ func NewCMD() *App {
 	return app
 }
 
-// newCMDLogger returns the logger of a CMD app. It writes to the file at path. Without a usable file it
-// writes only errors, to stderr, so that a failure is visible and the command's output stays clean.
-func newCMDLogger(path string) logging.Logger {
-	if path == "" {
-		return logging.NewLogger(logging.ERROR)
+// cmdLogger is the logger of a CMD app. Its log lines go to CMD_LOGS_FILE, or nowhere if that is not
+// set, so the reason for a FATAL exit is also written to stderr, where the user of the command sees it.
+type cmdLogger struct {
+	logging.Logger
+}
+
+// newCMDLogger returns a cmdLogger that writes to the file at path, or discards the logs if path is
+// empty or cannot be opened.
+func newCMDLogger(path string) *cmdLogger {
+	return &cmdLogger{Logger: logging.NewFileLogger(path)}
+}
+
+func (l *cmdLogger) Fatal(args ...any) {
+	fmt.Fprintln(os.Stderr, args...)
+	l.Logger.Fatal(args...)
+}
+
+func (l *cmdLogger) Fatalf(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, format+"\n", args...)
+	l.Logger.Fatalf(format, args...)
+}
+
+// Close closes the log file. App closes the logger through io.Closer, which the embedded interface
+// does not include.
+func (l *cmdLogger) Close() error {
+	if closer, ok := l.Logger.(io.Closer); ok {
+		return closer.Close()
 	}
 
-	// NewFileLogger discards the logs when it cannot open the file and does not say so.
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, cmdLogsFileMode)
-	if err != nil {
-		logger := logging.NewLogger(logging.ERROR)
-		logger.Errorf("could not open CMD_LOGS_FILE, only errors are logged, to stderr: %v", err)
-
-		return logger
-	}
-
-	// Closed only after NewFileLogger has opened the path: closing a named pipe first can end its
-	// reader, and the second open would then block.
-	defer f.Close()
-
-	return logging.NewFileLogger(path)
+	return nil
 }
 
 // initLLM registers an OpenAI-compatible LLM from configuration when LLM_PROVIDER is set, mirroring
