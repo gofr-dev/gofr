@@ -27,17 +27,19 @@ func (c *Client) establishConnection() error {
 	c.streamManager = newStreamManager(js, c.logger)
 	c.subManager = newSubscriptionManager(batchSize)
 
-	c.logger.Logf("connected to NATS server '%s'", c.Config.Server)
+	c.logger.Logf("connected to NATS server '%s'", redactServerURL(c.Config.Server))
 
 	return nil
 }
 
 func (c *Client) retryConnect() {
+	server := redactServerURL(c.Config.Server)
+
 	for {
-		c.logger.Debugf("connecting to NATS server at %v", c.Config.Server)
+		c.logger.Debugf("connecting to NATS server at %v", server)
 
 		if err := c.establishConnection(); err != nil {
-			c.logger.Errorf("failed to connect to NATS server at %v: %v", c.Config.Server, err)
+			c.logger.Errorf("failed to connect to NATS server at %v: %v", server, redactServerError(err, c.Config.Server))
 
 			time.Sleep(defaultRetryTimeout)
 
@@ -54,6 +56,8 @@ func validateAndPrepare(config *Config, logger pubsub.Logger) error {
 
 		return err
 	}
+
+	resetNegativeMaxWait(config, logger)
 
 	return nil
 }
@@ -79,12 +83,18 @@ func (c *Client) processMessages(ctx context.Context, cons jetstream.Consumer, s
 	for ctx.Err() == nil {
 		if err := c.fetchAndProcessMessages(ctx, cons, subject, handler); err != nil {
 			c.logger.Errorf("Error in message processing loop for subject %s: %v", subject, err)
+
+			// Back off so a persistent fetch error cannot spin the loop; a cancel still exits at once.
+			select {
+			case <-ctx.Done():
+			case <-time.After(consumeMessageDelay):
+			}
 		}
 	}
 }
 
 func (c *Client) fetchAndProcessMessages(ctx context.Context, cons jetstream.Consumer, subject string, handler messageHandler) error {
-	msgs, err := cons.Fetch(1, jetstream.FetchMaxWait(c.Config.MaxWait))
+	msgs, err := cons.Fetch(1, jetstream.FetchMaxWait(c.Config.fetchMaxWait()))
 	if err != nil {
 		if !errors.Is(err, context.DeadlineExceeded) {
 			c.logger.Errorf("Error fetching messages for subject %s: %v", subject, err)
@@ -170,7 +180,7 @@ func collectMessages(ctx context.Context, cons jetstream.Consumer, limit int,
 			break
 		}
 
-		msgs, err := fetchBatch(cons, fetchSize, config.MaxWait, logger)
+		msgs, err := fetchBatch(cons, fetchSize, config.fetchMaxWait(), logger)
 		if err != nil {
 			return result, err
 		}

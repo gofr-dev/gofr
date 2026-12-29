@@ -10,10 +10,16 @@ nextjs:
 
 ## Configuration
 To connect to `MongoDB`, you need to provide the following environment variables:
-- `URI`: Mongodb server URL that the client connects to.
+- `URI`: Mongodb server URL that the client connects to. It accepts `mongodb://host:port/db` and `mongodb+srv://user:pass@cluster.example.mongodb.net/db` (MongoDB Atlas and other SRV-based clusters). An SRV URI must not include a port. The database still comes from `DATABASE`, not from the path in the URI. The SRV lookup runs when the client is created and is not bounded by `CONNECTIONTIMEOUT`; if DNS fails at startup, the client stays unconnected until the app restarts. The host shown in logs, metrics and health details is the SRV name.
 - `DATABASE`: The name of the database to connect to.
 - `CONNECTIONTIMEOUT`: The maximum time the client will wait while trying to establish a connection.
-  
+
+GoFr uses the hostname for connection logs, the `hostname` metric label and health details. If GoFr cannot parse `URI`, it logs `failed to parse host from MongoDB URI` without repeating the connection string or its credentials.
+
+If MongoDB is unreachable at startup, GoFr logs the error and keeps the client; the health check reports `DOWN` (with the connection error in `details.error`, after at most `ConnectionTimeout`, 5 seconds by default) until the server becomes reachable, after which operations and the `app_mongo_stats` metric work without a restart. While the server is down, an operation fails after the caller's context deadline or the driver's server-selection timeout (30 seconds by default); it does not fail immediately and does not panic. Set [`REQUEST_TIMEOUT`](/docs/references/configs) so that HTTP handlers give up at that deadline instead: without it, every request that reaches MongoDB during the outage holds its goroutine for the full server-selection timeout. Set `ConnectionTimeout` below `REQUEST_TIMEOUT`: if the request deadline is shorter, it cuts the health check off and `/.well-known/health` returns `408` instead of the health status. `StartSession` is the exception: the driver creates sessions lazily, so it returns a session without an error while the server is down, and the first operation in that session fails instead. With wrong credentials, operations fail at once with the driver's authentication error, and the health check reports `DOWN` with that error.
+
+If the configuration is invalid (for example, a malformed `URI`), GoFr logs the error, the health check reports `DOWN` with the reason in `details.error`, and the GoFr methods return a "not connected to MongoDB" error instead of panicking. Methods of the embedded `*mongo.Database` field (such as `Collection` or `RunCommand`) are not guarded: that field is `nil` in this case and must not be called directly.
+
 
 ## Setup
 GoFr supports injecting MongoDB that supports the following interface. Any driver that implements the interface can be added

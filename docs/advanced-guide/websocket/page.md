@@ -13,6 +13,9 @@ real-time applications like chat, notifications, and live updates. GoFr provides
 into your application. By leveraging GoFr's WebSocket support and customizable upgrader options,
 users can efficiently manage real-time communication in your applications.
 
+Only routes registered with `app.WebSocket` are upgraded to WebSocket connections. An upgrade request sent to any
+other route is served as that route's normal HTTP response.
+
 ## Usage in GoFr
 
 Here is a simple example to set up a WebSocket server in GoFr:
@@ -58,6 +61,16 @@ GoFr allows us to customize the WebSocket upgrader with several options. We can 
 - `Error (WithError)`:  Sets a custom error handler.
 - `CheckOrigin (WithCheckOrigin)`: Sets a custom origin check function.
 - `Compression (WithCompression)`:  Enables compression.
+
+## Message Size Limit
+
+By default, GoFr does not limit the size of a message a client sends over a WebSocket, so one client can make the server buffer a very large message in memory. Set `WS_MAX_MESSAGE_BYTES` to the largest message your app expects, for example `1048576` for 1 MiB.
+
+- A message over the limit closes the connection with close code `1009` (message too big), and `ctx.Bind` returns `websocket: read limit exceeded`.
+- If `WS_MAX_MESSAGE_BYTES` is unset or `0`, messages are not limited.
+- A negative or non-numeric value logs a warning at startup, and no limit is applied.
+
+The limit counts frame payload bytes on the wire, summed across fragments; frame headers are not counted. With `WithCompression` enabled it therefore bounds the compressed size of a message, not its size after decompression.
 
 ## Writing Messages
 

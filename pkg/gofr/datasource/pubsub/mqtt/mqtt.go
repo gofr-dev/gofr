@@ -57,27 +57,37 @@ type MQTT struct {
 }
 
 type Config struct {
-	Protocol         string
-	Hostname         string
-	Port             int
-	Username         string
-	Password         string
-	ClientID         string
-	QoS              byte
-	Order            bool
+	Protocol string
+	Hostname string
+	Port     int
+	Username string
+	Password string
+	ClientID string
+	QoS      byte
+	Order    bool
+	// Deprecated: use PublishRetained. Despite its name, RetrieveRetained sets the retain flag on
+	// every published message; it does not control receiving retained messages, which MQTT 3.1.1
+	// brokers always deliver to new subscribers. When Hostname is set, it also enables paho's
+	// ResumeSubs option, which PublishRetained does not.
 	RetrieveRetained bool
+	PublishRetained  bool // retain every published message; the broker keeps the last one per topic for later subscribers
 	KeepAlive        time.Duration
 	CloseTimeout     time.Duration
 }
 
+// subscription is what Subscribe keeps per topic. Unsubscribe closes done, never msgs: paho can
+// still be running the handler, and a send on a closed msgs would panic.
 type subscription struct {
 	msgs    chan *pubsub.Message
+	done    chan struct{}
 	handler func(_ mqtt.Client, msg mqtt.Message)
 }
 
 // New establishes a connection to MQTT Broker using the configs and return pubsub.MqttPublisherSubscriber
 // with more MQTT focused functionalities related to subscribing(push), unsubscribing and disconnecting from broker.
 func New(config *Config, logger Logger, metrics Metrics) *MQTT {
+	warnDeprecated(config, logger)
+
 	if config.Hostname == "" {
 		return getDefaultClient(config, logger, metrics)
 	}
@@ -105,6 +115,10 @@ func New(config *Config, logger Logger, metrics Metrics) *MQTT {
 	return &MQTT{Client: client, config: config, logger: logger, subscriptions: subs, mu: mu, metrics: metrics}
 }
 
+// Subscribe returns the next message on the topic, subscribing to it on the broker on the first call.
+// It returns nil, nil when ctx is done or when Unsubscribe is called for the topic while it waits.
+// Unsubscribe is only final for a caller that then stops calling Subscribe: the next call subscribes
+// to the topic again, and the subscriber loop behind app.Subscribe makes that call.
 func (m *MQTT) Subscribe(ctx context.Context, topic string) (*pubsub.Message, error) {
 	if !m.Client.IsConnected() {
 		time.Sleep(defaultRetryTimeout)
@@ -118,7 +132,8 @@ func (m *MQTT) Subscribe(ctx context.Context, topic string) (*pubsub.Message, er
 	subs, ok := m.subscriptions[topic]
 	if !ok {
 		subs.msgs = make(chan *pubsub.Message, messageBuffer)
-		subs.handler = m.createMqttHandler(subs.msgs)
+		subs.done = make(chan struct{})
+		subs.handler = m.createMqttHandler(subs.msgs, subs.done)
 		token := m.Client.Subscribe(topic, m.config.QoS, subs.handler)
 
 		if token.Wait() && token.Error() != nil {
@@ -153,6 +168,8 @@ func (m *MQTT) Subscribe(ctx context.Context, topic string) (*pubsub.Message, er
 		})
 
 		return msg, nil
+	case <-subs.done:
+		return nil, nil
 	case <-ctx.Done():
 		return nil, nil
 	}
@@ -207,7 +224,7 @@ func (m *MQTT) Publish(ctx context.Context, topic string, message []byte) error 
 
 	s := time.Now()
 
-	token := m.Client.Publish(topic, m.config.QoS, m.config.RetrieveRetained, message)
+	token := m.Client.Publish(topic, m.config.QoS, m.config.retainOnPublish(), message)
 
 	// Check for errors during publishing (More on error reporting
 	// https://pkg.go.dev/github.com/eclipse/paho.mqtt.golang#readme-error-handling)
@@ -232,6 +249,20 @@ func (m *MQTT) Publish(ctx context.Context, topic string, message []byte) error 
 	m.metrics.IncrementCounter(ctx, "app_pubsub_publish_success_count", "topic", topic)
 
 	return nil
+}
+
+// warnDeprecated logs a warning for each deprecated setting in config.
+func warnDeprecated(config *Config, logger Logger) {
+	if config.RetrieveRetained {
+		logger.Warnf("MQTT_RETRIEVE_RETAINED (Config.RetrieveRetained) is deprecated: it sets the retain flag " +
+			"on every published message. Use MQTT_PUBLISH_RETAINED (Config.PublishRetained) instead.")
+	}
+}
+
+// retainOnPublish reports whether published messages carry the retain flag. The deprecated
+// RetrieveRetained keeps its original effect so existing configurations behave the same.
+func (c *Config) retainOnPublish() bool {
+	return c.PublishRetained || c.RetrieveRetained
 }
 
 func (m *MQTT) Health() datasource.Health {

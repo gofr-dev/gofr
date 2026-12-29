@@ -18,6 +18,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"gofr.dev/pkg/gofr/config"
+	"gofr.dev/pkg/gofr/container"
+	"gofr.dev/pkg/gofr/logging"
 	"gofr.dev/pkg/gofr/testutil"
 	gofrWebsocket "gofr.dev/pkg/gofr/websocket"
 )
@@ -413,4 +416,236 @@ func TestSerializeMessage_Error(t *testing.T) {
 			assert.Nil(t, msg)
 		})
 	}
+}
+
+// Test_WebSocket_UpgradeOnPlainRouteIsIgnored pins the fix for gofr#4635: an Upgrade header sent
+// to a route registered via app.GET must not be upgraded. Before the fix the middleware upgraded
+// any route, the hijacked connection was never closed, and repeated upgrade requests leaked file
+// descriptors. After the fix the request is served as plain HTTP and nothing is registered in
+// the hub — while a route registered via app.WebSocket still upgrades normally. Both route
+// matchers are covered: the middleware reads the matched route differently under each (mux
+// populates it, the trie records it in the request context).
+func Test_WebSocket_UpgradeOnPlainRouteIsIgnored(t *testing.T) {
+	tests := []struct {
+		name      string
+		routerEnv string
+	}{
+		{"mux matcher", ""},
+		{"trie matcher", "trie"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GOFR_ROUTER", tc.routerEnv)
+			testUpgradeOnPlainRouteIsIgnored(t)
+		})
+	}
+}
+
+func testUpgradeOnPlainRouteIsIgnored(t *testing.T) {
+	t.Helper()
+
+	testutil.NewServerConfigs(t)
+
+	app := New()
+
+	server := httptest.NewServer(app.httpServer.router)
+	defer server.Close()
+
+	app.GET("/hello", func(*Context) (any, error) {
+		return "hi", nil
+	})
+
+	app.WebSocket("/ws", func(ctx *Context) (any, error) {
+		var message string
+
+		if err := ctx.Bind(&message); err != nil {
+			return nil, err
+		}
+
+		return fmt.Sprintf("Received: %s", message), nil
+	})
+
+	go app.Run()
+
+	time.Sleep(100 * time.Millisecond)
+
+	// Upgrade headers on the plain route must be ignored: a normal 200 JSON
+	// response, not a 101, and nothing registered in the hub — even after many
+	// repeated upgrade requests, which is what leaked file descriptors.
+	for i := 0; i < 20; i++ {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/hello", http.NoBody)
+		require.NoError(t, err)
+
+		req.Header.Set("Connection", "Upgrade")
+		req.Header.Set("Upgrade", "websocket")
+		req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+
+		_ = resp.Body.Close()
+
+		assert.Equal(t, http.StatusOK, resp.StatusCode, "iteration %d: plain route must answer 200, not upgrade", i)
+		assert.Contains(t, string(body), "hi", "iteration %d: plain route must answer with its handler", i)
+	}
+
+	assert.Empty(t, app.httpServer.ws.ListConnections(),
+		"no upgrade request to the plain route may register a connection in the hub")
+
+	// The WebSocket route itself must still upgrade and echo.
+	wsURL := "ws" + server.URL[len("http"):] + "/ws"
+
+	ws, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	require.NoError(t, err)
+
+	defer ws.Close()
+	defer resp.Body.Close()
+
+	require.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte("Hello, WebSocket!")))
+
+	_, message, err := ws.ReadMessage()
+	require.NoError(t, err)
+	assert.Equal(t, "Received: Hello, WebSocket!", string(message))
+
+	require.NoError(t, ws.Close())
+}
+
+// startReadLimitApp runs an app whose websocket handler counts its calls and returns Bind errors,
+// and returns a connected client plus the call counter.
+func startReadLimitApp(t *testing.T) (*websocket.Conn, *atomic.Int32) {
+	t.Helper()
+
+	testutil.NewServerConfigs(t)
+
+	app := New()
+
+	server := httptest.NewServer(app.httpServer.router)
+	t.Cleanup(server.Close)
+
+	var calls atomic.Int32
+
+	app.WebSocket("/ws-limit", func(ctx *Context) (any, error) {
+		calls.Add(1)
+
+		var message string
+
+		if err := ctx.Bind(&message); err != nil {
+			return nil, err
+		}
+
+		return "ok:" + message, nil
+	})
+
+	go app.Run()
+
+	time.Sleep(100 * time.Millisecond)
+
+	ws, resp, err := websocket.DefaultDialer.Dial("ws"+server.URL[len("http"):]+"/ws-limit", nil)
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		resp.Body.Close()
+		ws.Close()
+	})
+
+	return ws, &calls
+}
+
+// WS_MAX_MESSAGE_BYTES is the only thing that limits a message: unset and 0 both accept one of any size.
+func Test_WebSocket_MaxMessageBytesConfig(t *testing.T) {
+	t.Run("a limit closes an over-limit message", func(t *testing.T) {
+		t.Setenv("WS_MAX_MESSAGE_BYTES", "16")
+
+		ws, calls := startReadLimitApp(t)
+
+		require.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(strings.Repeat("a", 17))))
+
+		_, _, err := ws.ReadMessage()
+
+		var closeErr *websocket.CloseError
+
+		require.ErrorAs(t, err, &closeErr)
+		assert.Equal(t, websocket.CloseMessageTooBig, closeErr.Code)
+		assert.Equal(t, int32(1), calls.Load(), "the handler must stop after the read limit error, not re-read the connection")
+	})
+
+	for name, value := range map[string]string{"unset": "", "zero": "0"} {
+		t.Run(name+" applies no limit", func(t *testing.T) {
+			t.Setenv("WS_MAX_MESSAGE_BYTES", value)
+
+			ws, _ := startReadLimitApp(t)
+
+			body := strings.Repeat("a", 2<<20)
+
+			require.NoError(t, ws.WriteMessage(websocket.TextMessage, []byte(body)))
+
+			_, msg, err := ws.ReadMessage()
+
+			require.NoError(t, err)
+			assert.Equal(t, "ok:"+body, string(msg))
+		})
+	}
+}
+
+// Only an invalid value is reported; unset, 0 and a valid number are silent.
+func Test_readWSMaxMessageBytes(t *testing.T) {
+	tests := []struct {
+		desc     string
+		value    string
+		expected int64
+		warns    bool
+	}{
+		{desc: "unset applies no limit"},
+		{desc: "a positive value is kept", value: "2048", expected: 2048},
+		{desc: "zero applies no limit", value: "0"},
+		{desc: "whitespace is trimmed", value: " 64 ", expected: 64},
+		{desc: "a negative value is ignored with a warning", value: "-1", warns: true},
+		{desc: "a non-integer value is ignored with a warning", value: "abc", warns: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			cfg := config.NewMockConfig(map[string]string{wsMaxMessageBytesKey: tc.value})
+
+			var got int64
+
+			logs := testutil.StdoutOutputForFunc(func() {
+				got = readWSMaxMessageBytes(cfg, logging.NewMockLogger(logging.WARN))
+			})
+
+			assert.Equal(t, tc.expected, got)
+
+			if !tc.warns {
+				assert.Empty(t, logs)
+				return
+			}
+
+			assert.Contains(t, logs, wsMaxMessageBytesKey)
+			assert.NotContains(t, logs, tc.value, "the raw value must not be logged")
+		})
+	}
+}
+
+// A server that was never built, or has no limit, leaves the connection as it is.
+func TestApp_applyWebSocketReadLimit_NoServerOrNoLimit(t *testing.T) {
+	conn := &websocket.Conn{}
+
+	assert.NotPanics(t, func() {
+		(&App{}).applyWebSocketReadLimit(conn)
+		(&App{httpServer: &httpServer{}}).applyWebSocketReadLimit(conn)
+	})
+}
+
+// Old code: the terminal set in handleWebSocketError excludes ErrReadLimit and ErrCloseSent, so the loop
+// re-reads a failed connection until gorilla panics.
+func TestHandleWebSocketError_ReadLimitIsTerminal(t *testing.T) {
+	c, _ := container.NewMockContainer(t)
+	ctx := &Context{Context: t.Context(), Container: c}
+
+	assert.True(t, handleWebSocketError(ctx, "x", websocket.ErrReadLimit))
+	assert.True(t, handleWebSocketError(ctx, "x", websocket.ErrCloseSent))
 }

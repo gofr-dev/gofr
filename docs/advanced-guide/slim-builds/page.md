@@ -157,5 +157,5 @@ what the tags are about; the absolute numbers are not comparable across platform
 
 These figures move with every dependency change, so treat them as a sense of scale rather than a
 contract. Run the command above against your own service for the number that matters to you. What CI
-does enforce is the direction: the `Slim Build Tags` job fails if any of these tags stops removing
+does enforce is the direction: the `Slim Build Tags` checks fail if any of these tags stops removing
 the packages it names.

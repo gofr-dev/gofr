@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -266,6 +267,30 @@ func TestPutErrorResponse(t *testing.T) {
 	err := client.PutDataPoints(context.Background(), dataPoints, "", resp)
 	require.ErrorIs(t, err, errResp)
 	require.ErrorContains(t, err, "status code: 400")
+}
+
+func TestPutDataPoints_ServerErrorStatus(t *testing.T) {
+	for _, code := range []int{http.StatusInternalServerError, http.StatusServiceUnavailable} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			client, mockHTTP := setOpenTSDBTest(t)
+
+			mockHTTP.EXPECT().
+				Do(gomock.Any()).
+				Return(&http.Response{
+					StatusCode: code,
+					Body:       io.NopCloser(strings.NewReader(`{"error":{"code":500,"message":"Unable to write to HBase"}}`)),
+				}, nil).Times(1)
+
+			dataPoints := []DataPoint{{Metric: "cpu", Timestamp: time.Now().Unix(), Value: 1, Tags: map[string]string{"h": "a"}}}
+			resp := &PutResponse{}
+
+			err := client.PutDataPoints(context.Background(), dataPoints, "", resp)
+
+			require.ErrorIs(t, err, errResp)
+			require.ErrorContains(t, err, fmt.Sprintf("status code: %d", code))
+			require.Equal(t, &PutResponse{}, resp)
+		})
+	}
 }
 
 func TestPostQuerySuccess(t *testing.T) {
@@ -644,6 +669,35 @@ func TestHealthCheck_Success(t *testing.T) {
 	require.Equal(t, "2.9.0", resp.(*Health).Details["version"], "Expected version to be 2.9.0")
 }
 
+func TestHealthCheck_ServerErrorStatus(t *testing.T) {
+	client, mockHTTP := setOpenTSDBTest(t)
+
+	mockHTTP.EXPECT().
+		Do(gomock.Any()).
+		Return(&http.Response{
+			StatusCode: http.StatusServiceUnavailable,
+			Body:       io.NopCloser(strings.NewReader(`{"error":{"code":503,"message":"down"}}`)),
+		}, nil).
+		Times(1)
+
+	mockConn := NewMockconnection(gomock.NewController(t))
+
+	mockConn.EXPECT().Close()
+
+	origDial := dialContext
+
+	t.Cleanup(func() { dialContext = origDial })
+
+	dialContext = func(context.Context, string, string) (net.Conn, error) {
+		return mockConn, nil
+	}
+
+	resp, err := client.HealthCheck(context.Background())
+
+	require.ErrorIs(t, err, errResp)
+	require.Nil(t, resp)
+}
+
 func TestHealthCheck_Failure(t *testing.T) {
 	client, _ := setOpenTSDBTest(t)
 
@@ -860,6 +914,19 @@ func TestQueryDataPoints_Errors(t *testing.T) {
 				m.EXPECT().Do(gomock.Any()).Return(nil, errRequestFailed)
 			},
 			expErrMsg: errRequestFailed.Error(),
+		},
+		{
+			desc:  "service unavailable with JSON object body",
+			param: &QueryParam{Start: 1, Queries: validQuery},
+			resp:  &QueryResponse{},
+			mockCall: func(m *MockhttpClient) {
+				m.EXPECT().Do(gomock.Any()).Return(&http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Body:       io.NopCloser(strings.NewReader(`{"error":{"code":503,"message":"down"}}`)),
+				}, nil)
+			},
+			expErrMsg: "status code: 503",
+			expErr:    errResp,
 		},
 	}
 

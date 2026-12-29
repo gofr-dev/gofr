@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/textproto"
+	"os"
 	"path"
 	"strings"
 	"sync"
@@ -27,7 +28,7 @@ var (
 	errSameSourceAndDest       = errors.New("source and destination are the same")
 	errFailedToCreateReader    = errors.New("failed to create reader")
 	errFailedToCreateWriter    = errors.New("failed to create writer")
-	errObjectNotFound          = errors.New("object not found")
+	errObjectNotFound          = notFoundError("object not found")
 	errFailedToGetObjectAttrs  = errors.New("failed to get object attrs")
 	errFailedToDeleteObject    = errors.New("failed to delete object")
 	errFailedToListObjects     = errors.New("failed to list objects")
@@ -35,6 +36,14 @@ var (
 	errWriterAlreadyClosed     = errors.New("writer already closed")
 	errFTPConfigInvalid        = errors.New("invalid FTP configuration: host and port are required")
 )
+
+// notFoundError is the type of errObjectNotFound. It also matches os.ErrNotExist, so the
+// file store records a missing object as NOT_FOUND instead of ERROR.
+type notFoundError string
+
+func (e notFoundError) Error() string { return string(e) }
+
+func (notFoundError) Is(target error) bool { return target == os.ErrNotExist }
 
 // Config represents the FTP configuration.
 type Config struct {
@@ -81,6 +90,11 @@ func (s *storageAdapter) Connect(_ context.Context) error {
 
 // dial opens a new control connection to the configured server and logs in.
 func (s *storageAdapter) dial() (*ftp.ServerConn, error) {
+	return s.dialWith()
+}
+
+// dialWith is dial with extra dial options for the new connection.
+func (s *storageAdapter) dialWith(opts ...ftp.DialOption) (*ftp.ServerConn, error) {
 	if s.cfg == nil {
 		return nil, errFTPConfigNil
 	}
@@ -97,7 +111,7 @@ func (s *storageAdapter) dial() (*ftp.ServerConn, error) {
 
 	ftpServer := fmt.Sprintf("%s:%d", s.cfg.Host, s.cfg.Port)
 
-	conn, err := ftp.Dial(ftpServer, ftp.DialWithTimeout(dialTimeout))
+	conn, err := ftp.Dial(ftpServer, append([]ftp.DialOption{ftp.DialWithTimeout(dialTimeout)}, opts...)...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to dial FTP server %q: %w", ftpServer, err)
 	}
@@ -313,6 +327,11 @@ func (fw *failWriter) Write([]byte) (int, error) {
 }
 
 func (fw *failWriter) Close() error {
+	return fw.err
+}
+
+// Err returns the error, so that file.CommonFileSystem returns it from Create at once.
+func (fw *failWriter) Err() error {
 	return fw.err
 }
 

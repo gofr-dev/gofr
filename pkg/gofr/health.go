@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"gofr.dev/pkg/gofr/internal/untraced"
 	"gofr.dev/pkg/gofr/logging"
 )
 
@@ -133,9 +134,8 @@ var errFrameworkChecks = errors.New("framework dependency checks")
 
 // healthHandler serves the public, unauthenticated /.well-known/health endpoint. It reports only
 // the application name and aggregate status — no hosts, ports, credentials, or connection stats.
-// No HTTP route serves the full detailed map; Container.Health still computes it for in-process ops
-// tooling, and #3806 tracks exposing it on the metrics server (METRICS_PORT), behind the same
-// network boundary as /metrics and /debug/pprof.
+// The full detailed map is served instead at GET /health on the metrics server (METRICS_PORT),
+// behind the same network boundary as /metrics and /debug/pprof; see newMetricsMux.
 func (a *App) healthHandler(c *Context) (any, error) {
 	a.mu.Lock()
 	checks := a.readinessChecks
@@ -144,7 +144,12 @@ func (a *App) healthHandler(c *Context) (any, error) {
 	// Default behavior, unchanged: with no application check registered the endpoint reports the
 	// aggregate dependency status with a 200 — DEGRADED is informational, not a readiness verdict.
 	if len(checks) == 0 {
-		return healthResponse{Name: c.GetAppName(), Status: aggregateStatus(c)}, nil
+		status := aggregateStatus(c)
+		if status != statusUp {
+			untraced.Degraded(c)
+		}
+
+		return healthResponse{Name: c.GetAppName(), Status: status}, nil
 	}
 
 	if err := runReadinessChecks(c, checks); err != nil {

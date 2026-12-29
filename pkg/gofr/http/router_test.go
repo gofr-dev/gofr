@@ -1,7 +1,9 @@
 package http
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +15,12 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 
 	"gofr.dev/pkg/gofr/config"
 	"gofr.dev/pkg/gofr/container"
@@ -78,6 +86,173 @@ func TestRouterWithMiddleware(t *testing.T) {
 	// checking if the testMiddleware has added the required header in the response properly.
 	testHeaderValue := rec.Header().Get("X-Test-Middleware")
 	assert.Equal(t, "applied", testHeaderValue, "Test_UseMiddleware Failed! header value mismatch.")
+}
+
+func TestRouter_HEAD(t *testing.T) {
+	for _, matcher := range []string{MatcherMux, MatcherTrie} {
+		t.Run(matcher, func(t *testing.T) {
+			t.Setenv(RouterEnvVar, matcher)
+
+			router := NewRouter()
+			router.UseMiddleware(func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("X-Request-Method", r.Method)
+					next.ServeHTTP(w, r)
+				})
+			})
+
+			router.Add(http.MethodGet, "/users/me", echoHandler("literal"))
+			router.Add(http.MethodGet, "/users/{id:[0-9]+}", echoHandler("parameter"))
+			router.Add(http.MethodGet, "/users/{id}", echoHandler("fallback parameter"))
+			router.Add("get", "/lowercase", echoHandler("lowercase registration"))
+			router.Add(http.MethodPost, "/post-only", echoHandler("POST"))
+
+			tests := []struct {
+				path string
+				tag  string
+				vars string
+			}{
+				{"/users/me", "literal", `[]`},
+				{"/users/42", "parameter", `[["id","42"]]`},
+				{"/users/other", "fallback parameter", `[["id","other"]]`},
+				{"/lowercase", "lowercase registration", `[]`},
+				{"//users/42/", "parameter", `[["id","42"]]`},
+			}
+
+			for _, tc := range tests {
+				t.Run(tc.path, func(t *testing.T) {
+					req := httptest.NewRequestWithContext(t.Context(), http.MethodHead, tc.path, http.NoBody)
+					rec := httptest.NewRecorder()
+					router.ServeHTTP(rec, req)
+
+					assert.Equal(t, http.StatusOK, rec.Code)
+					assert.Equal(t, http.MethodHead, rec.Header().Get("X-Request-Method"))
+					// A recorder retains writes; net/http suppresses the body on the wire.
+					assert.JSONEq(t, fmt.Sprintf(`{"tag":%q,"vars":%s}`, tc.tag, tc.vars), rec.Body.String())
+				})
+			}
+
+			assert.Equal(t, []string{http.MethodGet, http.MethodHead},
+				router.AllowedMethods(httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/users/42", http.NoBody)))
+			assert.Equal(t, []string{http.MethodPost},
+				router.AllowedMethods(httptest.NewRequestWithContext(t.Context(), http.MethodHead, "/post-only", http.NoBody)))
+		})
+	}
+}
+
+func TestRouter_HEADExistingRoutes(t *testing.T) {
+	for _, matcher := range []string{MatcherMux, MatcherTrie} {
+		t.Run(matcher, func(t *testing.T) {
+			t.Setenv(RouterEnvVar, matcher)
+
+			router := NewRouter()
+			calls := 0
+
+			router.UseMiddleware(func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls++
+
+					w.Header().Set("X-Method", r.Method)
+					w.Header().Set("X-Route", RouteTemplate(r))
+
+					if route := mux.CurrentRoute(r); route != nil {
+						template, _ := route.GetPathTemplate()
+						w.Header().Set("X-Mux-Route", template)
+					}
+
+					next.ServeHTTP(w, r)
+				})
+			})
+
+			router.Add(http.MethodGet, "/files/{name}", echoHandler("GET"))
+			router.Handle("/public", echoHandler("methodless"))
+
+			tests := []struct {
+				method, path, tag, template, vars string
+			}{
+				{http.MethodHead, "/files/other", "GET", "/files/{name}", `[["name","other"]]`},
+				{http.MethodGet, "/files/asset", "GET", "/files/{name}", `[["name","asset"]]`},
+				{http.MethodHead, "//files/other/", "GET", "/files/{name}", `[["name","other"]]`},
+				{http.MethodHead, "/public", "methodless", "/public", `[]`},
+			}
+
+			for _, tc := range tests {
+				req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, http.NoBody)
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, req)
+
+				assert.Equal(t, http.StatusOK, rec.Code)
+				assert.Equal(t, tc.method, req.Method)
+				assert.Equal(t, tc.method, rec.Header().Get("X-Method"))
+				assert.Equal(t, tc.template, rec.Header().Get("X-Route"))
+
+				if matcher == MatcherMux {
+					assert.Equal(t, tc.template, rec.Header().Get("X-Mux-Route"))
+				}
+
+				assert.JSONEq(t, fmt.Sprintf(`{"tag":%q,"vars":%s}`, tc.tag, tc.vars), rec.Body.String())
+			}
+
+			assert.Equal(t, len(tests), calls, "middleware must execute once per request")
+		})
+	}
+}
+
+func TestRouter_HEADSubrouterErrorHandlers(t *testing.T) {
+	for _, matcher := range []string{MatcherMux, MatcherTrie} {
+		for _, registration := range []string{"GET", "methodless"} {
+			t.Run(matcher+"/"+registration, func(t *testing.T) {
+				t.Setenv(RouterEnvVar, matcher)
+
+				router := NewRouter()
+				sub := router.PathPrefix("/api").Subrouter()
+				sub.MethodNotAllowedHandler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("X-Handler", "custom 405")
+					w.WriteHeader(http.StatusMethodNotAllowed)
+				})
+				sub.NotFoundHandler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("X-Handler", "custom 404")
+					w.WriteHeader(http.StatusNotFound)
+				})
+				sub.Use(func(next http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						w.Header().Set("X-Subrouter-Method", r.Method)
+						next.ServeHTTP(w, r)
+					})
+				})
+				getRoute := sub.HandleFunc("/users", func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("X-Handler", "GET")
+				})
+
+				if registration != "methodless" {
+					getRoute.Methods(http.MethodGet, http.MethodHead)
+				}
+
+				tests := []struct {
+					method, path, handler, subMethod string
+					status                           int
+				}{
+					{http.MethodGet, "/api/users", "GET", http.MethodGet, http.StatusOK},
+					{http.MethodHead, "/api/users", "GET", http.MethodHead, http.StatusOK},
+					{http.MethodPost, "/api/users", "custom 405", "", http.StatusMethodNotAllowed},
+					{http.MethodHead, "/api/missing", "custom 404", "", http.StatusNotFound},
+				}
+
+				for _, tc := range tests {
+					if registration == "methodless" && tc.method == http.MethodPost {
+						tc.handler, tc.subMethod, tc.status = "GET", http.MethodPost, http.StatusOK
+					}
+
+					rec := httptest.NewRecorder()
+					router.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, http.NoBody))
+
+					assert.Equal(t, tc.status, rec.Code, "%s %s", tc.method, tc.path)
+					assert.Equal(t, tc.handler, rec.Header().Get("X-Handler"))
+					assert.Equal(t, tc.subMethod, rec.Header().Get("X-Subrouter-Method"))
+				}
+			})
+		}
+	}
 }
 
 // TestRouter_DoubleSlashPath_GET verifies that GET requests with double slashes
@@ -1014,6 +1189,38 @@ func BenchmarkRouter_Get_PathParam(b *testing.B) {
 	}
 }
 
+func BenchmarkRouter_GET_HEAD(b *testing.B) {
+	for _, matcher := range []string{MatcherMux, MatcherTrie} {
+		b.Run(matcher, func(b *testing.B) {
+			b.Setenv(RouterEnvVar, matcher)
+
+			for _, route := range []struct {
+				name, pattern, target string
+			}{
+				{"simple", "/users", "/users"},
+				{"parameter", "/users/{id}", "/users/42"},
+			} {
+				for _, method := range []string{http.MethodGet, http.MethodHead} {
+					b.Run(route.name+"/"+method, func(b *testing.B) {
+						router := NewRouter()
+						router.Add(http.MethodGet, route.pattern, noopHandler())
+						req := httptest.NewRequestWithContext(b.Context(), method, route.target, http.NoBody)
+						writer := &discardingResponseWriter{}
+						router.ServeHTTP(writer, req)
+
+						b.ReportAllocs()
+						b.ResetTimer()
+
+						for range b.N {
+							router.ServeHTTP(writer, req)
+						}
+					})
+				}
+			}
+		})
+	}
+}
+
 func Test_Router_AllowedMethods(t *testing.T) {
 	r := NewRouter()
 	r.Add(http.MethodGet, "/users", noopHandler())
@@ -1030,13 +1237,13 @@ func Test_Router_AllowedMethods(t *testing.T) {
 		path     string
 		expected []string
 	}{
-		{"exact match with GET and POST", http.MethodPatch, "/users", []string{"GET", "POST"}},
+		{"exact match with GET and POST", http.MethodPatch, "/users", []string{"GET", "HEAD", "POST"}},
 		{"path param match with PUT and DELETE", http.MethodPatch, "/users/123", []string{"DELETE", "PUT"}},
 		{"unregistered path", http.MethodPatch, "/unknown", nil},
 		{"regexp parameter that does not match is not the route", http.MethodPatch, "/orders/abc", nil},
-		{"regexp parameter that matches", http.MethodPatch, "/orders/42", []string{"GET"}},
+		{"regexp parameter that matches", http.MethodPatch, "/orders/42", []string{"GET", "HEAD"}},
 		{"only the route whose path matches is listed", http.MethodGet, "/orders/new", []string{"POST"}},
-		{"the request's own method is listed when registered", http.MethodGet, "/users", []string{"GET", "POST"}},
+		{"the request's own method is listed when registered", http.MethodGet, "/users", []string{"GET", "HEAD", "POST"}},
 	}
 
 	for _, tc := range tests {
@@ -1081,6 +1288,7 @@ func Test_Router_AllowedMethods_DoesNotScanEveryRoute(t *testing.T) {
 			assert.Zero(t, calls.Load(), "an unregistered path must not match any route")
 
 			wrongMethod := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/route-7", http.NoBody)
+			// These routes bypass Router.Add and explicitly accept GET only.
 			assert.Equal(t, []string{http.MethodGet}, r.AllowedMethods(wrongMethod))
 			assert.EqualValues(t, 1, calls.Load(), "only the route registered at the path is matched")
 		})
@@ -1104,4 +1312,209 @@ func Benchmark_Router_AllowedMethods_Miss(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		_ = r.AllowedMethods(req)
 	}
+}
+
+// serveTraced serves r on a router with one route, inside the span a tracing middleware would have
+// started, and returns the recorded spans by name.
+func serveTraced(t *testing.T, r *http.Request, sampler sdktrace.Sampler, pattern string, handler http.HandlerFunc,
+	mws ...Middleware) map[string]sdktrace.ReadOnlySpan {
+	t.Helper()
+
+	prev := otel.GetTextMapPropagator()
+
+	t.Cleanup(func() { otel.SetTextMapPropagator(prev) })
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSampler(sampler), sdktrace.WithSpanProcessor(recorder))
+
+	router := NewRouter()
+	router.UseMiddleware(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+			ctx, span := provider.Tracer("test").Start(ctx, "request")
+
+			defer span.End()
+
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	})
+	router.UseMiddleware(mws...)
+	router.Add(r.Method, pattern, handler)
+	router.PathPrefix("/").HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) })
+
+	router.ServeHTTP(httptest.NewRecorder(), r)
+
+	spans := make(map[string]sdktrace.ReadOnlySpan)
+	for _, span := range recorder.Ended() {
+		spans[span.Name()] = span
+	}
+
+	return spans
+}
+
+func spanAttrs(span sdktrace.ReadOnlySpan) map[string]string {
+	attrs := make(map[string]string)
+	for _, kv := range span.Attributes() {
+		attrs[string(kv.Key)] = kv.Value.String()
+	}
+
+	return attrs
+}
+
+// The "gofr-router" span carries what it carried when otelhttp created it (up to v1.56.6). The query
+// string was never on it, and must not be: it can hold secrets.
+func Test_Router_RouterSpanAttributes(t *testing.T) {
+	get := func(target string) *http.Request {
+		return httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, http.NoBody)
+	}
+
+	full := get("http://shop.example:8000/users/42?token=secret")
+	full.RemoteAddr = "10.1.2.3:4567"
+	full.Header.Set("User-Agent", "curl/8.5")
+	full.Header.Set("X-Forwarded-For", "203.0.113.7, 10.0.0.1")
+
+	upload := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://[::1]/upload", strings.NewReader("hello"))
+	upload.RemoteAddr = "[2001:db8::1]:99"
+
+	tests := []struct {
+		desc       string
+		request    *http.Request
+		pattern    string
+		handler    http.HandlerFunc
+		want       map[string]string
+		wantStatus codes.Code
+	}{
+		{
+			desc: "path parameter, proxy and query string", request: full, pattern: "/users/{id}",
+			handler: func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "ok") },
+			want: map[string]string{
+				"http.request.method": "GET", "url.scheme": "http", "url.path": "/users/42",
+				"server.address": "shop.example", "server.port": "8000",
+				"network.peer.address": "10.1.2.3", "network.peer.port": "4567", "network.protocol.version": "1.1",
+				"client.address": "203.0.113.7", "user_agent.original": "curl/8.5",
+				"http.response.status_code": "200", "http.response.body.size": "2",
+			},
+		},
+		{
+			desc: "request body, IPv6, default port and a server error", request: upload, pattern: "/upload",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+
+				w.WriteHeader(http.StatusBadGateway)
+			},
+			want: map[string]string{
+				"http.request.method": "POST", "url.scheme": "https", "url.path": "/upload", "server.address": "::1",
+				"network.peer.address": "2001:db8::1", "network.peer.port": "99", "network.protocol.version": "1.1",
+				"client.address": "2001:db8::1", "http.request.body.size": "5", "http.response.status_code": "502",
+			},
+			wantStatus: codes.Error,
+		},
+		{
+			desc: "client error is not an error of the server", request: get("http://shop.example/missing"), pattern: "/missing",
+			handler: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) },
+			want: map[string]string{
+				"http.request.method": "GET", "url.scheme": "http", "url.path": "/missing", "server.address": "shop.example",
+				"network.peer.address": "192.0.2.1", "network.peer.port": "1234", "network.protocol.version": "1.1",
+				"client.address": "192.0.2.1", "http.response.status_code": "404",
+			},
+		},
+	}
+
+	for i, tc := range tests {
+		span := serveTraced(t, tc.request, sdktrace.AlwaysSample(), tc.pattern, tc.handler)["gofr-router"]
+		require.NotNil(t, span, "TEST[%d], Failed.\n%s", i, tc.desc)
+
+		assert.Equal(t, tc.want, spanAttrs(span), "TEST[%d], Failed.\n%s", i, tc.desc)
+		assert.Equal(t, tc.wantStatus, span.Status().Code, "TEST[%d], Failed.\n%s", i, tc.desc)
+		assert.Equal(t, trace.SpanKindServer, span.SpanKind(), "TEST[%d], Failed.\n%s", i, tc.desc)
+		assert.Equal(t, routerSpanScope, span.InstrumentationScope().Name, "TEST[%d], Failed.\n%s", i, tc.desc)
+	}
+}
+
+// Which requests get the span, and where it hangs: below the span around it, or, when the request
+// carries a trace, below the caller's span.
+func Test_Router_RouterSpanParent(t *testing.T) {
+	const caller = "00f067aa0ba902b7" // spellchecker:disable-line
+
+	endsEarly := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx, span := trace.SpanFromContext(r.Context()).TracerProvider().Tracer("test").Start(r.Context(), "auth")
+			span.End()
+
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+
+	tests := []struct {
+		desc        string
+		path        string
+		traceparent string
+		sampler     sdktrace.Sampler
+		mws         []Middleware
+		wantParent  string // the name of the parent span, or the caller's span ID
+	}{
+		{desc: "no incoming trace", path: "/hello", sampler: sdktrace.AlwaysSample(), wantParent: "request"},
+		{desc: "incoming trace", path: "/hello", sampler: sdktrace.AlwaysSample(), wantParent: caller,
+			traceparent: "00-4bf92f3577b34da6a3ce929d0e0e4736-" + caller + "-01"},
+		{desc: "a middleware ended its span before the handler", path: "/hello", sampler: sdktrace.AlwaysSample(),
+			mws: []Middleware{endsEarly}, wantParent: "auth"},
+		{desc: "not sampled", path: "/hello", sampler: sdktrace.NeverSample()},
+		{desc: "no route added with Add", path: "/nope", sampler: sdktrace.AlwaysSample()},
+	}
+
+	for i, tc := range tests {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, http.NoBody)
+		if tc.traceparent != "" {
+			r.Header.Set("Traceparent", tc.traceparent)
+		}
+
+		var inHandler trace.SpanContext
+
+		spans := serveTraced(t, r, tc.sampler, "/hello", func(_ http.ResponseWriter, r *http.Request) {
+			inHandler = trace.SpanContextFromContext(r.Context())
+		}, tc.mws...)
+
+		span, ok := spans["gofr-router"]
+		require.Equal(t, tc.wantParent != "", ok, "TEST[%d], Failed.\n%s", i, tc.desc)
+
+		if !ok {
+			continue
+		}
+
+		parent := span.Parent().SpanID().String()
+		if p, found := spans[tc.wantParent]; found {
+			assert.Equal(t, p.SpanContext().SpanID().String(), parent, "TEST[%d], Failed.\n%s", i, tc.desc)
+		} else {
+			assert.Equal(t, tc.wantParent, parent, "TEST[%d], Failed.\n%s", i, tc.desc)
+		}
+
+		assert.Equal(t, span.SpanContext().SpanID(), inHandler.SpanID(), "TEST[%d], Failed.\n%s", i, tc.desc)
+	}
+}
+
+// A handler must reach the connection through the writer the span wraps, and an untraced one must
+// get the writer as it is.
+func Test_Router_RouterSpanWriter(t *testing.T) {
+	serve := func(ctx context.Context, w http.ResponseWriter, handler http.HandlerFunc) {
+		router := NewRouter()
+		router.Add(http.MethodGet, "/stream", handler)
+		router.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/stream", http.NoBody))
+	}
+
+	ctx, span := sdktrace.NewTracerProvider().Tracer("test").Start(t.Context(), "request")
+	defer span.End()
+
+	rec := httptest.NewRecorder()
+
+	serve(ctx, rec, func(w http.ResponseWriter, _ *http.Request) {
+		assert.NotSame(t, rec, w)
+		assert.NoError(t, http.NewResponseController(w).Flush())
+
+		_, _, err := w.(http.Hijacker).Hijack()
+		assert.ErrorIs(t, err, http.ErrNotSupported)
+	})
+	assert.True(t, rec.Flushed)
+
+	serve(t.Context(), rec, func(w http.ResponseWriter, _ *http.Request) { assert.Same(t, rec, w) })
 }

@@ -46,6 +46,13 @@ type handler struct {
 	function       Handler
 	container      *container.Container
 	requestTimeout time.Duration
+
+	// builtIn marks a route GoFr registered for itself; httpServerSetup reads it during its walk.
+	builtIn bool
+
+	// webSocket marks a route registered through App.WebSocket; httpServerSetup reads it
+	// during its walk, the same way it reads builtIn.
+	webSocket bool
 }
 
 // handlerOutcome carries the (result, error) pair from the per-request
@@ -68,8 +75,6 @@ func (el *ErrorLogEntry) PrettyPrint(writer io.Writer) {
 }
 
 func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	c := newHTTPContext(w, r, h.container)
-
 	// Carry the SpanContext (a value type, no allocation) rather than eagerly
 	// formatting the trace ID. TraceID().String() allocates a 32-character
 	// string on every request, but the only consumer is logError, which runs
@@ -78,15 +83,18 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	isWebSocket := websocket.IsWebSocketUpgrade(r)
 
-	if isWebSocket {
-		// If the request is a WebSocket upgrade, do not apply the timeout
-		c.Context = r.Context()
-	} else if h.requestTimeout != 0 {
-		ctx, cancel := context.WithTimeout(r.Context(), h.requestTimeout)
-		defer cancel()
+	// A WebSocket upgrade gets no timeout. The timeout context is built before the Context so
+	// it is the Context's first context rather than a later replacement (see ctxBox).
+	reqCtx := r.Context()
 
-		c.Context = ctx
+	if !isWebSocket && h.requestTimeout != 0 {
+		var cancel context.CancelFunc
+
+		reqCtx, cancel = context.WithTimeout(reqCtx, h.requestTimeout)
+		defer cancel()
 	}
+
+	c := newHTTPContextWith(reqCtx, w, r, h.container)
 
 	var (
 		result any
@@ -94,6 +102,8 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	)
 
 	if !isWebSocket && h.requestTimeout == 0 {
+		defer h.removeMultipartFiles(r)
+
 		result, err = h.serveInline(c, spanCtx)
 	} else {
 		result, err = h.serveWithGoroutine(c, spanCtx, r)
@@ -178,8 +188,8 @@ func (h handler) serveInline(c *Context, spanCtx trace.SpanContext) (result any,
 // ctx.Done or panicked branch.
 //
 // c.Context is a location both goroutines DO touch: h.function runs in the
-// spawned goroutine and is free to reassign it (App.WebSocket does, to
-// thread the connection through it), while this goroutine's select used to
+// spawned goroutine and is free to reassign it (a user handler may assign
+// the field directly), while this goroutine's select used to
 // read c.Context.Done() directly — a data race, since nothing ordered the
 // two accesses. See the watchCtx snapshot below, taken before the goroutine
 // is spawned, for the fix.
@@ -189,13 +199,17 @@ func (h handler) serveWithGoroutine(c *Context, spanCtx trace.SpanContext, r *ht
 
 	// Snapshot the context to watch for cancellation before spawning the
 	// handler goroutine below. h.function may reassign c.Context while it
-	// runs (App.WebSocket does, to thread the connection through it) —
+	// runs (a user handler may assign the field directly) —
 	// reading c.Context in the select instead of here would race that
 	// write. watchCtx is a local copy this goroutine alone reads, so the
 	// write in the spawned goroutine and this read never overlap.
 	watchCtx := c.Context
 
 	go func() {
+		// The handler may outlive the request timeout and still read its upload, so its temporary files are
+		// removed here, once it returns or panics, rather than when ServeHTTP returns.
+		defer h.removeMultipartFiles(r)
+
 		defer func() {
 			panicRecoveryHandler(recover(), h.container.Logger, panicked)
 		}()
@@ -226,6 +240,20 @@ func (h handler) serveWithGoroutine(c *Context, spanCtx trace.SpanContext, r *ht
 	}
 
 	return result, err
+}
+
+// removeMultipartFiles deletes the temporary files that binding a multipart form spooled to disk, the parts above
+// its in-memory limit. net/http does this only for the request it passed to the server's handler, and the request
+// GoFr's handler sees is a derived copy (the tracer's WithContext, the router's path variables), so without this
+// every large upload would leave its file in the temp directory until the process exits.
+func (h handler) removeMultipartFiles(r *http.Request) {
+	if r.MultipartForm == nil {
+		return
+	}
+
+	if err := r.MultipartForm.RemoveAll(); err != nil {
+		h.container.Logger.Errorf("failed to remove the temporary files of a multipart upload: %v", err)
+	}
 }
 
 func liveHandler(*Context) (any, error) {

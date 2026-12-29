@@ -250,6 +250,10 @@ func (a *App) AddInfluxDB(db container.InfluxDB) {
 // It constructs only a driver.Connector from configuration, keeping its cloud SDK
 // out of core; AddSQLDB does the SQL wrapping so logging, metrics, health checks
 // and transactions behave identically to a normal gofr SQL connection.
+//
+// A SQLConnector may also implement UseLogger(any), as the other datasources do. AddSQLDB
+// then hands it the app's logger before calling Connect, so the provider can log what it
+// decided while connecting (for example, which of two conflicting settings it followed).
 type SQLConnector interface {
 	// Connect returns the driver.Connector to open, a cleanup to run on Close, and
 	// an error. A nil connector with a nil error means the provider defers to the
@@ -266,17 +270,21 @@ type SQLConnector interface {
 //
 //	app.AddSQLDB(cloudsql.New(app.Config))
 //
-// container.Create eagerly opens an env-configured SQL connection whenever
-// DB_DIALECT is set, so the existing one is closed before being replaced —
+// With DB_AUTH=iam or DB_IAM_AUTH=true, container.Create opens no SQL connection, so the connector's is
+// the only one. Otherwise container.Create has already opened an env-configured
+// connection when DB_DIALECT is set, so it is closed before being replaced —
 // otherwise its pool and the background retry/metrics goroutines leak. When the
 // provider defers (nil connector), that env-configured connection is kept as-is.
 func (a *App) AddSQLDB(c SQLConnector) {
+	if l, ok := c.(interface{ UseLogger(any) }); ok {
+		l.UseLogger(a.Logger())
+	}
+
 	connector, cleanup, err := c.Connect()
 	if err != nil {
-		// Connector setup failed. Tear down the env-configured SQL the container
-		// opened (on the IAM path it is dialing the instance-connection-name as a
-		// literal host and would retry forever) and leave SQL unset, so health
-		// reports down rather than using a broken connection.
+		// Connector setup failed. Tear down any env-configured SQL the container
+		// opened and leave SQL unset rather than keep a connection the provider
+		// did not vouch for.
 		a.closeExistingSQL()
 		a.container.SQL = nil
 		a.Logger().Errorf("failed to initialize SQL connector: %v", err)
@@ -285,7 +293,14 @@ func (a *App) AddSQLDB(c SQLConnector) {
 	}
 
 	if connector == nil {
-		// Provider defers to the standard env-configured SQL connection; keep it.
+		// Provider defers to the standard env-configured SQL connection; keep it. When there is
+		// none (DB_AUTH=iam, or no DB_* config), say so instead of leaving ctx.SQL nil in silence.
+		if isNilDatasource(a.container.SQL) {
+			a.Logger().Errorf("the SQL connector supplied no connection and none was opened from the DB_* config, " +
+				"so SQL is not available; with DB_AUTH=iam and the cloudsql module, set DB_IAM_AUTH=true, " +
+				"which is the key cloudsql reads")
+		}
+
 		return
 	}
 

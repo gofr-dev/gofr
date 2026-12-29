@@ -64,13 +64,19 @@ type App struct {
 	// down. Set by initTracer; nil when tracing was never initialized.
 	shutdownTracer exporters.ShutdownFunc
 
-	grpcRegistered      bool
-	httpRegistered      bool
-	rbacEnabled         bool // set by the first EnableRBAC that installs a config; guards its metric registration
-	subscriptionManager SubscriptionManager
-	graphqlManager      graphQLRunner
-	onStartHooks        []func(ctx *Context) error
-	mu                  sync.Mutex
+	grpcRegistered bool
+	httpRegistered bool
+
+	// registeringBuiltIns is set while httpServerSetup registers GoFr's own routes.
+	registeringBuiltIns bool
+
+	// registeringWebSocket is set while App.WebSocket registers its route.
+	registeringWebSocket bool
+	rbacEnabled          bool // set by the first EnableRBAC that installs a config; guards its metric registration
+	subscriptionManager  SubscriptionManager
+	graphqlManager       graphQLRunner
+	onStartHooks         []func(ctx *Context) error
+	mu                   sync.Mutex
 
 	// readinessChecks are the application-registered readiness checks for /.well-known/health,
 	// evaluated in registration order; empty means the endpoint keeps its default behavior.
@@ -87,6 +93,11 @@ type App struct {
 	// them against the complete route table. Each call installs a middleware that enforces its own
 	// config, so all of them are checked. See prepareHTTPServer.
 	rbacConfigs []*rbac.Config
+
+	// rbacDeny is whether any of rbacConfigs sets defaultPolicy deny, which prepareHTTPServer reads
+	// from the rbac package when it links the configs. It makes the route check report the routes
+	// no rule covers as blocked, not open.
+	rbacDeny bool
 
 	// rbacRoutes is the route table as the RBAC route check reads it. httpServerSetup fills it from
 	// the walk it already makes, and only when rbacConfigs is set.
@@ -137,8 +148,9 @@ func (a *App) runOnStartHooks(ctx context.Context) error {
 	// Use the existing newContext function with noopRequest
 	gofrCtx := newContext(nil, noopRequest{}, a.container)
 
-	// Set the context for cancellation support
-	gofrCtx.Context = ctx
+	// Set the context for cancellation support, keeping the box newContext made so a hook calling
+	// Trace from its own goroutines does not race.
+	gofrCtx.setContext(ctx)
 
 	for i, hook := range a.onStartHooks {
 		// Add panic recovery to prevent entire application crash
@@ -172,6 +184,12 @@ func (a *App) runOnStartHooks(ctx context.Context) error {
 // Shutdown stops the service(s) and close the application.
 // It shuts down the HTTP, gRPC, Metrics servers and closes the container's active connections to datasources.
 func (a *App) Shutdown(ctx context.Context) error {
+	// Cancel running cron jobs' contexts and stop new runs before the servers
+	// drain, so jobs get the whole grace period to wind down.
+	if a.cron != nil {
+		a.cron.halt()
+	}
+
 	var err error
 	if a.httpServer != nil {
 		err = errors.Join(err, a.httpServer.Shutdown(ctx))
@@ -240,8 +258,10 @@ func (a *App) httpServerSetup() {
 
 	routes := newRBACRouteCollector(len(a.rbacConfigs) > 0)
 
-	// Register default routes - these are only added when HTTP server is actually starting
-	routes.startBuiltIns(&a.httpServer.router.Router)
+	// Register default routes - these are only added when HTTP server is actually starting. They are
+	// marked as GoFr's own by where they were registered, not by path, so that an application route
+	// under /.well-known/ is not mistaken for one.
+	a.registeringBuiltIns = true
 
 	a.add(http.MethodGet, service.HealthPath, a.healthHandler)
 	a.add(http.MethodGet, service.AlivePath, liveHandler)
@@ -255,7 +275,7 @@ func (a *App) httpServerSetup() {
 		a.add(http.MethodGet, "/.well-known/graphql/ui", playgroundHandler)
 	}
 
-	routes.endBuiltIns(&a.httpServer.router.Router)
+	a.registeringBuiltIns = false
 
 	for dirName, endpoint := range a.httpServer.staticFiles {
 		a.httpServer.router.AddStaticFiles(a.Logger(), endpoint, dirName)
@@ -279,6 +299,8 @@ func (a *App) httpServerSetup() {
 			}
 		}
 
+		markKnownRoutes(route)
+
 		routes.add(route, met)
 
 		return nil
@@ -287,6 +309,35 @@ func (a *App) httpServerSetup() {
 	a.rbacRoutes = routes.routes
 
 	*a.httpServer.router.RegisteredRoutes = registeredMethods
+}
+
+// markKnownRoutes names the routes httpServerSetup can identify from the handler
+// they were registered with: GoFr's own routes and WebSocket routes. The mark is
+// the mux route name, so it holds under either route matcher.
+func markKnownRoutes(route *mux.Route) {
+	registered := route.GetHandler()
+
+	for {
+		wrapper, wrapped := registered.(interface{ Unwrap() http.Handler })
+		if !wrapped {
+			break
+		}
+
+		registered = wrapper.Unwrap()
+	}
+
+	h, ok := registered.(handler)
+	if !ok {
+		return
+	}
+
+	if h.builtIn {
+		routemark.MarkBuiltIn(route)
+	}
+
+	if h.webSocket {
+		routemark.MarkWebSocket(route)
+	}
 }
 
 func (a *App) startSubscriptions(ctx context.Context) error {

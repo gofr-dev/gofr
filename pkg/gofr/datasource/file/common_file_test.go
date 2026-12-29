@@ -5,7 +5,9 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -62,6 +64,11 @@ func TestCommonFile_Size(t *testing.T) {
 			name:         "large file",
 			size:         1073741824, // 1GB
 			expectedSize: 1073741824,
+		},
+		{
+			name:         "unknown size reports zero",
+			size:         -1,
+			expectedSize: 0,
 		},
 	}
 
@@ -283,7 +290,7 @@ func TestCommonFile_ReadAt_Various(t *testing.T) {
 
 	// Offset out of range
 	f2 := &CommonFile{size: 5, name: "oob.bin"}
-	_, err2 := f2.ReadAt(make([]byte, 2), 5)
+	_, err2 := f2.ReadAt(make([]byte, 2), 6)
 
 	assert.Equal(t, ErrOutOfRange, err2)
 
@@ -480,19 +487,117 @@ func TestCommonFile_Read_BodyResults(t *testing.T) {
 	}
 }
 
-func TestCommonFile_ReadAt_EmptyRangeReturnsEOF(t *testing.T) {
-	_, mockProvider, _ := setupCommonFS(t)
+// errAfterReader returns data on the first call and err on the next, like a connection dropped mid-body.
+type errAfterReader struct {
+	data []byte
+	err  error
+}
 
-	mockProvider.EXPECT().
-		NewRangeReader(gomock.Any(), "empty.bin", int64(0), int64(4)).
-		Return(io.NopCloser(bytes.NewReader(nil)), nil)
+func (r *errAfterReader) Read(p []byte) (int, error) {
+	if len(r.data) == 0 {
+		return 0, r.err
+	}
 
-	f := &CommonFile{provider: mockProvider, name: "empty.bin", size: 10}
+	n := copy(p, r.data)
+	r.data = r.data[n:]
 
-	n, err := f.ReadAt(make([]byte, 4), 0)
+	return n, nil
+}
 
-	assert.Equal(t, 0, n)
-	require.ErrorIs(t, err, io.EOF)
+func TestCommonFile_ReadAt(t *testing.T) {
+	tests := []struct {
+		name      string
+		size      int64
+		off       int64
+		body      io.Reader
+		wantN     int
+		wantData  string
+		wantErr   error
+		noReader  bool
+		wantState string
+	}{
+		{
+			name: "full read", size: 10, off: 2, body: strings.NewReader("abcd"),
+			wantN: 4, wantData: "abcd", wantState: StatusSuccess,
+		},
+		{
+			name: "short read at end of object returns io.EOF", size: 10, off: 8, body: strings.NewReader("ab"),
+			wantN: 2, wantData: "ab", wantErr: io.EOF, wantState: StatusSuccess,
+		},
+		{
+			name: "error mid-body is returned with the bytes read", size: 10, off: 0,
+			body:  &errAfterReader{data: []byte("ab"), err: errTest},
+			wantN: 2, wantData: "ab", wantErr: errTest, wantState: StatusError,
+		},
+		{
+			name: "connection dropped mid-body is not a clean end", size: 10, off: 0,
+			body:  &errAfterReader{data: []byte("ab"), err: io.ErrUnexpectedEOF},
+			wantN: 2, wantData: "ab", wantErr: io.ErrUnexpectedEOF, wantState: StatusError,
+		},
+		{
+			name: "read reaching the known size without io.EOF is a clean end", size: 6, off: 4,
+			body:  &errAfterReader{data: []byte("ab"), err: io.ErrUnexpectedEOF},
+			wantN: 2, wantData: "ab", wantErr: io.EOF, wantState: StatusSuccess,
+		},
+		{
+			name: "empty range returns io.EOF", size: 10, off: 0, body: bytes.NewReader(nil),
+			wantN: 0, wantErr: io.EOF, wantState: StatusSuccess,
+		},
+		{
+			name: "unknown size reads through the range reader", size: -1, off: 3, body: strings.NewReader("defg"),
+			wantN: 4, wantData: "defg", wantState: StatusSuccess,
+		},
+		{
+			name: "empty object returns io.EOF without a range read", size: 0, off: 0, noReader: true,
+			wantErr: io.EOF, wantState: StatusSuccess,
+		},
+		{
+			name: "offset at end of object returns io.EOF", size: 10, off: 10, noReader: true,
+			wantErr: io.EOF, wantState: StatusSuccess,
+		},
+		{
+			name: "negative offset is out of range", size: 10, off: -1, noReader: true,
+			wantErr: ErrOutOfRange, wantState: StatusError,
+		},
+		{
+			name: "offset past known size is out of range", size: 10, off: 11, noReader: true,
+			wantErr: ErrOutOfRange, wantState: StatusError,
+		},
+		{
+			name: "offset past an empty object is out of range", size: 0, off: 1, noReader: true,
+			wantErr: ErrOutOfRange, wantState: StatusError,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			mockProvider := NewMockStorageProvider(ctrl)
+			metrics := &recordingMetrics{}
+
+			if !tt.noReader {
+				mockProvider.EXPECT().
+					NewRangeReader(gomock.Any(), "f.bin", tt.off, int64(4)).
+					Return(io.NopCloser(tt.body), nil)
+			}
+
+			f := &CommonFile{provider: mockProvider, name: "f.bin", size: tt.size, metrics: metrics}
+			p := make([]byte, 4)
+
+			n, err := f.ReadAt(p, tt.off)
+
+			assert.Equal(t, tt.wantN, n)
+			assert.Equal(t, tt.wantData, string(p[:n]))
+
+			if tt.wantErr == nil {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, tt.wantErr)
+			}
+
+			assert.Equal(t, []string{tt.wantState}, metrics.statuses())
+		})
+	}
 }
 
 func TestCommonFile_Write_WriterError(t *testing.T) {
@@ -580,5 +685,109 @@ func TestCommonFile_Seek_InvalidOffsetAndOldReaderClose(t *testing.T) {
 			assert.Equal(t, tt.expPos, pos)
 			require.ErrorIs(t, err, tt.expErr)
 		})
+	}
+}
+
+func TestCommonFile_Seek_CloudWriterNotSupported(t *testing.T) {
+	writer := &bufWriteCloser{}
+	f := &CommonFile{name: "upload.bin", writer: writer, provider: &localProvider{}}
+
+	_, err := f.Write([]byte("data"))
+	require.NoError(t, err)
+
+	pos, err := f.Seek(0, io.SeekStart)
+
+	require.ErrorIs(t, err, errSeekNotSupported)
+	assert.Equal(t, int64(0), pos)
+	assert.Equal(t, "data", writer.String())
+
+	// An offset that was out of range before is still reported as out of range.
+	_, err = f.Seek(1, io.SeekStart)
+	require.ErrorIs(t, err, ErrOutOfRange)
+}
+
+func TestCommonFile_Seek_LocalWriterReadsFromDisk(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.txt")
+
+	writer, err := os.Create(path)
+	require.NoError(t, err)
+
+	_, err = writer.WriteString("hello")
+	require.NoError(t, err)
+
+	// A local file being written is not a cloud writer: Seek opens a reader on the disk.
+	f := &CommonFile{name: path, writer: writer, provider: &localProvider{}}
+
+	pos, err := f.Seek(0, io.SeekStart)
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), pos)
+
+	content, err := io.ReadAll(f)
+	require.NoError(t, err)
+	assert.Equal(t, "hello", string(content))
+	require.NoError(t, f.Close())
+}
+
+func TestCommonFile_SeekAndReadAt_WithoutProvider(t *testing.T) {
+	f := &CommonFile{name: "f.txt", size: 10, body: io.NopCloser(strings.NewReader("0123456789"))}
+
+	_, err := f.Seek(1, io.SeekStart)
+	require.ErrorIs(t, err, errProviderNil)
+
+	_, err = f.ReadAt(make([]byte, 2), 1)
+	require.ErrorIs(t, err, errProviderNil)
+
+	// Offsets that were out of range before are still reported as out of range.
+	_, err = f.Seek(-1, io.SeekStart)
+	require.ErrorIs(t, err, ErrOutOfRange)
+
+	_, err = f.ReadAt(make([]byte, 2), 11)
+	require.ErrorIs(t, err, ErrOutOfRange)
+}
+
+func TestCommonFile_ReadAtWhileClosing(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	provider := NewMockStorageProvider(ctrl)
+
+	provider.EXPECT().NewRangeReader(gomock.Any(), "f.txt", gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ any, _ string, off, length int64) (io.ReadCloser, error) {
+			return io.NopCloser(strings.NewReader("0123456789"[off : off+length])), nil
+		}).AnyTimes()
+
+	f := &CommonFile{
+		provider: provider,
+		name:     "f.txt",
+		size:     10,
+		body:     io.NopCloser(strings.NewReader("0123456789")),
+		writer:   &bufWriteCloser{},
+	}
+
+	// Run with -race: ReadAt goes through the provider and does not touch the reader and
+	// writer that Close releases.
+	var (
+		wg       sync.WaitGroup
+		closeErr error
+		reads    = make([]string, 8)
+		readErrs = make([]error, 8)
+	)
+
+	for i := range reads {
+		wg.Go(func() {
+			buf := make([]byte, 4)
+
+			n, err := f.ReadAt(buf, 2)
+			reads[i], readErrs[i] = string(buf[:n]), err
+		})
+	}
+
+	wg.Go(func() { closeErr = f.Close() })
+
+	wg.Wait()
+
+	require.NoError(t, closeErr)
+
+	for i := range reads {
+		require.NoError(t, readErrs[i])
+		assert.Equal(t, "2345", reads[i])
 	}
 }

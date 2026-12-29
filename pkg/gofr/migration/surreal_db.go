@@ -122,12 +122,15 @@ func (s surrealMigrator) getAppliedMigrations(c *container.Container) (map[int64
 	return applied, nil
 }
 
-func (s surrealMigrator) beginTransaction(c *container.Container) transactionData {
-	data := s.migrator.beginTransaction(c)
+func (s surrealMigrator) beginTransaction(c *container.Container) (transactionData, error) {
+	data, err := s.migrator.beginTransaction(c)
+	if err != nil {
+		return transactionData{}, err
+	}
 
 	c.Debug("surrealDB migrator begin successfully")
 
-	return data
+	return data, nil
 }
 
 func (s surrealMigrator) commitMigration(c *container.Container, data *transactionData) error {

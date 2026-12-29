@@ -11,6 +11,8 @@ const (
 	// healthCacheTTLKey configures how long a health result may be served without re-checking the
 	// backends. Unset means no caching, so upgrading GoFr never silently starts serving a stale
 	// health body; 5s is the value to set for a service whose probes outpace its backends.
+	// The metrics server's /health route is new, so it has no such history: while this is unset it
+	// caches for 5s on its own; see metricsHealthCacheTTL in package gofr.
 	healthCacheTTLKey = "HEALTH_CACHE_TTL"
 
 	// healthCheckTimeoutKey bounds one round of checks. Unset means the round is bounded only by

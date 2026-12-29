@@ -55,7 +55,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  METRICS_PORT
--  Port on which the application exposes the Prometheus pull endpoint. Set to 0 to disable it (e.g. push-only serverless).
+-  Port of the internal metrics server: the Prometheus pull endpoint (`/metrics`), pprof (`/debug/pprof`) and the detailed health map (`/health`). Set to 0 to disable it (e.g. push-only serverless).
 -  2121
 
 ---
@@ -66,7 +66,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  METRICS_URL
--  Endpoint of the OTLP metrics collector/backend. host:port for gRPC, full URL for HTTP. Required when METRICS_EXPORTER is otlp (gcp defaults to telemetry.googleapis.com:443).
+-  Endpoint of the OTLP metrics collector/backend. host:port for gRPC, full URL for HTTP. Required when METRICS_EXPORTER is otlp (gcp defaults to telemetry.googleapis.com:443). Credentials in the URL's userinfo or query are not sent to the collector and, with METRICS_EXPORTER=otlp, are redacted in logs (a schemeless host:port with userinfo, query or fragment is rejected when METRICS_PROTOCOL is http); use METRICS_HEADERS or METRICS_AUTH_KEY.
 
 ---
 
@@ -111,7 +111,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  METRICS_UNMATCHED_LIMIT
--  Most distinct (path, method, status) label sets that HTTP metrics record verbatim, per process, for requests that match no route, including a known path called with a method it does not serve (405), and for unknown methods before recording them as `__unmatched__` / `__other__`. It only ever lowers the budget: the effective value is the smallest of this, a quarter of METRICS_CARDINALITY_LIMIT, and 500. Set 0 to collapse from the first request, which suits short-lived or autoscaled instances (Cloud Run, serverless) where each instance would otherwise add its own scanner paths at the backend. A negative or non-integer value is treated as 0 and logged as a warning. At 0, requests served by a route registered at `/` and static files are also recorded as `__unmatched__`.
+-  Most distinct (path, method, status) label sets that HTTP metrics record verbatim, per process, for requests whose path comes from the caller, such as static files, and for unknown methods before recording them as `__unmatched__` / `__other__`. It only ever lowers the budget: the effective value is the smallest of this, a quarter of METRICS_CARDINALITY_LIMIT, and 500. Set 0 to collapse from the first request, which suits short-lived or autoscaled instances (Cloud Run, serverless) where each instance would otherwise add its own scanner paths at the backend. A negative or non-integer value is treated as 0 and logged as a warning. Requests that match no route, including a 405, are always recorded as `__unmatched__`. A route registered at `/` keeps its own series. A request that matches a route registered with a path template, such as `/reports/{id}` serving `/reports/1.pdf`, is labeled with the template whatever its file extension; only static files served from a directory (a listed extension, or a path under `/static`) are labeled by URL path.
 -  500
 
 ---
@@ -230,14 +230,20 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  HEALTH_CACHE_TTL
--  How long a health result may be served without re-checking the backends, as a duration (`5s`, `10s`, `1m`). Unset, `0` or `disabled` turns caching off, which is the default: within a TTL a recovered backend still reports DOWN and a failed one still reports UP, so it is a trade to opt into rather than inherit.
+-  How long a health result may be served without re-checking the backends, as a duration (`5s`, `10s`, `1m`). Unset, `0` or `disabled` turns caching off, which is the default: within a TTL a recovered backend still reports DOWN and a failed one still reports UP, so it is a trade to opt into rather than inherit. One exception: while this is unset, `/health` on the metrics server (`METRICS_PORT`) caches for `5s`; set `0` or `disabled` to turn that off too.
 -  disabled
 
 ---
 
 -  HEALTH_CHECK_TIMEOUT
--  Upper bound on one round of health checks, as a duration (`2s`). Backends that have not answered by then are left out of the response and the aggregate status is DEGRADED. Datasources whose health check honors its context are canceled at that deadline. Once every outstanding check has returned, the next probe checks them again. Checks that cannot be canceled keep running after the round is abandoned: the SQL, Redis and PubSub health checks take no context, and a few datasources (such as Couchbase and NATS KV) don't yet honor the one they receive. While one of those is still running, a probe reports DEGRADED with no per-dependency detail rather than starting a second round against the same unresponsive backend. Unset or `0` means the round is bounded only by each backend client's own timeout.
+-  Upper bound on one round of health checks, as a duration (`2s`). The probe returns when it elapses, and every backend that has not answered by then is reported `DOWN` with the context error, so the aggregate status is DEGRADED. Datasources whose health check honors its context are also canceled at that deadline. A round that timed out is not cached. Once every outstanding check has returned, the next probe checks them again. Checks that cannot be canceled keep running after the round is abandoned: the SQL, Redis and PubSub health checks take no context, and a few datasources (such as Couchbase and NATS KV) don't yet honor the one they receive. While one of those is still running, a probe reports DEGRADED with no per-dependency detail rather than starting a second round against the same unresponsive backend. Unset or `0` means the round is bounded only by each backend client's own timeout.
 -  disabled
+
+---
+
+-  HIDE_INTERNAL_ERRORS
+-  When `true`, an error that does not implement `StatusCode() int`, or is a `datasource.ErrorDB`, reaches clients as `Internal Server Error` instead of its own text. This covers HTTP responses (including middleware), SSE/NDJSON error frames, GraphQL `errors[].message` and MCP tool errors; errors that declare a status code, including a custom 500, keep their text, and status codes do not change. gRPC classifies by gRPC status instead: anything that is not a `status` error (nor a context cancellation or deadline) is sent as `codes.Internal` with `Internal Server Error`. See [Hiding Internal Error Details](/docs/advanced-guide/gofr-errors#hiding-internal-error-details).
+-  false
 
 {% /table %}
 
@@ -262,6 +268,11 @@ This document lists all the configuration options supported by the GoFr framewor
 
 - KEY_FILE
 - Set the path to your PEM key file for the HTTPS server to establish a secure connection.
+
+---
+
+- WS_MAX_MESSAGE_BYTES
+- Set the largest incoming WebSocket message, in bytes. A larger message closes the connection with close code 1009. If unset or `0`, messages are not limited. A negative or non-numeric value logs a warning and applies no limit. See [Message Size Limit](/docs/advanced-guide/websocket#message-size-limit).
 
 {% /table %}
 
@@ -325,7 +336,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  DB_HOST
--  Hostname of the database server.
+-  Hostname of the database server. Optional: if it is empty for a networked dialect (mysql, postgres, cockroachdb, or supabase without SUPABASE_PROJECT_REF), GoFr logs a warning and connects to the database on the local machine. Not used by sqlite.
 
 ---
 
@@ -345,6 +356,12 @@ This document lists all the configuration options supported by the GoFr framewor
 
 ---
 
+-  DB_AUTH
+-  How GoFr authenticates to the database. **password** uses DB_USER and DB_PASSWORD (an empty password is allowed, e.g. for trust authentication in local development). **iam** means a connector module supplies the connection through `app.AddSQLDB`; GoFr then does not open a connection from the DB_* config at startup, and `ctx.SQL` stays unset until `app.AddSQLDB` is called. Any other value logs an error and SQL is not initialized. **iam** is not supported for SQLite. `DB_IAM_AUTH=true`, which the cloudsql module reads, is also treated as **iam**; combining it with `DB_AUTH=password` logs an error and SQL is not initialized. The `gofr.dev/pkg/gofr/datasource/cloudsql` module selects IAM from `DB_IAM_AUTH=true`, not from `DB_AUTH`, so set `DB_IAM_AUTH=true` when you use it. If the connector supplies no connection and none was opened from the DB_* config, `app.AddSQLDB` logs an error.
+-  password
+
+---
+
 -  DB_NAME
 -  Name of the database to use.
 
@@ -359,6 +376,19 @@ This document lists all the configuration options supported by the GoFr framewor
 -  DB_MAX_OPEN_CONNECTION
 -  Number of maximum connections which can be used with database.
 -  0 (unlimited)
+
+---
+
+-  DB_CONN_MAX_LIFETIME
+-  Longest a database connection may be reused before it is closed, as a Go duration such as `30m` or `1h`. Set it below the idle or age limit of any proxy, load balancer or managed database in front of the database, so connections are recycled before the other side drops them. A negative or unparsable value logs a warning and is ignored.
+-  0 (connections are never closed for age)
+
+---
+
+-  DB_CONN_MAX_IDLE_TIME
+-  Longest a database connection may sit unused in the pool before it is closed, as a Go duration such as `5m`. A negative or unparsable value logs a warning and is ignored.
+-  0 (idle connections are never closed for age)
+
 ---
 
 -  DB_CONNECT_TIMEOUT
@@ -368,25 +398,31 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  DB_SSL_MODE
--  TLS/SSL mode for database connections. Supported modes: **disable** (no TLS), **preferred** (attempts TLS, falls back to plain), **require** (enforces TLS, skips validation), **skip-verify** (enforces TLS, no certificate validation), **verify-ca** (enforces TLS, validates certificate against CA), **verify-full** (enforces TLS with full validation including hostname). Currently supported for MySQL/MariaDB and PostgreSQL.
+-  TLS/SSL mode for database connections. Supported modes: **disable** (no TLS), **preferred** (attempts TLS, falls back to plain), **require** (enforces TLS, skips validation), **skip-verify** (enforces TLS, no certificate validation), **verify-ca** (enforces TLS, validates certificate against CA), **verify-full** (enforces TLS with full validation including hostname). Currently supported for MySQL/MariaDB and PostgreSQL. For Supabase, modes weaker than `require` (and unknown or MySQL-only modes such as `preferred` and `skip-verify`) are raised to `require`; `verify-ca` and `verify-full` are kept when `DB_TLS_CA_CERT` is set, and otherwise become `require` with a warning.
 -  disable
 
 ---
 
+- DB_QUERY_EXEC_MODE
+- Query execution mode of the [pgx](/docs/datasources/pgx) module only (other drivers ignore it): **cache_statement**, **cache_describe**, **describe_exec**, **exec** or **simple_protocol**. Any other value is an error. Use **exec** or **simple_protocol** to avoid `cached plan must not change result type` after a schema change.
+- cache_statement
+
+---
+
 - DB_TLS_CA_CERT
-- Path to CA certificate file for TLS connections. Required for **verify-ca** and **verify-full** SSL modes.
+- Path to CA certificate file for TLS connections. Required for **verify-ca** and **verify-full** SSL modes. Applies to MySQL/MariaDB, PostgreSQL, Supabase and CockroachDB (passed to the last three as `sslrootcert`). On those three it is used only for **verify-ca** and **verify-full**; every other mode ignores it. The [pgx](/docs/datasources/pgx) module applies it in more modes; see that page.
 - None
 
 ---
 
 - DB_TLS_CLIENT_CERT
-- Path to client certificate file for mutual TLS authentication.
+- Path to client certificate file for mutual TLS authentication. MySQL/MariaDB only, except that the [pgx](/docs/datasources/pgx) module also applies it to PostgreSQL, Supabase and CockroachDB.
 - None
 
 ---
 
 - DB_TLS_CLIENT_KEY
-- Path to client private key file for mutual TLS authentication.
+- Path to client private key file for mutual TLS authentication. MySQL/MariaDB only, except that the [pgx](/docs/datasources/pgx) module also applies it to PostgreSQL, Supabase and CockroachDB.
 - None
 
 ---
@@ -526,7 +562,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 - REDIS_REDACT_ARGS
-- Set to `true` to hide command arguments (keys and values): each one becomes `*****` in the debug query log, and trace spans drop the `db.statement` attribute but are still named after the command. Redis pub/sub message bodies are masked in the debug log too.
+- Set to `true` to hide command arguments (keys and values): each one becomes `*****` in the debug query log, and trace spans drop the `db.statement` attribute but are still named after the command. Redis pub/sub message bodies are masked in the debug log too. Passwords are always masked, whatever this is set to.
 -  false
 
 ---
@@ -688,14 +724,14 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  PUBSUB_OFFSET
--  Offset to start consuming messages from. -1 for earliest, 0 for latest.
+-  Where a consumer group starts reading a partition that has no committed offset. Must be a number: `0` for the earliest message, `-1` for the latest (only messages published after the consumer starts). A value that is not a number is logged as an error and the default is used. Any number other than `0`, `-1` or `-2` is logged as an error and `-1` is used.
 -  -1
 
 ---
 
 - KAFKA_BATCH_SIZE
 - Number of messages to batch before sending to Kafka
-- 1
+- 100
 
 ---
 
@@ -706,8 +742,8 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 - KAFKA_BATCH_TIMEOUT
-- Time to wait before sending a batch to Kafka
-- 100ms
+- Time limit on how often incomplete message batches will be flushed to Kafka (in milliseconds).
+- 1000
 
 ---
 
@@ -867,8 +903,17 @@ This document lists all the configuration options supported by the GoFr framewor
 -  MQTT_KEEP_ALIVE
 -  Sends regular messages to check the link is active. May not work as expected if handling func is blocking execution
 
-- MQTT_RETRIEVE_RETAINED
-- Retrieve retained messages on subscription
+---
+
+-  MQTT_PUBLISH_RETAINED
+-  Publish every message with the MQTT retain flag set. The broker keeps the last message on each topic and delivers it to subscribers that connect later, including the app's own subscribers after a restart. It stays until an empty retained message is published to that topic; turning this key off does not remove it.
+-  false
+
+---
+
+-  MQTT_RETRIEVE_RETAINED
+-  Deprecated: use MQTT_PUBLISH_RETAINED. Despite its name, it sets the retain flag on every published message. It does not control receiving retained messages: MQTT 3.1.1 brokers always deliver them to new subscribers. When MQTT_HOST is set, it also enables paho's ResumeSubs option, which MQTT_PUBLISH_RETAINED does not. If either key is true, messages are retained.
+-  false
 
 {% /table %}
 

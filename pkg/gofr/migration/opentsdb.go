@@ -140,7 +140,7 @@ func (om *openTSDBMigrator) getAppliedMigrations(c *container.Container) (map[in
 }
 
 // beginTransaction delegates to base migrator.
-func (om *openTSDBMigrator) beginTransaction(c *container.Container) transactionData {
+func (om *openTSDBMigrator) beginTransaction(c *container.Container) (transactionData, error) {
 	return om.migrator.beginTransaction(c)
 }
 
@@ -256,6 +256,11 @@ func (om *openTSDBMigrator) writeMigrationsAtomically(migrations []tsdbMigration
 	// Ensure data is flushed to disk
 	if err = tmpFile.Sync(); err != nil {
 		return fmt.Errorf("failed to sync temporary file: %w", err)
+	}
+
+	// Close the temp file first: Windows cannot rename a file that is still open
+	if err = tmpFile.Close(); err != nil {
+		return fmt.Errorf("failed to close temporary file: %w", err)
 	}
 
 	// Atomically replace original file with temp file

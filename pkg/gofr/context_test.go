@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	oteltrace "go.opentelemetry.io/otel/trace"
 
 	"gofr.dev/pkg/gofr/config"
 	"gofr.dev/pkg/gofr/container"
@@ -377,6 +379,173 @@ func TestContext_GetCorrelationID(t *testing.T) {
 	})
 }
 
+type traceTestKey struct{}
+
+// newTraceTestContext builds a Context the way the framework does, on a request whose context
+// already carries a root span.
+func newTraceTestContext(t *testing.T) (*Context, oteltrace.Span) {
+	t.Helper()
+
+	ctx, root := otel.GetTracerProvider().Tracer("test").Start(t.Context(), "root")
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/x", http.NoBody)
+
+	return newContext(nil, gofrHTTP.NewRequest(req), &container.Container{Logger: logging.NewMockLogger(logging.ERROR)}), root
+}
+
+// hammerTrace runs goroutines that call Trace on c while others read c the way a handler does.
+// It proves nothing on its own: the race detector is what flags a data race between them.
+func hammerTrace(c *Context) {
+	var wg sync.WaitGroup
+
+	for range 4 {
+		wg.Go(func() {
+			for range 100 {
+				c.Trace("work").End()
+			}
+		})
+
+		wg.Go(func() {
+			for range 100 {
+				_, _ = c.Deadline()
+				_ = c.Done()
+				_ = c.Err()
+				_ = c.Value(traceTestKey{})
+				_ = c.GetCorrelationID()
+
+				c.Info("reading")
+			}
+		})
+	}
+
+	wg.Wait()
+}
+
+// Issue #3823: Trace may run on a goroutine the handler started (a gRPC stream's Recv, a worker)
+// while other goroutines use the same Context. Run with -race; without it this test cannot fail.
+func TestContext_Trace_ConcurrentWithReaders(t *testing.T) {
+	otel.SetTracerProvider(trace.NewTracerProvider())
+
+	c, root := newTraceTestContext(t)
+	defer root.End()
+
+	hammerTrace(c)
+
+	assert.Equal(t, root.SpanContext().TraceID().String(), c.GetCorrelationID())
+}
+
+// A Context built as a struct literal (gofr-cli's generated gRPC wrappers do this) gets the same
+// guarantee once its first Trace has returned. Run with -race.
+func TestContext_Trace_HandBuiltContext(t *testing.T) {
+	otel.SetTracerProvider(trace.NewTracerProvider())
+
+	c := &Context{Context: t.Context(), Container: &container.Container{Logger: logging.NewMockLogger(logging.ERROR)}}
+
+	c.Trace("first").End()
+
+	hammerTrace(c)
+
+	assert.NoError(t, c.Err())
+}
+
+// Each Trace starts a child of the span the previous Trace left current, and the Context keeps
+// the request's trace ID throughout.
+func TestContext_Trace_SequentialNests(t *testing.T) {
+	rec := tracetest.NewSpanRecorder()
+	otel.SetTracerProvider(trace.NewTracerProvider(trace.WithSpanProcessor(rec)))
+
+	c, root := newTraceTestContext(t)
+	defer root.End()
+
+	a := c.Trace("a")
+	b := c.Trace("b")
+
+	assert.Equal(t, b.SpanContext(), oteltrace.SpanFromContext(c).SpanContext(), "the latest span is current")
+
+	b.End()
+	a.End()
+
+	ended := rec.Ended()
+	require.Len(t, ended, 2)
+
+	assert.Equal(t, "b", ended[0].Name())
+	assert.Equal(t, a.SpanContext().SpanID(), ended[0].Parent().SpanID(), "b is a child of a")
+	assert.Equal(t, "a", ended[1].Name())
+	assert.Equal(t, root.SpanContext().SpanID(), ended[1].Parent().SpanID(), "a is a child of the request span")
+
+	assert.Equal(t, root.SpanContext().TraceID().String(), c.GetCorrelationID())
+}
+
+// A context.Context taken from c before Trace follows c, so it sees the span Trace started.
+func TestContext_Trace_EarlierContextSeesLaterSpan(t *testing.T) {
+	otel.SetTracerProvider(trace.NewTracerProvider())
+
+	c, root := newTraceTestContext(t)
+	defer root.End()
+
+	saved := c.Context
+
+	span := c.Trace("later")
+	defer span.End()
+
+	assert.Equal(t, span.SpanContext(), oteltrace.SpanFromContext(saved).SpanContext())
+}
+
+// Deriving the next context from currentContext, as Trace and App.WebSocket do, must not make the
+// box hold a context whose parent is the box: a lookup for any missing key would then loop forever.
+func TestContext_Trace_NoCycle(t *testing.T) {
+	otel.SetTracerProvider(trace.NewTracerProvider())
+
+	c, root := newTraceTestContext(t)
+	defer root.End()
+
+	defer c.Trace("a").End()
+
+	c.setContext(context.WithValue(c.currentContext(), traceTestKey{}, "conn"))
+
+	defer c.Trace("b").End()
+
+	assert.Equal(t, "conn", c.Value(traceTestKey{}))
+	assert.Nil(t, c.Value("missing"))
+	assert.NoError(t, c.Err())
+}
+
+// A cron job's Context must already hold a box when the job starts: a job that calls Trace from
+// its own goroutines while others read the Context must not write the field. Run with -race.
+func TestContext_Trace_CronJobContext(t *testing.T) {
+	otel.SetTracerProvider(trace.NewTracerProvider())
+
+	var boxed bool
+
+	j := &job{name: "trace-job", fn: func(c *Context) {
+		_, boxed = c.Context.(*ctxBox)
+
+		hammerTrace(c)
+	}}
+
+	j.run(context.Background(), &container.Container{Logger: logging.NewMockLogger(logging.ERROR)})
+
+	assert.True(t, boxed, "a cron job's Context must hold a ctxBox before its first Trace")
+}
+
+// The same holds for the Context given to OnStart hooks. Run with -race.
+func TestContext_Trace_OnStartHookContext(t *testing.T) {
+	otel.SetTracerProvider(trace.NewTracerProvider())
+
+	var boxed bool
+
+	app := New()
+	app.OnStart(func(c *Context) error {
+		_, boxed = c.Context.(*ctxBox)
+
+		hammerTrace(c)
+
+		return nil
+	})
+
+	require.NoError(t, app.runOnStartHooks(t.Context()))
+	assert.True(t, boxed, "an OnStart hook's Context must hold a ctxBox before its first Trace")
+}
+
 // BenchmarkContext_New measures the cost of constructing a fresh
 // *gofr.Context per request via newContext. Today this allocates the
 // Context struct itself plus a ContextLogger that re-extracts the
@@ -551,4 +720,269 @@ func firstMessageBeforeEnd(t *testing.T, conn *gofrWebsocket.Connection, receive
 
 		return ""
 	}
+}
+
+// recordedLog is a single call captured by recordingLogger.
+type recordedLog struct {
+	method string
+	format string
+	args   []any
+}
+
+// recordingLogger captures every call so tests can assert which logger received
+// a message and which arguments (including the trace ID marker) were passed.
+type recordingLogger struct {
+	logs  []recordedLog
+	level logging.Level
+}
+
+func (r *recordingLogger) recordf(method, format string, args ...any) {
+	r.logs = append(r.logs, recordedLog{method: method, format: format, args: args})
+}
+
+func (r *recordingLogger) Debug(args ...any)             { r.recordf("Debug", "", args...) }
+func (r *recordingLogger) Debugf(f string, args ...any)  { r.recordf("Debugf", f, args...) }
+func (r *recordingLogger) Log(args ...any)               { r.recordf("Log", "", args...) }
+func (r *recordingLogger) Logf(f string, args ...any)    { r.recordf("Logf", f, args...) }
+func (r *recordingLogger) Info(args ...any)              { r.recordf("Info", "", args...) }
+func (r *recordingLogger) Infof(f string, args ...any)   { r.recordf("Infof", f, args...) }
+func (r *recordingLogger) Notice(args ...any)            { r.recordf("Notice", "", args...) }
+func (r *recordingLogger) Noticef(f string, args ...any) { r.recordf("Noticef", f, args...) }
+func (r *recordingLogger) Warn(args ...any)              { r.recordf("Warn", "", args...) }
+func (r *recordingLogger) Warnf(f string, args ...any)   { r.recordf("Warnf", f, args...) }
+func (r *recordingLogger) Error(args ...any)             { r.recordf("Error", "", args...) }
+func (r *recordingLogger) Errorf(f string, args ...any)  { r.recordf("Errorf", f, args...) }
+func (r *recordingLogger) Fatal(args ...any)             { r.recordf("Fatal", "", args...) }
+func (r *recordingLogger) Fatalf(f string, args ...any)  { r.recordf("Fatalf", f, args...) }
+func (r *recordingLogger) ChangeLevel(level logging.Level) {
+	r.level = level
+	r.recordf("ChangeLevel", "")
+}
+
+func tracedTestContext() (ctx context.Context, traceID string) {
+	sc := oteltrace.NewSpanContext(oteltrace.SpanContextConfig{
+		TraceID:    oteltrace.TraceID{0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19},
+		SpanID:     oteltrace.SpanID{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08},
+		TraceFlags: oteltrace.FlagsSampled,
+	})
+
+	return oteltrace.ContextWithSpanContext(context.Background(), sc), sc.TraceID().String()
+}
+
+// countTraceMarkers counts the args that render as the given trace ID; the marker
+// type is unexported in the logging package, so it is matched by its value.
+func countTraceMarkers(args []any, traceID string) int {
+	n := 0
+
+	for _, a := range args {
+		if fmt.Sprint(a) == traceID {
+			n++
+		}
+	}
+
+	return n
+}
+
+// callAllLogMethods invokes every logging.Logger method once on ctx.
+func callAllLogMethods(ctx *Context) {
+	ctx.Debug("m")
+	ctx.Debugf("m %s", "a")
+	ctx.Log("m")
+	ctx.Logf("m %s", "a")
+	ctx.Info("m")
+	ctx.Infof("m %s", "a")
+	ctx.Notice("m")
+	ctx.Noticef("m %s", "a")
+	ctx.Warn("m")
+	ctx.Warnf("m %s", "a")
+	ctx.Error("m")
+	ctx.Errorf("m %s", "a")
+	ctx.Fatal("m")
+	ctx.Fatalf("m %s", "a")
+}
+
+func allLogMethods() []string {
+	return []string{
+		"Debug", "Debugf", "Log", "Logf", "Info", "Infof", "Notice", "Noticef",
+		"Warn", "Warnf", "Error", "Errorf", "Fatal", "Fatalf",
+	}
+}
+
+func methodsOf(logs []recordedLog) []string {
+	out := make([]string, 0, len(logs))
+	for _, l := range logs {
+		out = append(out, l.method)
+	}
+
+	return out
+}
+
+// Hand-built contexts (tests, background jobs, gofr-cli generated gRPC wrappers)
+// leave ContextLogger zero-valued. Logging through the context must fall back to
+// the container's logger instead of dereferencing a nil base logger.
+func TestContext_Logging_HandBuiltContextFallsBackToContainerLogger(t *testing.T) {
+	tracedCtx, traceID := tracedTestContext()
+
+	tests := []struct {
+		desc        string
+		stdCtx      context.Context
+		wantMarkers int
+	}{
+		{desc: "background context logs without a trace marker", stdCtx: context.Background(), wantMarkers: 0},
+		{desc: "traced context keeps the trace ID", stdCtx: tracedCtx, wantMarkers: 1},
+		{desc: "nil context logs without a trace marker", stdCtx: nil, wantMarkers: 0},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			rec := &recordingLogger{}
+			ctx := &Context{Context: tc.stdCtx, Container: &container.Container{Logger: rec}}
+
+			require.NotPanics(t, func() { callAllLogMethods(ctx) })
+
+			require.Equal(t, allLogMethods(), methodsOf(rec.logs))
+
+			for _, l := range rec.logs {
+				assert.Equal(t, tc.wantMarkers, countTraceMarkers(l.args, traceID), "method %s", l.method)
+			}
+		})
+	}
+}
+
+// The gRPC wrapper generated by gofr-cli builds the context with exactly these
+// fields; ctx.Errorf in a gRPC handler must not panic.
+func TestContext_Logging_GRPCWrapperShapedContext(t *testing.T) {
+	tracedCtx, traceID := tracedTestContext()
+	rec := &recordingLogger{}
+
+	ctx := &Context{
+		Context:   tracedCtx,
+		Container: &container.Container{Logger: rec},
+		Request:   nil,
+	}
+
+	require.NotPanics(t, func() { ctx.Errorf("failed: %v", "boom") })
+	require.Len(t, rec.logs, 1)
+	assert.Equal(t, "Errorf", rec.logs[0].method)
+	assert.Equal(t, "failed: %v", rec.logs[0].format)
+	assert.Equal(t, 1, countTraceMarkers(rec.logs[0].args, traceID))
+}
+
+// Framework-built contexts must keep logging through their ContextLogger: one
+// trace marker per call, delivered to the logger the ContextLogger wraps.
+func TestContext_Logging_FrameworkContextUsesContextLogger(t *testing.T) {
+	tracedCtx, traceID := tracedTestContext()
+
+	containerLog := &recordingLogger{}
+	ctxLog := &recordingLogger{}
+
+	ctx := &Context{
+		Context:       tracedCtx,
+		Container:     &container.Container{Logger: containerLog},
+		ContextLogger: logging.ContextLoggerFor(tracedCtx, ctxLog),
+	}
+
+	callAllLogMethods(ctx)
+
+	assert.Empty(t, containerLog.logs, "an initialized ContextLogger must not be bypassed")
+	require.Equal(t, allLogMethods(), methodsOf(ctxLog.logs))
+
+	for _, l := range ctxLog.logs {
+		assert.Equal(t, 1, countTraceMarkers(l.args, traceID), "method %s", l.method)
+	}
+}
+
+func TestContext_Logging_NewHTTPContextKeepsSingleTraceMarker(t *testing.T) {
+	tracedCtx, traceID := tracedTestContext()
+	rec := &recordingLogger{}
+
+	req := httptest.NewRequestWithContext(tracedCtx, http.MethodGet, "/", http.NoBody)
+	ctx := newHTTPContext(httptest.NewRecorder(), req, &container.Container{Logger: rec})
+
+	ctx.Infof("hello %s", "world")
+
+	require.Len(t, rec.logs, 1)
+	assert.Equal(t, 1, countTraceMarkers(rec.logs[0].args, traceID))
+}
+
+func TestContext_ChangeLevel(t *testing.T) {
+	t.Run("hand-built context changes the container logger level", func(t *testing.T) {
+		rec := &recordingLogger{}
+		ctx := &Context{Context: context.Background(), Container: &container.Container{Logger: rec}}
+
+		require.NotPanics(t, func() { ctx.ChangeLevel(logging.WARN) })
+		assert.Equal(t, logging.WARN, rec.level)
+	})
+
+	t.Run("framework context changes the wrapped logger level", func(t *testing.T) {
+		rec := &recordingLogger{}
+		ctx := newContext(nil, &noopRequest{}, &container.Container{Logger: rec})
+
+		ctx.ChangeLevel(logging.ERROR)
+		assert.Equal(t, logging.ERROR, rec.level)
+	})
+}
+
+type discardLogger struct{}
+
+func (discardLogger) Debug(...any)              {}
+func (discardLogger) Debugf(string, ...any)     {}
+func (discardLogger) Log(...any)                {}
+func (discardLogger) Logf(string, ...any)       {}
+func (discardLogger) Info(...any)               {}
+func (discardLogger) Infof(string, ...any)      {}
+func (discardLogger) Notice(...any)             {}
+func (discardLogger) Noticef(string, ...any)    {}
+func (discardLogger) Warn(...any)               {}
+func (discardLogger) Warnf(string, ...any)      {}
+func (discardLogger) Error(...any)              {}
+func (discardLogger) Errorf(string, ...any)     {}
+func (discardLogger) Fatal(...any)              {}
+func (discardLogger) Fatalf(string, ...any)     {}
+func (discardLogger) ChangeLevel(logging.Level) {}
+
+// Every logging.Logger method must work on a hand-built Context. A method added to the interface
+// later but not defined on *Context would be promoted from the zero ContextLogger and panic.
+func TestContext_HandBuiltContextHandlesEveryLoggerMethod(t *testing.T) {
+	ctx := reflect.ValueOf(&Context{Context: t.Context(), Container: &container.Container{Logger: discardLogger{}}})
+	loggerType := reflect.TypeFor[logging.Logger]()
+
+	for i := range loggerType.NumMethod() {
+		name := loggerType.Method(i).Name
+		method := ctx.MethodByName(name)
+		args := make([]reflect.Value, method.Type().NumIn())
+
+		for j := range args {
+			args[j] = reflect.Zero(method.Type().In(j))
+		}
+
+		// Fatal and Fatalf are included: the discard logger does not exit the process.
+		assert.NotPanics(t, func() { method.Call(args) }, name)
+	}
+}
+
+func BenchmarkContext_Infof(b *testing.B) {
+	tracedCtx, _ := tracedTestContext()
+	req := httptest.NewRequestWithContext(tracedCtx, http.MethodGet, "/", http.NoBody)
+	c := &container.Container{Logger: discardLogger{}}
+
+	b.Run("framework context", func(b *testing.B) {
+		ctx := newHTTPContext(httptest.NewRecorder(), req, c)
+
+		b.ReportAllocs()
+
+		for b.Loop() {
+			ctx.Infof("hello %s", "world")
+		}
+	})
+
+	b.Run("hand-built context", func(b *testing.B) {
+		ctx := &Context{Context: tracedCtx, Container: c}
+
+		b.ReportAllocs()
+
+		for b.Loop() {
+			ctx.Infof("hello %s", "world")
+		}
+	})
 }

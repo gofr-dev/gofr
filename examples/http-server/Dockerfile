@@ -16,7 +16,7 @@ WORKDIR /src/examples/http-server
 RUN CGO_ENABLED=0 go build -a -o /app/main .
 
 # Final stage
-FROM alpine:3.24
+FROM alpine:3.25
 RUN apk add --no-cache tzdata ca-certificates
 COPY --from=build /app/main /main
 COPY --from=build /src/examples/http-server/configs /configs

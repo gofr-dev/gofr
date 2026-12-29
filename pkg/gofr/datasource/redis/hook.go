@@ -2,6 +2,7 @@ package redis
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"regexp"
@@ -11,6 +12,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"gofr.dev/pkg/gofr/datasource"
+	"gofr.dev/pkg/gofr/internal/untraced"
 )
 
 // redisHook is a custom Redis hook for logging queries and their durations.
@@ -82,38 +84,80 @@ func (*redisHook) DialHook(next redis.DialHook) redis.DialHook {
 	return next
 }
 
+// redisotel's command filter receives only the command. Carry the health
+// marker through to it without filtering an application's own INFO or PING.
+type healthCommand struct{ redis.Cmder }
+
 // ProcessHook implements the redis.ProcessHook interface.
 func (r *redisHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
+		name := cmd.Name()
+		if (name == "info" || name == "ping") && untraced.Skipped(ctx) {
+			cmd = healthCommand{cmd}
+		}
+
 		start := time.Now()
 		err := next(ctx, cmd)
 
-		args := cmd.Args()
-		if r.config.hideArgs {
-			args = maskCmdArgs(args)
-		}
-
-		r.sendOperationStats(start, cmd.Name(), args...)
+		r.sendOperationStats(start, name, logArgs(cmd.Args(), r.config.hideArgs)...)
 
 		return err
 	}
 }
 
 // ProcessPipelineHook implements the redis.ProcessPipelineHook interface.
+// It logs every command it receives: all of a plain pipeline, and for a
+// transaction the MULTI and EXEC that go-redis wraps around the commands.
 func (r *redisHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
 	return func(ctx context.Context, cmds []redis.Cmder) error {
 		start := time.Now()
 		err := next(ctx, cmds)
 
-		logged := cmds[:len(cmds)-1]
 		if r.config.hideArgs {
-			r.sendOperationStats(start, queryPipeline, maskPipeline(logged))
+			r.sendOperationStats(start, queryPipeline, maskPipeline(cmds))
 		} else {
-			r.sendOperationStats(start, queryPipeline, logged)
+			r.sendOperationStats(start, queryPipeline, pipelineCmds(cmds))
 		}
 
 		return err
 	}
+}
+
+// pipelineCmds logs each pipelined command with its reply, e.g. "get key: value"
+// (a credential command logs only its masked arguments).
+// The text is built only when the entry is written, so a Debug entry that the
+// logger drops (LOG_LEVEL above DEBUG) costs nothing per command. A redis.Cmder
+// has no exported fields, so logging the commands themselves would print each
+// one as {} in JSON.
+type pipelineCmds []redis.Cmder
+
+// MarshalJSON writes the commands as a JSON array of strings.
+func (p pipelineCmds) MarshalJSON() ([]byte, error) {
+	return json.Marshal(p.texts())
+}
+
+// String writes the commands as fmt prints a []string, e.g. "[get key: value]".
+func (p pipelineCmds) String() string {
+	return fmt.Sprint(p.texts())
+}
+
+func (p pipelineCmds) texts() []string {
+	logged := make([]string, len(p))
+
+	for i, cmd := range p {
+		if secret := credentialArgs(cmd.Args()); secret != nil {
+			// cmd.String() prints every argument and cannot be split safely, so a
+			// credential command logs its masked arguments and drops the reply and
+			// the error text, which can repeat the arguments back.
+			logged[i] = maskedText(cmd.Args(), secret)
+
+			continue
+		}
+
+		logged[i] = cmd.String()
+	}
+
+	return logged
 }
 
 // maskCmdArgs keeps the command name (the first argument) and replaces every

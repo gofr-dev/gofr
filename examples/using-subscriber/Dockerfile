@@ -6,7 +6,7 @@ COPY . .
 RUN go get ./...
 RUN go build -ldflags "-linkmode external -extldflags -static" -a main.go
 
-FROM alpine:3.24
+FROM alpine:3.25
 RUN apk add --no-cache tzdata ca-certificates
 COPY --from=0 /src/main /main
 COPY --from=0 /src/configs /configs

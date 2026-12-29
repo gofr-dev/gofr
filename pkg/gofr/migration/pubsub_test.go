@@ -81,7 +81,9 @@ func Test_pubsubMigrator_Delegation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[int64]struct{}{}, applied)
 
-	assert.NotNil(t, p.beginTransaction(c))
+	td, err := p.beginTransaction(c)
+	require.NoError(t, err)
+	assert.NotNil(t, td)
 	require.NoError(t, p.commitMigration(c, &transactionData{}))
 
 	// Should not panic
@@ -150,12 +152,14 @@ func Test_PubSub_NoEntryAdded(t *testing.T) {
 	ps := pubsubDS{client: c.PubSub}
 	pm := ps.apply(rm)
 
-	data := pm.beginTransaction(c)
+	data, err := pm.beginTransaction(c)
+	require.NoError(t, err)
+
 	data.MigrationNumber = 20240304
 	data.StartTime = time.Now()
 	data.UsedDatasources = map[string]bool{dsRedis: true}
 
-	err := pm.commitMigration(c, &data)
+	err = pm.commitMigration(c, &data)
 	require.NoError(t, err)
 
 	// Check if entry was added to DB 1 (it should NOT be)

@@ -30,7 +30,10 @@ const (
 	defaultTimeoutSec  = 30
 )
 
-var errReplicaFailedNoFallback = errors.New("replica query failed and fallback disabled")
+var (
+	errReplicaFailedNoFallback   = errors.New("replica query failed and fallback disabled")
+	errBeginTxContextUnsupported = errors.New("primary datasource does not support BeginTxContext; it needs gofr.dev v1.65.0 or later")
+)
 
 type contextKey string
 
@@ -67,6 +70,10 @@ type Resolver struct {
 
 	stats *statistics
 
+	// Circuit breaker settings for every replica, set by WithCircuitBreaker.
+	breakerMaxFailures int32
+	breakerTimeout     time.Duration
+
 	// Background task management.
 	stopChan chan struct{}
 	wg       sync.WaitGroup
@@ -75,25 +82,16 @@ type Resolver struct {
 
 // NewResolver creates a new Resolver instance with the provided primary and replicas.
 func NewResolver(primary container.DB, replicas []container.DB, logger Logger, metrics Metrics, opts ...Option) container.DB {
-	// Wrap replicas with circuit breakers
-	replicaWrappers := make([]*replicaWrapper, len(replicas))
-	for i, replica := range replicas {
-		replicaWrappers[i] = &replicaWrapper{
-			db:      replica,
-			breaker: newCircuitBreaker(defaultMaxFailures, time.Duration(defaultTimeoutSec)*time.Second),
-			index:   i,
-		}
-	}
-
 	r := &Resolver{
-		primary:       primary,
-		replicas:      replicaWrappers,
-		readFallback:  true, // Default to true
-		logger:        logger,
-		metrics:       metrics,
-		stats:         &statistics{},
-		primaryRoutes: make(map[string]bool),
-		stopChan:      make(chan struct{}),
+		primary:            primary,
+		readFallback:       true, // Default to true
+		logger:             logger,
+		metrics:            metrics,
+		stats:              &statistics{},
+		primaryRoutes:      make(map[string]bool),
+		breakerMaxFailures: defaultMaxFailures,
+		breakerTimeout:     defaultTimeoutSec * time.Second,
+		stopChan:           make(chan struct{}),
 	}
 
 	// Default strategy
@@ -104,6 +102,16 @@ func NewResolver(primary container.DB, replicas []container.DB, logger Logger, m
 	// Apply options
 	for _, opt := range opts {
 		opt(r)
+	}
+
+	// Wrap replicas with circuit breakers after the options, so WithCircuitBreaker reaches them.
+	r.replicas = make([]*replicaWrapper, len(replicas))
+	for i, replica := range replicas {
+		r.replicas[i] = &replicaWrapper{
+			db:      replica,
+			breaker: newCircuitBreaker(r.breakerMaxFailures, r.breakerTimeout),
+			index:   i,
+		}
 	}
 
 	for route := range r.primaryRoutes {
@@ -479,6 +487,26 @@ func (r *Resolver) Begin() (*gofrSQL.Tx, error) {
 	return r.primary.Begin()
 }
 
+// txContextBeginner is the BeginTxContext method of *gofrSQL.DB (gofr.dev v1.65.0 and later).
+// container.DB does not declare it yet, so the primary is checked against this interface.
+type txContextBeginner interface {
+	BeginTxContext(ctx context.Context, opts *sql.TxOptions) (*gofrSQL.Tx, error)
+}
+
+// BeginTxContext always routes to primary, read-only transactions included, so a transaction
+// always sees the latest writes. ctx and opts reach the primary unchanged: if ctx is canceled
+// before Commit, database/sql rolls the transaction back.
+func (r *Resolver) BeginTxContext(ctx context.Context, opts *sql.TxOptions) (*gofrSQL.Tx, error) {
+	primary, ok := r.primary.(txContextBeginner)
+	if !ok {
+		return nil, fmt.Errorf("%w: primary is %T", errBeginTxContextUnsupported, r.primary)
+	}
+
+	r.stats.totalQueries.Add(1)
+
+	return primary.BeginTxContext(ctx, opts)
+}
+
 // Dialect returns the database dialect.
 func (r *Resolver) Dialect() string {
 	return r.primary.Dialect()
@@ -508,11 +536,11 @@ func (r *Resolver) HealthCheck() *datasource.Health {
 
 	for i, wrapper := range r.replicas {
 		replicaHealth := wrapper.db.HealthCheck()
-		state := wrapper.breaker.state.Load()
+		state := wrapper.breaker.currentState()
 
 		var stateStr string
 
-		switch *state {
+		switch state {
 		case circuitStateClosed:
 			stateStr = circuitStateClosedName
 		case circuitStateOpen:

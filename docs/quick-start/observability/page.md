@@ -107,6 +107,8 @@ app.Logger().Fatal("Startup Failure: Mandatory SSL certificate missing.", "path"
 
 Logs are well-structured, they are of type JSON when exported to a file, such that they can be pushed to logging systems such as {% new-tab-link title="Loki" href="https://grafana.com/oss/loki/" /%}, Elasticsearch, etc.
 
+An `error` argument whose type has no exported fields is written as its `Error()` text, so with `err := errors.New("disk full")`, `ctx.Error("save failed:", err)` produces `"message":["save failed:","disk full"]`. Errors made with `fmt.Errorf` and `errors.Join` are written the same way. An error type with exported fields, such as `*url.Error`, or one that implements `json.Marshaler` or `encoding.TextMarshaler`, keeps its JSON encoding. To log the text of such an error, pass `err.Error()`.
+
 ## Metrics
 
 Metrics enable performance monitoring by providing insights into response times, latency, throughput, resource utilization, tracking CPU, memory, and disk I/O consumption across services, facilitating capacity planning and scalability efforts.
@@ -200,6 +202,48 @@ GoFr publishes metrics to port: _2121_ on _/metrics_ endpoint in Prometheus form
 
 ---
 
+- app_file_stats
+- histogram
+- Response time of file-store operations in microseconds, labeled by `type` (the operation), `provider` (the store, such as `GCS`, `Azure` or `FTP`, also for reads and writes on an open file) and `status` (`SUCCESS`, `ERROR`, or `NOT_FOUND` when the object does not exist)
+
+---
+
+- app_redis_pool_hits
+- gauge
+- Cumulative number of times a free connection was found in the Redis pool. Label: `hostname`.
+
+---
+
+- app_redis_pool_misses
+- gauge
+- Cumulative number of times no free connection was found in the Redis pool, so a new one was dialed. Label: `hostname`.
+
+---
+
+- app_redis_pool_timeouts
+- gauge
+- Cumulative number of times waiting for a Redis pool connection timed out. Label: `hostname`.
+
+---
+
+- app_redis_pool_stale_conns
+- gauge
+- Cumulative number of stale connections removed from the Redis pool. Label: `hostname`.
+
+---
+
+- app_redis_open_connections
+- gauge
+- Number of connections in the Redis pool. Label: `hostname`.
+
+---
+
+- app_redis_idle_connections
+- gauge
+- Number of idle connections in the Redis pool. Label: `hostname`.
+
+---
+
 - app_pubsub_publish_total_count
 - counter
 - Number of total publish operations
@@ -290,6 +334,8 @@ GoFr publishes metrics to port: _2121_ on _/metrics_ endpoint in Prometheus form
 
 {% /table %}
 
+The Redis pool metrics (`app_redis_pool_*`, `app_redis_open_connections`, `app_redis_idle_connections`) come from the primary Redis client only and are sampled every 10 seconds. The Redis Pub/Sub client (`PUBSUB_BACKEND=REDIS`) has its own connection pool, which is not covered. The hits, misses, timeouts and stale connections gauges hold cumulative totals since the client started, so graph them with `rate()` or `increase()`.
+
 For example: When running the application locally, we can access the /metrics endpoint on port 2121 from: {% new-tab-link title="http://localhost:2121/metrics" href="http://localhost:2121/metrics" /%}
 
 GoFr also supports creating {% new-tab-link newtab=false title="custom metrics" href="/docs/advanced-guide/publishing-custom-metrics" /%}.
@@ -313,18 +359,21 @@ limit is inclusive of that overflow slot, so a value of `n` keeps up to `n-1` re
 METRICS_CARDINALITY_LIMIT=5000
 ```
 
-HTTP metrics record requests that match no route (scanner paths such as `/.env` or `/wp-json`, and a known path
-called with a method it does not serve, which is answered 405) under their raw path until each process has
-seen 500 distinct label sets, then record them as `__unmatched__`. Short-lived instances rarely reach that
-budget, so across many instances the raw paths still pile up at the backend. Set
-`METRICS_UNMATCHED_LIMIT` to lower the budget; `0` records every unmatched request as `__unmatched__` from the
-first one, while registered routes keep their own series:
+HTTP metrics record a request that matches no route as `__unmatched__`. This covers scanner paths such as `/.env`
+or `/wp-json`, and a known path called with a method it does not serve, which is answered 405. The raw path is in
+the request log and in the trace.
+
+Static files are recorded under their own path until each process has seen 500 distinct label sets, then as
+`__unmatched__`. Set `METRICS_UNMATCHED_LIMIT` to lower that budget; `0` records every static file as
+`__unmatched__` from the first one, while registered routes keep their own series:
 
 ```dotenv
 METRICS_UNMATCHED_LIMIT=0
 ```
 
-At `0`, a route registered at `/` and static files are also recorded as `__unmatched__`.
+A route registered at `/` is a registered route and keeps its own series, with an empty `path` label. So does a
+route registered with a path template, such as `/reports/{id}` serving `/reports/1.pdf`: its label is the template
+whatever the file extension.
 
 ### Example Dashboard
 
@@ -354,6 +403,22 @@ the intricate interactions between components.
 GoFr automatically exports traces for all requests and responses. GoFr uses
 {% new-tab-link title="OpenTelemetry" href="https://opentelemetry.io/docs/concepts/what-is-opentelemetry/" /%} , a popular tracing framework, to
 automatically add traces to all requests and responses.
+
+**HTTP Span Names:**
+
+Each HTTP request has a span named after its method and the path that was requested, for example
+`GET /users/42`. Its `http.route` attribute has the route template, `/users/{id}`, so group by `http.route`
+to see all requests to one route together. For a request that matches no route, which GoFr answers with 404,
+`http.route` is `<unmatched>`, the same label the RBAC span uses.
+
+For request rates, latency and error counts, use the built-in `app_http_response` histogram. Its `path` label
+groups requests by route template. Using individual URLs as metric labels creates a new series for each ID.
+
+The handler of a route runs inside a second span, `gofr-router`, of kind `SERVER`. It has the details of the
+request and the response: method, path, client address, user agent, status code and body sizes, and it is
+marked as an error when the status is 5xx. The query string is not recorded. An app without a trace exporter
+records no spans, and passes on the sampling decision of its caller, or its own `TRACER_RATIO`, to the
+services it calls.
 
 **Automatic Correlation ID Propagation:**
 
@@ -399,6 +464,13 @@ LOG_LEVEL=DEBUG
 
 > [!NOTE]
 > `TRACER_RATIO=1.0` samples 100% of traces — convenient for local development so a single `curl` produces a visible trace. In production lower this (e.g. `0.05` for 5%) to keep export volume manageable.
+
+> [!NOTE]
+> Successful plain probes to `/.well-known/alive`, `/.well-known/health` and the metrics server's `/health` stay out of traces. With tracing enabled, a failed probe or a `DEGRADED` result produces a timed error span subject to `TRACER_RATIO`. A valid incoming `traceparent` keeps the caller's sampling decision. A sampled probe includes the downstream spans recorded in that context.
+>
+> GoFr filters successful `sql.conn.reset_session` spans from its export pipeline. Failed session resets, SQL queries and row processing remain visible on sampled traces.
+>
+> GoFr's Redis clients omit individual pool dial attempts. A failed command records its error on the command span. Framework health checks keep their connection checks quiet. Application calls to `PING` and `INFO` remain traceable.
 
 #### 2. [Jaeger](https://www.jaegertracing.io/):
 

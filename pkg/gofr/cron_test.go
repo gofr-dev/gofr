@@ -1,13 +1,19 @@
 package gofr
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	tracenoop "go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/mock/gomock"
 
 	"gofr.dev/pkg/gofr/container"
@@ -144,21 +150,146 @@ func TestCron_parseSchedule_Error(t *testing.T) {
 			schedules: []string{
 				"* * ab/2 * *",
 				"* 1,2/10 * * *",
-				"* * 1,2,3,1-15/10 * *",
 				"a b c d e",
 			},
 			expErrString: "unable to parse",
+		},
+		{
+			desc: "characters after a step",
+			schedules: []string{
+				"*/5abc * * * *",
+				"* 1-10/2abc * * *",
+			},
+			expErrString: "unable to parse",
+		},
+		{
+			desc: "zero step",
+			schedules: []string{
+				"*/0 * * * *",
+				"* 1-10/0 * * *",
+				"* * 1,*/0 * *",
+			},
+			expErrString: "step must be greater than 0",
+		},
+		{
+			desc: "reversed range",
+			schedules: []string{
+				"10-5/2 * * * *",
+				"* 10-5 * * *",
+			},
+			expErrString: "range start 10 is greater than end 5",
 		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.desc, func(t *testing.T) {
 			for _, s := range tc.schedules {
-				j, err := parseSchedule(s)
+				j, err := parseScheduleWithTimeout(t, s)
 
 				assert.Nil(t, j)
 				require.ErrorContains(t, err, tc.expErrString)
 			}
+		})
+	}
+}
+
+func TestCron_parseSchedule_EmptyListValue(t *testing.T) {
+	testCases := []struct {
+		desc     string
+		schedule string
+		expErr   string
+	}{
+		{desc: "trailing comma after a step", schedule: "*/30, * * * *", expErr: "empty value in list in */30,"},
+		{desc: "trailing comma after a range step", schedule: "* 0-10/5, * * *", expErr: "empty value in list in 0-10/5,"},
+		{desc: "two commas in a row", schedule: "5,,6 * * * *", expErr: "empty value in list in 5,,6"},
+		{desc: "leading comma", schedule: "* * ,1 * *", expErr: "empty value in list in ,1"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			j, err := parseScheduleWithTimeout(t, tc.schedule)
+
+			assert.Nil(t, j)
+			require.EqualError(t, err, tc.expErr)
+		})
+	}
+}
+
+// parseScheduleWithTimeout fails the test when parseSchedule does not return within 2 seconds, so that a
+// regression to an endless loop, as a zero step used to cause, fails fast instead of hanging the whole package.
+func parseScheduleWithTimeout(t *testing.T, s string) (*job, error) {
+	t.Helper()
+
+	type result struct {
+		j   *job
+		err error
+	}
+
+	done := make(chan result, 1)
+
+	go func() {
+		j, err := parseSchedule(s)
+		done <- result{j, err}
+	}()
+
+	var res result
+
+	select {
+	case res = <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("parseSchedule(%q) did not return within 2s", s)
+	}
+
+	return res.j, res.err
+}
+
+func TestCron_parseSchedule_StepInCommaList(t *testing.T) {
+	testCases := []struct {
+		desc     string
+		schedule string
+		expJob   *job
+	}{
+		{
+			desc:     "step inside a comma list",
+			schedule: "*/30,45 * * * *",
+			expJob: &job{
+				min:       map[int]struct{}{0: {}, 30: {}, 45: {}},
+				hour:      getDefaultJobField(0, 23, 1),
+				day:       getDefaultJobField(1, 31, 1),
+				month:     getDefaultJobField(1, 12, 1),
+				dayOfWeek: getDefaultJobField(0, 6, 1),
+			},
+		},
+		{
+			desc:     "range with step inside a comma list",
+			schedule: "0-10/5,30 * 1,2,3,1-15/10 * *",
+			expJob: &job{
+				min:       map[int]struct{}{0: {}, 5: {}, 10: {}, 30: {}},
+				hour:      getDefaultJobField(0, 23, 1),
+				day:       map[int]struct{}{1: {}, 2: {}, 3: {}, 11: {}},
+				month:     getDefaultJobField(1, 12, 1),
+				dayOfWeek: map[int]struct{}{},
+			},
+		},
+		{
+			desc:     "two steps in a comma list",
+			schedule: "*/15,*/20 * * * *",
+			expJob: &job{
+				min:       map[int]struct{}{0: {}, 15: {}, 20: {}, 30: {}, 40: {}, 45: {}},
+				hour:      getDefaultJobField(0, 23, 1),
+				day:       getDefaultJobField(1, 31, 1),
+				month:     getDefaultJobField(1, 12, 1),
+				dayOfWeek: getDefaultJobField(0, 6, 1),
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			j, err := parseSchedule(tc.schedule)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.expJob, j)
 		})
 	}
 }
@@ -714,11 +845,7 @@ func TestCronTab_runScheduled_Panic(t *testing.T) {
 
 					c.jobs = []*job{j}
 				} else {
-					c = &Crontab{
-						ticker:    time.NewTicker(time.Second),
-						container: cntnr,
-						jobs:      []*job{j},
-					}
+					c = newTestCrontab(cntnr, j)
 				}
 
 				c.runScheduled(time.Date(2024, 1, 1, 1, 1, 1, 1, time.Local))
@@ -744,21 +871,7 @@ func TestCronTab_runScheduled_NilLoggerAndContainer(t *testing.T) {
 		t.Run(tc.desc, func(t *testing.T) {
 			ran := make(chan struct{}, 1)
 
-			c := &Crontab{
-				ticker:    time.NewTicker(time.Second),
-				container: tc.cntnr,
-				done:      make(chan struct{}),
-				jobs: []*job{{
-					sec:       map[int]struct{}{1: {}},
-					min:       map[int]struct{}{1: {}},
-					hour:      map[int]struct{}{1: {}},
-					day:       map[int]struct{}{1: {}},
-					month:     map[int]struct{}{1: {}},
-					dayOfWeek: map[int]struct{}{1: {}},
-					name:      "nil-logger-job",
-					fn:        func(*Context) { ran <- struct{}{} },
-				}},
-			}
+			c := newTestCrontab(tc.cntnr, everySecondJob("nil-logger-job", func(*Context) { ran <- struct{}{} }))
 
 			// A panic here happens on the job's own goroutine and kills the test
 			// binary, so reaching Stop at all is the assertion.
@@ -775,24 +888,11 @@ func TestCrontab_Stop_JoinsInFlightJobs(t *testing.T) {
 
 	var runs atomic.Int64
 
-	c := &Crontab{
-		ticker:    time.NewTicker(time.Second),
-		container: &container.Container{Logger: logging.NewMockLogger(logging.ERROR)},
-		done:      make(chan struct{}),
-		jobs: []*job{{
-			sec:       map[int]struct{}{1: {}},
-			min:       map[int]struct{}{1: {}},
-			hour:      map[int]struct{}{1: {}},
-			day:       map[int]struct{}{1: {}},
-			month:     map[int]struct{}{1: {}},
-			dayOfWeek: map[int]struct{}{1: {}},
-			name:      "slow-job",
-			fn: func(*Context) {
-				runs.Add(1)
-				<-release
-			},
-		}},
-	}
+	c := newTestCrontab(&container.Container{Logger: logging.NewMockLogger(logging.ERROR)},
+		everySecondJob("slow-job", func(*Context) {
+			runs.Add(1)
+			<-release
+		}))
 
 	c.runScheduled(time.Date(2024, 1, 1, 1, 1, 1, 1, time.Local))
 
@@ -839,12 +939,158 @@ func TestCrontab_Stop(t *testing.T) {
 
 	c.Stop()
 
-	select {
-	case _, ok := <-c.done:
-		assert.False(t, ok, "done channel should be closed")
-	case <-time.After(100 * time.Millisecond):
-		t.Fatal("done channel is not closed")
+	require.ErrorIs(t, c.ctx.Err(), context.Canceled, "Stop must cancel the scheduler context")
+}
+
+// newTestCrontab builds a Crontab by hand, without the ticker goroutine NewCron starts.
+func newTestCrontab(cntnr *container.Container, jobs ...*job) *Crontab {
+	ctx, cancel := context.WithCancel(context.Background())
+
+	return &Crontab{
+		ticker:    time.NewTicker(time.Second),
+		container: cntnr,
+		jobs:      jobs,
+		ctx:       ctx,
+		cancel:    cancel,
 	}
+}
+
+// halt cancels the scheduler context that every run derives from.
+func TestCrontab_halt_CancelsContext(t *testing.T) {
+	c := NewCron(&container.Container{Logger: logging.NewMockLogger(logging.ERROR)})
+
+	require.NoError(t, c.ctx.Err(), "the context must be live until halt")
+
+	c.halt()
+
+	require.ErrorIs(t, c.ctx.Err(), context.Canceled)
+}
+
+// A run derives from the parent it is given, so a canceled parent reaches the job as canceled.
+func TestJob_run_ParentCanceled(t *testing.T) {
+	parent, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	var got error
+
+	logs := testutil.StdoutOutputForFunc(func() {
+		everySecondJob("parent-canceled", func(ctx *Context) { got = ctx.Err() }).
+			run(parent, &container.Container{Logger: logging.NewLogger(logging.INFO)})
+	})
+
+	require.ErrorIs(t, got, context.Canceled)
+	assert.Contains(t, logs, "Finished cron job: parent-canceled")
+}
+
+func BenchmarkJobRun(b *testing.B) {
+	cntnr := &container.Container{Logger: logging.NewMockLogger(logging.ERROR)}
+	j := everySecondJob("bench", func(*Context) {})
+	ctx := context.Background()
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		j.run(ctx, cntnr)
+	}
+}
+
+// everySecondJob returns a job that fires on the tick used by runScheduled in these tests.
+func everySecondJob(name string, fn CronFunc) *job {
+	return &job{
+		sec:       map[int]struct{}{1: {}},
+		min:       map[int]struct{}{1: {}},
+		hour:      map[int]struct{}{1: {}},
+		day:       map[int]struct{}{1: {}},
+		month:     map[int]struct{}{1: {}},
+		dayOfWeek: map[int]struct{}{1: {}},
+		name:      name,
+		fn:        fn,
+	}
+}
+
+// Issue #4632: a job's context must be canceled when the scheduler stops, so a job that
+// waits on ctx.Done() ends on Stop instead of holding the join open.
+func TestCrontab_Stop_CancelsInFlightJobContext(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	jobErr := make(chan error, 1)
+
+	// If cancellation is missing the job never sees ctx.Done(); releasing it here keeps a
+	// failing run from leaking a blocked goroutine (and Stop) past the test.
+	t.Cleanup(func() { close(release) })
+
+	c := newTestCrontab(&container.Container{Logger: logging.NewMockLogger(logging.ERROR)},
+		everySecondJob("ctx-aware-job", func(ctx *Context) {
+			close(started)
+
+			select {
+			case <-ctx.Done():
+			case <-release:
+			}
+
+			jobErr <- ctx.Err()
+		}))
+
+	c.runScheduled(time.Date(2024, 1, 1, 1, 1, 1, 1, time.Local))
+	<-started
+
+	stopped := make(chan struct{})
+
+	go func() {
+		c.Stop()
+		close(stopped)
+	}()
+
+	select {
+	case <-stopped:
+	case <-time.After(time.Second):
+		t.Fatal("Stop did not return: the running job's context was not canceled")
+	}
+
+	require.ErrorIs(t, <-jobErr, context.Canceled, "the job must observe its context as canceled")
+}
+
+// Issue #4632: the job's logger is built from the job's span context, so every log line of a
+// run carries the same trace ID as ctx.GetCorrelationID().
+func TestCron_JobLoggerCarriesTraceID(t *testing.T) {
+	otel.SetTracerProvider(sdktrace.NewTracerProvider())
+	t.Cleanup(func() { otel.SetTracerProvider(tracenoop.NewTracerProvider()) })
+
+	var correlationID string
+
+	out := testutil.StdoutOutputForFunc(func() {
+		c := newTestCrontab(&container.Container{Logger: logging.NewLogger(logging.INFO)},
+			everySecondJob("traced-job", func(ctx *Context) {
+				correlationID = ctx.GetCorrelationID()
+				ctx.Info("inside traced-job")
+			}))
+
+		c.runScheduled(time.Date(2024, 1, 1, 1, 1, 1, 1, time.Local))
+		c.Stop()
+	})
+
+	require.NotEmpty(t, correlationID)
+	require.NotEqual(t, "00000000000000000000000000000000", correlationID, "the job span must be a real, sampled span")
+
+	var seen int
+
+	for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
+		var entry map[string]any
+
+		require.NoError(t, json.Unmarshal([]byte(line), &entry), "log line is not JSON: %q", line)
+
+		msg := fmt.Sprint(entry["message"])
+		if !strings.Contains(msg, "traced-job") {
+			continue
+		}
+
+		seen++
+
+		assert.Equal(t, correlationID, entry["trace_id"], "log line %q must carry the job's trace ID", msg)
+	}
+
+	// Starting, the job's own line, and Finished.
+	assert.Equal(t, 3, seen, "expected three log lines for the job, got output:\n%s", out)
 }
 
 func TestErrParsing_Error(t *testing.T) {
@@ -876,6 +1122,27 @@ func TestErrOutOfRange_Error(t *testing.T) {
 	err := errOutOfRange{rangeVal: "65", input: "65-70", min: 0, max: 59}
 
 	expected := "out of range for 65 in 65-70. 65 must be in range 0-59"
+	assert.Equal(t, expected, err.Error())
+}
+
+func TestErrReversedRange_Error(t *testing.T) {
+	err := errReversedRange{start: 10, end: 5, input: "10-5/2"}
+
+	expected := "range start 10 is greater than end 5 in 10-5/2"
+	assert.Equal(t, expected, err.Error())
+}
+
+func TestErrInvalidStep_Error(t *testing.T) {
+	err := errInvalidStep{input: "*/0"}
+
+	expected := "step must be greater than 0 in */0"
+	assert.Equal(t, expected, err.Error())
+}
+
+func TestErrEmptyListValue_Error(t *testing.T) {
+	err := errEmptyListValue{input: "*/30,"}
+
+	expected := "empty value in list in */30,"
 	assert.Equal(t, expected, err.Error())
 }
 
