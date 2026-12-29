@@ -521,6 +521,20 @@ func (a *App) AddCronJob(schedule, jobName string, job CronFunc) {
 	}
 }
 
+// AddCronJobWithError registers a cron job that reports failure by returning
+// an error. A non-nil error is logged and counted in app_cron_job_failures
+// instead of app_cron_job_success. The schedule format is the same as
+// AddCronJob.
+func (a *App) AddCronJobWithError(schedule, jobName string, job CronFuncWithError) {
+	if a.cron == nil {
+		a.cron = NewCron(a.container)
+	}
+
+	if err := a.cron.AddJobWithError(schedule, jobName, job); err != nil {
+		a.Logger().Errorf("error adding cron job, err: %v", err)
+	}
+}
+
 // contains is a helper function checking for duplicate entry in a slice.
 func contains(elems []string, v string) bool {
 	for _, s := range elems {

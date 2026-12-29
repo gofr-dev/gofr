@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 
 	"gofr.dev/pkg/gofr/container"
 	"gofr.dev/pkg/gofr/version"
@@ -27,6 +28,11 @@ const (
 )
 
 type CronFunc func(ctx *Context)
+
+// CronFuncWithError is a cron job that can report failure by returning an
+// error. A non-nil error is logged, marks the run's span as failed and counts
+// in app_cron_job_failures instead of app_cron_job_success.
+type CronFuncWithError func(ctx *Context) error
 
 // Crontab maintains the job scheduling and runs the jobs at their scheduled time by
 // going through them at each tick using a ticker.
@@ -61,8 +67,9 @@ type job struct {
 	month     map[int]struct{}
 	dayOfWeek map[int]struct{}
 
-	name string
-	fn   CronFunc
+	name  string
+	fn    CronFunc
+	fnErr CronFuncWithError
 }
 
 type tick struct {
@@ -197,6 +204,8 @@ func (j *job) run(parent context.Context, cntnr *container.Container) {
 
 	start := time.Now()
 
+	var runErr error
+
 	defer func() {
 		duration := time.Since(start)
 
@@ -205,12 +214,21 @@ func (j *job) run(parent context.Context, cntnr *container.Container) {
 
 			if r := recover(); r != nil {
 				c.Errorf("Panic in cron job %s: %v", j.name, r)
+				span.SetStatus(codes.Error, fmt.Sprintf("panic: %v", r))
+				m.IncrementCounter(ctx, "app_cron_job_failures", "job", j.name)
+			} else if runErr != nil {
+				c.Errorf("Cron job %s failed: %v", j.name, runErr)
+				span.SetStatus(codes.Error, runErr.Error())
 				m.IncrementCounter(ctx, "app_cron_job_failures", "job", j.name)
 			} else {
 				m.IncrementCounter(ctx, "app_cron_job_success", "job", j.name)
 			}
 		} else if r := recover(); r != nil {
 			c.Errorf("Panic in cron job %s: %v", j.name, r)
+			span.SetStatus(codes.Error, fmt.Sprintf("panic: %v", r))
+		} else if runErr != nil {
+			c.Errorf("Cron job %s failed: %v", j.name, runErr)
+			span.SetStatus(codes.Error, runErr.Error())
 		}
 
 		c.Infof("Finished cron job: %s in %s", j.name, duration)
@@ -220,7 +238,11 @@ func (j *job) run(parent context.Context, cntnr *container.Container) {
 		m.IncrementCounter(ctx, "app_cron_job_total", "job", j.name)
 	}
 
-	j.fn(c)
+	if j.fnErr != nil {
+		runErr = j.fnErr(c)
+	} else if j.fn != nil {
+		j.fn(c)
+	}
 }
 
 func (c *Crontab) registerMetrics() {
@@ -249,6 +271,24 @@ func (c *Crontab) AddJob(schedule, jobName string, fn CronFunc) error {
 
 	j.name = jobName
 	j.fn = fn
+
+	c.mu.Lock()
+	c.jobs = append(c.jobs, j)
+	c.mu.Unlock()
+
+	return nil
+}
+
+// AddJobWithError is AddJob for a job that reports failure by returning an
+// error; see CronFuncWithError.
+func (c *Crontab) AddJobWithError(schedule, jobName string, fn CronFuncWithError) error {
+	j, err := parseSchedule(schedule)
+	if err != nil {
+		return err
+	}
+
+	j.name = jobName
+	j.fnErr = fn
 
 	c.mu.Lock()
 	c.jobs = append(c.jobs, j)

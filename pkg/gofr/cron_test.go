@@ -2,6 +2,7 @@ package gofr
 
 import (
 	"context"
+	"errors"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -854,6 +855,42 @@ func TestCronTab_runScheduled_Panic(t *testing.T) {
 
 			assert.Contains(t, logs, fmt.Sprintf("Panic in cron job %s", tc.jobName))
 			assert.Contains(t, logs, tc.panicMessage)
+		})
+	}
+}
+
+func TestCronTab_runScheduled_ReturnedError(t *testing.T) {
+	testCases := []struct {
+		desc    string
+		jobName string
+		runErr  error
+		counter string
+	}{
+		{desc: "returned error counts as failure", jobName: "error-job", runErr: errors.New("sync failed"), counter: "app_cron_job_failures"},
+		{desc: "nil error counts as success", jobName: "ok-job", runErr: nil, counter: "app_cron_job_success"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			mockContainer, mocks := container.NewMockContainer(t)
+
+			mocks.Metrics.EXPECT().NewHistogram("app_cron_job_duration", gomock.Any(), gomock.Any()).AnyTimes()
+			mocks.Metrics.EXPECT().NewCounter("app_cron_job_total", gomock.Any()).AnyTimes()
+			mocks.Metrics.EXPECT().NewCounter("app_cron_job_success", gomock.Any()).AnyTimes()
+			mocks.Metrics.EXPECT().NewCounter("app_cron_job_failures", gomock.Any()).AnyTimes()
+
+			mocks.Metrics.EXPECT().IncrementCounter(gomock.Any(), "app_cron_job_total", "job", tc.jobName).Times(1)
+			mocks.Metrics.EXPECT().RecordHistogram(gomock.Any(), "app_cron_job_duration", gomock.Any(), "job", tc.jobName).Times(1)
+			mocks.Metrics.EXPECT().IncrementCounter(gomock.Any(), tc.counter, "job", tc.jobName).Times(1)
+
+			c := NewCron(mockContainer)
+			defer c.Stop()
+
+			require.NoError(t, c.AddJobWithError("* * * * * *", tc.jobName, func(*Context) error {
+				return tc.runErr
+			}))
+
+			c.jobs[0].run(context.Background(), mockContainer)
 		})
 	}
 }
