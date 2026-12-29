@@ -119,7 +119,6 @@ func (mg mongoMigrator) commitMigration(c *container.Container, data *transactio
 
 func (mg mongoMigrator) rollback(c *container.Container, data *transactionData) {
 	mg.migrator.rollback(c, data)
-	c.Fatalf("Migration %v failed.", data.MigrationNumber)
 }
 
 func (mg mongoMigrator) startRefresh(ctx context.Context, cancel context.CancelFunc, c *container.Container, ownerID string) {

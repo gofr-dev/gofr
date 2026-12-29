@@ -3,6 +3,7 @@ package migration
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"sort"
 	"time"
@@ -18,6 +19,7 @@ import (
 var (
 	errLockAcquisitionFailed = errors.New("failed to acquire migration lock")
 	errLockReleaseFailed     = errors.New("failed to release migration lock")
+	errLockRefreshFailed     = errors.New("lock refresh failed")
 )
 
 const (
@@ -64,10 +66,6 @@ type transactionData struct {
 	// during the migration UP function execution. Only datasources
 	// present in this map will have their migration records committed.
 	UsedDatasources map[string]bool
-
-	// OwnerID identifies the migration lock held by this run, so a datasource that exits
-	// on failure can release the lock first.
-	OwnerID string
 }
 
 func Run(migrationsMap map[int64]Migrate, c *container.Container) {
@@ -134,6 +132,15 @@ func acquireLockAndRun(c *container.Container, mg migrator, ds *Datasource, migr
 		return
 	}
 
+	// Fatalf exits the process and skips deferred calls, so it runs only after the locks are released.
+	if err := runUnderLock(ctx, cancel, c, mg, ds, migrationsMap, keys, ownerID); err != nil {
+		c.Fatalf("%v", err)
+	}
+}
+
+// runUnderLock runs the pending migrations and releases the locks before it returns, also after a panic.
+func runUnderLock(ctx context.Context, cancel context.CancelFunc, c *container.Container, mg migrator, ds *Datasource,
+	migrationsMap map[int64]Migrate, keys []int64, ownerID string) error {
 	defer func() {
 		cancel()
 
@@ -146,9 +153,7 @@ func acquireLockAndRun(c *container.Container, mg migrator, ds *Datasource, migr
 	// that may have completed the same migration between our pre-check and lock acquisition.
 	applied, err := mg.getAppliedMigrations(c)
 	if err != nil {
-		c.Fatalf("migration failed: could not verify migration state under lock, err: %v", err)
-
-		return
+		return fmt.Errorf("migration failed: could not verify migration state under lock, err: %w", err)
 	}
 
 	// Reported here rather than in the pre-check, so a start that runs migrations logs it once.
@@ -159,10 +164,10 @@ func acquireLockAndRun(c *container.Container, mg migrator, ds *Datasource, migr
 	if !hasNewMigrations(keys, lastMigration) {
 		c.Info("no new migrations to run (verified under lock)")
 
-		return
+		return nil
 	}
 
-	runMigrations(ctx, c, mg, ds, migrationsMap, keys, lastMigration, ownerID)
+	return runMigrations(ctx, c, mg, ds, migrationsMap, keys, lastMigration)
 }
 
 func hasNewMigrations(keys []int64, lastMigration int64) bool {
@@ -214,8 +219,10 @@ func reportSkippedMigrations(c *container.Container, keys []int64, applied map[i
 		"Give them a key above %v.", skipped, last, last)
 }
 
+// runMigrations stops at the first migration that fails, after rolling it back. It must not exit the
+// process: the caller still holds the locks.
 func runMigrations(ctx context.Context, c *container.Container, mg migrator, ds *Datasource, migrationsMap map[int64]Migrate,
-	keys []int64, lastMigration int64, ownerID string) {
+	keys []int64, lastMigration int64) error {
 	base := *ds
 
 	for _, currentMigration := range keys {
@@ -228,9 +235,7 @@ func runMigrations(ctx context.Context, c *container.Container, mg migrator, ds 
 		// Check if lock refresh failed before starting the migration
 		select {
 		case <-ctx.Done():
-			c.Fatalf("migration %v aborted: lock refresh failed", currentMigration)
-
-			return
+			return fmt.Errorf("migration %v aborted: %w", currentMigration, errLockRefreshFailed)
 		default:
 		}
 
@@ -238,20 +243,15 @@ func runMigrations(ctx context.Context, c *container.Container, mg migrator, ds 
 
 		migrationInfo, err := mg.beginTransaction(c)
 		if err != nil {
-			c.Fatalf("migration %v aborted: could not begin transaction: %v", currentMigration, err)
-
-			return
+			return fmt.Errorf("migration %v aborted: could not begin transaction: %w", currentMigration, err)
 		}
-
-		migrationInfo.OwnerID = ownerID
 
 		// Check if lock refresh failed after starting the transaction but before execution
 		select {
 		case <-ctx.Done():
 			mg.rollback(c, &migrationInfo)
-			c.Fatalf("migration %v aborted: lock refresh failed", currentMigration)
 
-			return
+			return fmt.Errorf("migration %v aborted: %w", currentMigration, errLockRefreshFailed)
 		default:
 		}
 
@@ -283,9 +283,8 @@ func runMigrations(ctx context.Context, c *container.Container, mg migrator, ds 
 		select {
 		case <-ctx.Done():
 			mg.rollback(c, &migrationInfo)
-			c.Fatalf("migration %v aborted: lock refresh failed during execution", currentMigration)
 
-			return
+			return fmt.Errorf("migration %v aborted: %w during execution", currentMigration, errLockRefreshFailed)
 		default:
 		}
 
@@ -293,7 +292,7 @@ func runMigrations(ctx context.Context, c *container.Container, mg migrator, ds 
 			c.Errorf("failed to run migration : [%v], err: %v", currentMigration, err)
 			mg.rollback(c, &migrationInfo)
 
-			return
+			return fmt.Errorf("migration %v failed and rolled back: %w", currentMigration, err)
 		}
 
 		err = mg.commitMigration(c, &migrationInfo)
@@ -302,9 +301,11 @@ func runMigrations(ctx context.Context, c *container.Container, mg migrator, ds 
 
 			mg.rollback(c, &migrationInfo)
 
-			return
+			return fmt.Errorf("migration %v failed and rolled back: %w", currentMigration, err)
 		}
 	}
+
+	return nil
 }
 
 // joinUnlockErrors combines a datasource's own lock-release error with the error from the rest of the

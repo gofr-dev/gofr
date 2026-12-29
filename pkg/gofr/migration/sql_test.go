@@ -374,10 +374,13 @@ func TestSQLBeginTransaction_InnerErrorRollsBackSQLTx(t *testing.T) {
 
 func TestRollbackNoTransaction(t *testing.T) {
 	mockContainer, _ := container.NewMockContainer(t)
+	mockMigrator := NewMockmigrator(gomock.NewController(t))
+	data := transactionData{}
 
-	migrator := sqlMigrator{}
+	// The other datasources must still be rolled back.
+	mockMigrator.EXPECT().rollback(mockContainer, &data)
 
-	migrator.rollback(mockContainer, &transactionData{})
+	sqlMigrator{migrator: mockMigrator}.rollback(mockContainer, &data)
 }
 
 func TestApply(t *testing.T) {
@@ -888,7 +891,7 @@ func TestSQLMigrator_RollbackSuccess(t *testing.T) {
 	mockMigrator := NewMockmigrator(ctrl)
 	m := sqlMigrator{SQL: mockContainer.SQL, migrator: mockMigrator}
 
-	// Set mock logger to avoid os.Exit(1)
+	// Any call to Fatalf fails the test: rollback must not exit the process.
 	mockLogger := container.NewMockLogger(ctrl)
 	mockContainer.Logger = mockLogger
 
@@ -902,12 +905,9 @@ func TestSQLMigrator_RollbackSuccess(t *testing.T) {
 	mocks.SQL.ExpectRollback()
 	mockMigrator.EXPECT().rollback(mockContainer, &data)
 
-	// Fatalf is expected on rollback
-	mockLogger.EXPECT().Fatalf(gomock.Any(), gomock.Any())
+	m.rollback(mockContainer, &data)
 
-	assert.NotPanics(t, func() {
-		m.rollback(mockContainer, &data)
-	})
+	require.NoError(t, mocks.SQL.ExpectationsWereMet())
 }
 
 func TestSQLMigrator_CheckAndCreateMigrationTable_RetriesDuplicateKey(t *testing.T) {

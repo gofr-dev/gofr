@@ -197,6 +197,7 @@ type migrator interface {
 	beginTransaction(c *container.Container) (transactionData, error)
 
 	commitMigration(c *container.Container, data *transactionData) error
+	// rollback must not exit the process: the migration locks are released after it returns.
 	rollback(c *container.Container, data *transactionData)
 
 	locker

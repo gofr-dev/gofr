@@ -227,7 +227,13 @@ When running multiple instances of your application (e.g., in Kubernetes or Dock
 - Uses `SETNX` with TTL
 - Lock TTL: 15 seconds  
 - Heartbeat: Refreshes every 5 seconds for long migrations
-- When a migration fails, the lock is released before the application exits, so the next start does not wait for it to expire. Only a lock this instance owns is released.
+
+**Oracle and MongoDB:**
+- Use a `gofr_migration_locks` table (Oracle) or collection (MongoDB)
+- Lock TTL: 15 seconds
+- Heartbeat: Refreshes every 5 seconds for long migrations
+
+**When a migration fails:** GoFr rolls back the open transactions, releases every lock this instance owns, and then exits with a fatal error, so the next start does not wait for a lock to expire.
 
 **Retry Behavior:**
 - Max retries: Indefinite (pods wait until migration is complete)

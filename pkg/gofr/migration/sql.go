@@ -199,17 +199,13 @@ func (d sqlMigrator) beginTransaction(c *container.Container) (transactionData, 
 }
 
 func (d sqlMigrator) rollback(c *container.Container, data *transactionData) {
-	if data.SQLTx == nil {
-		return
-	}
-
-	if err := data.SQLTx.Rollback(); err != nil {
-		c.Error("unable to rollback transaction: %v", err)
+	if data.SQLTx != nil {
+		if err := data.SQLTx.Rollback(); err != nil {
+			c.Errorf("unable to rollback transaction: %v", err)
+		}
 	}
 
 	d.migrator.rollback(c, data)
-
-	c.Fatalf("Migration %v failed and rolled back", data.MigrationNumber)
 }
 
 func (d sqlMigrator) lock(ctx context.Context, cancel context.CancelFunc, c *container.Container, ownerID string) error {

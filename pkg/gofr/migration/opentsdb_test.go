@@ -1564,7 +1564,6 @@ func Test_OpenTSDBRollback(t *testing.T) {
 
 			mockLogger.EXPECT().Debugf(gomock.Any(), gomock.Any()).AnyTimes()
 			mockMigrator.EXPECT().rollback(mockContainer, &data)
-			mockLogger.EXPECT().Fatalf("Migration %v failed.", int64(3))
 
 			om.rollback(mockContainer, &data)
 
@@ -1589,7 +1588,6 @@ func Test_OpenTSDBRollback_TemporaryFileCannotBeRemoved(t *testing.T) {
 	gomock.InOrder(
 		mockLogger.EXPECT().Debugf("Failed to clean up temporary migration file: %v", gomock.Any()),
 		mockMigrator.EXPECT().rollback(mockContainer, &data),
-		mockLogger.EXPECT().Fatalf("Migration %v failed.", int64(3)),
 	)
 
 	om.rollback(mockContainer, &data)

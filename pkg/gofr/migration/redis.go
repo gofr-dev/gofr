@@ -124,13 +124,7 @@ func (m redisMigrator) commitMigration(c *container.Container, data *transaction
 func (m redisMigrator) rollback(c *container.Container, data *transactionData) {
 	data.RedisTx.Discard()
 
-	// Fatalf below exits the process and skips the deferred unlock, so release the lock here;
-	// otherwise the next start waits for the lock TTL to expire. Only a lock this run owns is deleted.
-	_ = m.releaseLock(c, data.OwnerID)
-
 	m.migrator.rollback(c, data)
-
-	c.Fatalf("Migration %v for Redis failed and rolled back", data.MigrationNumber)
 }
 
 func (m redisMigrator) lock(ctx context.Context, cancel context.CancelFunc, c *container.Container, ownerID string) error {

@@ -523,7 +523,6 @@ func TestOracleMigrator_Rollback(t *testing.T) {
 		data := transactionData{MigrationNumber: 1, OracleTx: mockTx}
 
 		mockTx.EXPECT().Rollback().Return(nil)
-		mockLogger.EXPECT().Fatalf(gomock.Any())
 		mockMigrator.EXPECT().rollback(mockContainer, &data)
 
 		m.rollback(mockContainer, &data)
@@ -543,7 +542,7 @@ func TestOracleMigrator_Rollback(t *testing.T) {
 		data := transactionData{MigrationNumber: 1, OracleTx: mockTx}
 
 		mockTx.EXPECT().Rollback().Return(sql.ErrConnDone)
-		mockLogger.EXPECT().Fatalf(gomock.Any(), gomock.Any())
+		mockLogger.EXPECT().Errorf("unable to rollback Oracle transaction: %v", sql.ErrConnDone)
 		mockMigrator.EXPECT().rollback(mockContainer, &data)
 
 		m.rollback(mockContainer, &data)

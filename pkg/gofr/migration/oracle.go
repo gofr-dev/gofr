@@ -191,9 +191,7 @@ func (om oracleMigrator) commitMigration(c *container.Container, data *transacti
 func (om oracleMigrator) rollback(c *container.Container, data *transactionData) {
 	if data.OracleTx != nil {
 		if err := data.OracleTx.Rollback(); err != nil {
-			c.Fatalf("unable to rollback Oracle transaction: %v", err)
-		} else {
-			c.Fatalf("Oracle migration failed, transaction rolled back - exiting application")
+			c.Errorf("unable to rollback Oracle transaction: %v", err)
 		}
 	}
 

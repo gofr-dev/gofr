@@ -285,7 +285,6 @@ func (om *openTSDBMigrator) rollback(c *container.Container, data *transactionDa
 
 	// Delegate to base migrator
 	om.migrator.rollback(c, data)
-	c.Fatalf("Migration %v failed.", data.MigrationNumber)
 }
 
 func (om *openTSDBMigrator) lock(ctx context.Context, cancel context.CancelFunc, c *container.Container, ownerID string) error {

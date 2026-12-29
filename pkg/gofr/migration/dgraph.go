@@ -215,8 +215,6 @@ func (dm dgraphMigrator) commitMigration(c *container.Container, data *transacti
 // rollback handles migration failure and rollback.
 func (dm dgraphMigrator) rollback(c *container.Container, data *transactionData) {
 	dm.migrator.rollback(c, data)
-
-	c.Fatalf("Migration %v failed and rolled back", data.MigrationNumber)
 }
 
 func (dm dgraphMigrator) lock(ctx context.Context, cancel context.CancelFunc, c *container.Container, ownerID string) error {
