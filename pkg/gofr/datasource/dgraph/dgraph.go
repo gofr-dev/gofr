@@ -1,11 +1,10 @@
 package dgraph
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -195,14 +194,17 @@ func (d *Client) QueryWithVars(ctx context.Context, query string, vars map[strin
 	duration := time.Since(start).Microseconds()
 
 	// Create and log the query details
+	// The query text is kept, like a SQL statement. Variable values are not:
+	// they often carry user input, and spans and debug logs are exported to
+	// systems with weaker access control than the database. Names only.
 	ql := &QueryLog{
 		Type:     "queryWithVars",
-		URL:      fmt.Sprintf("Query: %s, Vars: %v", query, vars),
+		URL:      query,
 		Duration: duration,
 	}
 
 	if span != nil {
-		span.SetAttributes(attribute.String("dgraph.query.vars", fmt.Sprintf("%v", vars)))
+		span.SetAttributes(attribute.StringSlice("dgraph.query.var_names", varNames(vars)))
 	}
 
 	d.sendOperationStats(tracedCtx, query, "query-with-vars", span, ql, "dgraph_query_with_vars_duration")
@@ -240,7 +242,7 @@ func (d *Client) Mutate(ctx context.Context, mu any) (_ any, err error) {
 	// Create and log the mutation details
 	ql := &QueryLog{
 		Type:     "mutation",
-		URL:      mutationToString(mutation),
+		URL:      mutationSummary(mutation),
 		Duration: duration,
 	}
 
@@ -408,11 +410,20 @@ func finishSpan(span trace.Span, err error) {
 	span.End()
 }
 
-func mutationToString(mutation *api.Mutation) string {
-	var compacted bytes.Buffer
-	if err := json.Compact(&compacted, mutation.SetJson); err != nil {
-		return ""
+// mutationSummary describes a mutation for spans and logs without its body.
+// The SetJson payload is the document being written, so only its size is kept.
+func mutationSummary(mutation *api.Mutation) string {
+	return fmt.Sprintf("mutation set_json_bytes=%d", len(mutation.SetJson))
+}
+
+// varNames returns the sorted variable names, without their values.
+func varNames(vars map[string]string) []string {
+	names := make([]string, 0, len(vars))
+	for name := range vars {
+		names = append(names, name)
 	}
 
-	return compacted.String()
+	sort.Strings(names)
+
+	return names
 }

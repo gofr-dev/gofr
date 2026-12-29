@@ -9,6 +9,7 @@ import (
 	"github.com/dgraph-io/dgo/v210/protos/api"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/embedded"
@@ -510,22 +511,26 @@ func requireHealthCheckErr(t *testing.T, err, expErr, expErrCause error) {
 	require.ErrorIs(t, err, expErrCause)
 }
 
-func Test_mutationToString(t *testing.T) {
+func Test_mutationSummary(t *testing.T) {
 	tests := []struct {
 		desc     string
 		mutation *api.Mutation
 		expected string
 	}{
-		{desc: "valid json is compacted", mutation: &api.Mutation{SetJson: []byte("{\n  \"name\": \"gofr\"\n}")}, expected: `{"name":"gofr"}`},
-		{desc: "invalid json", mutation: &api.Mutation{SetJson: []byte("{bad")}, expected: ""},
-		{desc: "no set json", mutation: &api.Mutation{}, expected: ""},
+		{desc: "body is not included", mutation: &api.Mutation{SetJson: []byte(`{"name":"gofr"}`)}, expected: "mutation set_json_bytes=15"},
+		{desc: "no set json", mutation: &api.Mutation{}, expected: "mutation set_json_bytes=0"},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.desc, func(t *testing.T) {
-			require.Equal(t, tc.expected, mutationToString(tc.mutation))
+			require.Equal(t, tc.expected, mutationSummary(tc.mutation))
 		})
 	}
+}
+
+func Test_varNames(t *testing.T) {
+	require.Equal(t, []string{"$a", "$b"}, varNames(map[string]string{"$b": "secret", "$a": "value"}))
+	require.Empty(t, varNames(nil))
 }
 
 // recordingTracer is a trace.Tracer that remembers every span it starts.
@@ -550,6 +555,13 @@ type recordingSpan struct {
 	ended  int
 	errs   []error
 	status codes.Code
+	attrs  []string
+}
+
+func (s *recordingSpan) SetAttributes(kv ...attribute.KeyValue) {
+	for _, a := range kv {
+		s.attrs = append(s.attrs, a.Key+"="+a.Value.Emit())
+	}
 }
 
 func (s *recordingSpan) End(...trace.SpanEndOption) { s.ended++ }
@@ -702,5 +714,55 @@ func TestClient_SpanEndedOnEveryPath(t *testing.T) {
 			require.Equal(t, tc.expErrs, tracer.spans[0].errs)
 			require.Equal(t, tc.expStatus, tracer.spans[0].status)
 		})
+	}
+}
+
+// Payloads must not reach span attributes or debug logs: variable values and
+// mutation bodies often carry personal data.
+func TestClient_PayloadNotInSpanOrLog(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockLogger := NewMockLogger(ctrl)
+	mockMetrics := NewMockMetrics(ctrl)
+	mockDgraph := NewMockDgraphClient(ctrl)
+	tracer := &recordingTracer{}
+
+	client := New(Config{})
+	client.UseLogger(mockLogger)
+	client.UseMetrics(mockMetrics)
+	client.UseTracer(tracer)
+	client.client = mockDgraph
+
+	var logged []string
+
+	mockLogger.EXPECT().Debug(gomock.Any()).Do(func(args ...any) {
+		for _, a := range args {
+			logged = append(logged, a.(string))
+		}
+	}).AnyTimes()
+	mockMetrics.EXPECT().RecordHistogram(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+
+	vars := map[string]string{"$email": "jane@example.com"}
+	mockTxn := NewMockTxn(ctrl)
+	mockDgraph.EXPECT().NewTxn().Return(mockTxn).Times(2)
+	mockTxn.EXPECT().QueryWithVars(gomock.Any(), "q", vars).Return(&api.Response{}, nil)
+
+	mutation := &api.Mutation{CommitNow: true, SetJson: []byte(`{"email":"jane@example.com"}`)}
+	mockTxn.EXPECT().Mutate(gomock.Any(), mutation).Return(&api.Response{}, nil)
+	mockTxn.EXPECT().Discard(gomock.Any()).Return(nil)
+
+	_, err := client.QueryWithVars(context.Background(), "q", vars)
+	require.NoError(t, err)
+
+	_, err = client.Mutate(context.Background(), mutation)
+	require.NoError(t, err)
+
+	for _, span := range tracer.spans {
+		for _, attr := range span.attrs {
+			require.NotContains(t, attr, "jane@example.com")
+		}
+	}
+
+	for _, line := range logged {
+		require.NotContains(t, line, "jane@example.com")
 	}
 }

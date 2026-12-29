@@ -129,7 +129,7 @@ func (c *Client) CreateIndex(ctx context.Context, index string, settings map[str
 	tracedCtx, span := c.addTrace(ctx, "create-index", []string{index}, "")
 
 	defer func() {
-		c.sendOperationStats(start, fmt.Sprintf("CREATE INDEX %s", index), []string{index}, "", settings, span, err, recover())
+		c.sendOperationStats(start, fmt.Sprintf("CREATE INDEX %s", index), []string{index}, "", span, err, recover())
 	}()
 
 	body, err := json.Marshal(settings)
@@ -165,7 +165,7 @@ func (c *Client) DeleteIndex(ctx context.Context, index string) (err error) {
 	tracedCtx, span := c.addTrace(ctx, "delete-index", []string{index}, "")
 
 	defer func() {
-		c.sendOperationStats(start, fmt.Sprintf("DELETE INDEX %s", index), []string{index}, "", nil, span, err, recover())
+		c.sendOperationStats(start, fmt.Sprintf("DELETE INDEX %s", index), []string{index}, "", span, err, recover())
 	}()
 
 	req := esapi.IndicesDeleteRequest{
@@ -200,7 +200,7 @@ func (c *Client) Search(ctx context.Context, indices []string, query map[string]
 
 	tracedCtx, span := c.addTrace(ctx, "search", indices, "")
 
-	defer func() { c.sendOperationStats(start, "SEARCH", indices, "", query, span, err, recover()) }()
+	defer func() { c.sendOperationStats(start, "SEARCH", indices, "", span, err, recover()) }()
 
 	body, err := json.Marshal(query)
 	if err != nil {
@@ -241,7 +241,7 @@ func (c *Client) Bulk(ctx context.Context, operations []map[string]any) (result 
 	start := time.Now()
 	tracedCtx, span := c.addTrace(ctx, "bulk", nil, "")
 
-	defer func() { c.sendOperationStats(start, "BULK", nil, "", operations, span, err, recover()) }()
+	defer func() { c.sendOperationStats(start, "BULK", nil, "", span, err, recover()) }()
 
 	var buf bytes.Buffer
 	for _, op := range operations {
@@ -356,8 +356,12 @@ func (c *Client) addTrace(ctx context.Context, method string, indices []string,
 // after starting its span, so failed operations are recorded too, with opErr set on the span. The deferred call
 // also passes recover(), so an operation that panics is recorded as failed and then panics again with the same
 // value, instead of ending its span as a success.
+// The request payload is deliberately not passed here: document bodies,
+// update payloads, bulk operations and search queries can carry personal
+// data, and spans and debug logs leave the process. Operation, indices,
+// document ID and duration are enough to see what ran.
 func (c *Client) sendOperationStats(start time.Time, operation string, indices []string, documentID string,
-	request any, span trace.Span, opErr error, recovered any) {
+	span trace.Span, opErr error, recovered any) {
 	if recovered != nil {
 		opErr = fmt.Errorf("%w: %v", errOperationPanicked, recovered)
 	}
@@ -368,12 +372,6 @@ func (c *Client) sendOperationStats(start time.Time, operation string, indices [
 		span.SetAttributes(
 			attribute.Int64("elasticsearch.duration", duration),
 		)
-
-		if request != nil {
-			if b, err := json.Marshal(request); err == nil {
-				span.SetAttributes(attribute.String("elasticsearch.query", clean(string(b))))
-			}
-		}
 
 		if opErr != nil {
 			span.RecordError(opErr)
@@ -390,7 +388,6 @@ func (c *Client) sendOperationStats(start time.Time, operation string, indices [
 		Operation:  operation,
 		Indices:    indices,
 		DocumentID: documentID,
-		Request:    request,
 		Duration:   duration,
 	}
 
