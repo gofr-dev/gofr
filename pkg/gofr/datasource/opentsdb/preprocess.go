@@ -175,7 +175,9 @@ func (c *Client) getResponse(ctx context.Context, putEndpoint string, datapoints
 
 	if err = c.sendRequest(ctx, http.MethodPost, putEndpoint, reqBodyCnt, &putResp); err != nil {
 		*message = fmt.Sprintf("error processing Put request at url %q: %s", putEndpoint, err)
-		return nil, err
+		// Return the parsed body too: a 400 with ?details carries the
+		// per-point failed/errors result the caller needs to see.
+		return &putResp, err
 	}
 
 	return &putResp, nil

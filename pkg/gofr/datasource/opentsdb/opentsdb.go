@@ -5,6 +5,7 @@ package opentsdb
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -220,20 +221,73 @@ func (c *Client) PutDataPoints(ctx context.Context, datas any, queryParam string
 		putEndpoint = fmt.Sprintf("%s?%s", putEndpoint, queryParam)
 	}
 
-	tempResp, err := c.getResponse(ctx, putEndpoint, datapoints, &message)
-	if err != nil {
-		return err
+	*putResp = PutResponse{}
+
+	for _, batch := range c.putBatches(datapoints) {
+		tempResp, err := c.getResponse(ctx, putEndpoint, batch, &message)
+		if tempResp != nil {
+			putResp.Success += tempResp.Success
+			putResp.Failed += tempResp.Failed
+			putResp.Errors = append(putResp.Errors, tempResp.Errors...)
+		}
+
+		if err != nil {
+			return err
+		}
 	}
 
-	if len(tempResp.Errors) > 0 {
-		return parsePutErrorMsg(tempResp)
+	if len(putResp.Errors) > 0 {
+		return parsePutErrorMsg(putResp)
 	}
 
 	status = statusSuccess
 	message = fmt.Sprintf("put request to url %q processed successfully", putEndpoint)
-	*putResp = *tempResp
 
 	return nil
+}
+
+// putBatches splits datapoints so no /api/put request carries more than
+// MaxPutPointsNum points or a body longer than MaxContentLength bytes.
+// DetectDeltaNum is the step used to shrink a batch that is still too long.
+// A single point is always sent, even if it alone exceeds the length limit.
+func (c *Client) putBatches(datapoints []DataPoint) [][]DataPoint {
+	maxPoints := c.config.MaxPutPointsNum
+	if maxPoints <= 0 {
+		maxPoints = defaultMaxPutPointsNum
+	}
+
+	maxLength := c.config.MaxContentLength
+	if maxLength <= 0 {
+		maxLength = defaultMaxContentLength
+	}
+
+	delta := c.config.DetectDeltaNum
+	if delta <= 0 {
+		delta = defaultDetectDeltaNum
+	}
+
+	var batches [][]DataPoint
+
+	for len(datapoints) > 0 {
+		n := min(maxPoints, len(datapoints))
+
+		for n > 1 {
+			body, err := json.Marshal(datapoints[:n])
+			if err != nil || len(body) <= maxLength {
+				break
+			}
+
+			n -= delta
+			if n < 1 {
+				n = 1
+			}
+		}
+
+		batches = append(batches, datapoints[:n])
+		datapoints = datapoints[n:]
+	}
+
+	return batches
 }
 
 func (c *Client) QueryDataPoints(ctx context.Context, parameters, resp any) error {

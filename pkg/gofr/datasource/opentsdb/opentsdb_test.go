@@ -1134,3 +1134,58 @@ func TestHealthCheck_VersionFailure(t *testing.T) {
 	require.ErrorIs(t, err, errRequestFailed)
 	assert.Nil(t, resp)
 }
+
+func TestPutFailedDetailsReachCaller(t *testing.T) {
+	client, mockHTTP := setOpenTSDBTest(t)
+
+	mockHTTP.EXPECT().
+		Do(gomock.Any()).
+		Return(&http.Response{
+			StatusCode: http.StatusOK,
+			Body: io.NopCloser(strings.NewReader(
+				`{"failed":1,"success":1,"errors":[{"datapoint":{"metric":"cpu"},"error":"bad point"}]}`)),
+		}, nil).Times(1)
+
+	dataPoints := []DataPoint{
+		{Metric: "cpu", Timestamp: time.Now().Unix(), Value: 1, Tags: map[string]string{"h": "a"}},
+		{Metric: "mem", Timestamp: time.Now().Unix(), Value: 2, Tags: map[string]string{"h": "a"}},
+	}
+	resp := &PutResponse{}
+
+	err := client.PutDataPoints(context.Background(), dataPoints, "details", resp)
+	require.Error(t, err)
+	require.Equal(t, int64(1), resp.Failed)
+	require.Equal(t, int64(1), resp.Success)
+	require.Len(t, resp.Errors, 1)
+}
+
+func TestPutBatchesByMaxPutPointsNum(t *testing.T) {
+	client, mockHTTP := setOpenTSDBTest(t)
+	client.config.MaxPutPointsNum = 2
+
+	mockHTTP.EXPECT().
+		Do(gomock.Any()).
+		Return(&http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"failed":0,"success":2}`)),
+		}, nil).Times(2)
+	mockHTTP.EXPECT().
+		Do(gomock.Any()).
+		Return(&http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(`{"failed":0,"success":1}`)),
+		}, nil).Times(1)
+
+	dataPoints := make([]DataPoint, 0, 5)
+	for i := range 5 {
+		dataPoints = append(dataPoints, DataPoint{
+			Metric: "cpu", Timestamp: time.Now().Unix() + int64(i), Value: i,
+			Tags: map[string]string{"h": "a"},
+		})
+	}
+
+	resp := &PutResponse{}
+	err := client.PutDataPoints(context.Background(), dataPoints, "summary", resp)
+	require.NoError(t, err)
+	require.Equal(t, int64(5), resp.Success)
+}
