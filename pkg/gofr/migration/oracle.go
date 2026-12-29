@@ -197,6 +197,8 @@ func (om oracleMigrator) rollback(c *container.Container, data *transactionData)
 
 			om.migrator.rollback(c, data)
 			c.Fatalf("unable to rollback Oracle transaction: %v", err)
+
+			return
 		}
 
 		// Fatalf below exits the process and skips the deferred unlock, so release the lock here;
@@ -205,6 +207,8 @@ func (om oracleMigrator) rollback(c *container.Container, data *transactionData)
 
 		om.migrator.rollback(c, data)
 		c.Fatalf("Oracle migration failed, transaction rolled back - exiting application")
+
+		return
 	}
 
 	// Call the base migrator's rollback.

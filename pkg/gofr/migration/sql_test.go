@@ -1167,7 +1167,8 @@ func TestSQLMigrator_Unlock_Errors(t *testing.T) {
 			mockLogger := container.NewMockLogger(ctrl)
 			mockContainer.Logger = mockLogger
 
-			m := sqlMigrator{SQL: mockContainer.SQL, migrator: NewMockmigrator(ctrl)}
+			mockMigrator := NewMockmigrator(ctrl)
+			m := sqlMigrator{SQL: mockContainer.SQL, migrator: mockMigrator}
 
 			mocks.SQL.ExpectDialect().WillReturnString(tc.dialect)
 			mocks.SQL.ExpectExec(tc.deleteQuery).WithArgs(lockKey, "owner-1").WillReturnResult(tc.result)
