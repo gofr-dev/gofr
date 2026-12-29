@@ -608,7 +608,7 @@ func TestGoogleClient_Subscribe_DoesNotRecreateDeletedSubscription(t *testing.T)
 	}()
 
 	// Past the first resume attempt, the subscription must still be absent.
-	time.Sleep(resumeBackoffMin + time.Second)
+	time.Sleep(resumeBackoffInitial + time.Second)
 
 	exists, err := sub.Exists(t.Context())
 	require.NoError(t, err)
@@ -648,9 +648,9 @@ func TestGoogleClient_Subscribe_ClosedReceiveChannel(t *testing.T) {
 
 func TestResumeDelay_BacksOffAndCaps(t *testing.T) {
 	assert.Zero(t, resumeDelay(0), "a receiver that ended with its context resumes at once")
-	assert.Equal(t, resumeBackoffMin, resumeDelay(1))
-	assert.Equal(t, 2*resumeBackoffMin, resumeDelay(2))
-	assert.Equal(t, 4*resumeBackoffMin, resumeDelay(3))
+	assert.Equal(t, resumeBackoffInitial, resumeDelay(1))
+	assert.Equal(t, 2*resumeBackoffInitial, resumeDelay(2))
+	assert.Equal(t, 4*resumeBackoffInitial, resumeDelay(3))
 	assert.Equal(t, resumeBackoffMax, resumeDelay(50))
 	assert.Equal(t, resumeBackoffMax, resumeDelay(1000))
 }
@@ -707,17 +707,39 @@ func TestGoogleClient_resumeReceiver_PermanentErrorLogsOnce(t *testing.T) {
 
 	var end time.Duration
 
-	out := testutil.StderrOutputForFunc(func() {
-		// The mock logger keeps the stderr it was created with, so create it inside the capture.
-		g.logger = logging.NewMockLogger(logging.DEBUG)
+	logger := &errorRecorder{Logger: g.logger}
+	g.logger = logger
 
-		ch, ok := g.resumeReceiver(ctx, topic, &end)
+	ch, ok := g.resumeReceiver(ctx, topic, &end)
 
-		assert.Nil(t, ch)
-		assert.False(t, ok)
-	})
+	assert.Nil(t, ch)
+	assert.False(t, ok)
 
-	assert.Equal(t, 1, strings.Count(out, "unable to resume"), out)
+	errs := logger.lines()
+	require.Len(t, errs, 1)
+	assert.Contains(t, errs[0], "unable to resume")
+}
+
+// errorRecorder keeps the formatted ERROR lines. Unlike capturing stderr, it does not touch os.Stderr, which
+// goroutines left by other tests may be reading.
+type errorRecorder struct {
+	pubsub.Logger
+	mu   sync.Mutex
+	errs []string
+}
+
+func (e *errorRecorder) Errorf(format string, args ...any) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	e.errs = append(e.errs, fmt.Sprintf(format, args...))
+}
+
+func (e *errorRecorder) lines() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	return append([]string(nil), e.errs...)
 }
 
 func TestSubscribe_ClientNil(t *testing.T) {

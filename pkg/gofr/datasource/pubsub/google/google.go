@@ -25,11 +25,11 @@ var (
 )
 
 const (
-	// A stopped receiver is resumed after resumeBackoffMin, doubling per failed attempt up to resumeBackoffMax,
+	// A stopped receiver is resumed after resumeBackoffInitial, doubling per failed attempt up to resumeBackoffMax,
 	// and a persistent problem is logged at most once per resumeLogInterval.
-	resumeBackoffMin  = 2 * time.Second
-	resumeBackoffMax  = time.Minute
-	resumeLogInterval = time.Minute
+	resumeBackoffInitial = 2 * time.Second
+	resumeBackoffMax     = time.Minute
+	resumeLogInterval    = time.Minute
 
 	defaultRetryInterval = 10 * time.Second
 	messageBufferSize    = 100
@@ -96,7 +96,7 @@ func resumeDelay(failures int) time.Duration {
 		return 0
 	}
 
-	delay := resumeBackoffMin
+	delay := resumeBackoffInitial
 
 	for i := 1; i < failures && delay < resumeBackoffMax; i++ {
 		delay *= 2
