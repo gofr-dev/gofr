@@ -18,6 +18,7 @@ import (
 
 	"gofr.dev/pkg/gofr/config"
 	"gofr.dev/pkg/gofr/datasource"
+	"gofr.dev/pkg/gofr/internal/untraced"
 )
 
 const (
@@ -62,6 +63,9 @@ type DBConfig struct {
 	MaxIdleConn int
 	MaxOpenConn int
 	Charset     string
+	// tlsCACert is the DB_TLS_CA_CERT path. The libpq dialects pass it as sslrootcert; the
+	// MySQL TLS setup still reads DB_TLS_CA_CERT from the environment itself.
+	tlsCACert string
 	// connectTimeout is the connect timeout in whole seconds for the networked dialects; zero
 	// leaves the driver default (no timeout) in place. For MySQL it bounds only the TCP dial.
 	connectTimeout int
@@ -137,11 +141,12 @@ func setupSupabaseDefaults(dbConfig *DBConfig, configs config.Config, logger dat
 		dbConfig.Database = dialectPostgres
 	}
 
-	if dbConfig.SSLMode != requireSSLMode {
-		logger.Warnf("Supabase connections require SSL. Setting DB_SSL_MODE to 'require'")
-
-		dbConfig.SSLMode = requireSSLMode // Enforce SSL mode for Supabase
+	mode, warning := supabaseSSLMode(dbConfig.SSLMode, dbConfig.tlsCACert)
+	if warning != "" {
+		logger.Warn(warning)
 	}
+
+	dbConfig.SSLMode = mode // Supabase needs at least require; verify-ca and verify-full are kept with a CA
 
 	if dbConfig.Port == strconv.Itoa(defaultDBPort) {
 		dbConfig.Port = "5432"
@@ -175,13 +180,11 @@ func NewSQL(configs config.Config, logger datasource.Logger, metrics Metrics) *D
 	dbConfig.connMaxLifetime = getConnDuration(connMaxLifetimeKey, configs, logger)
 	dbConfig.connMaxIdleTime = getConnDuration(connMaxIdleTimeKey, configs, logger)
 
-	// Without a host there is nothing to connect to: a DSN with an empty host makes the
-	// driver dial the local machine (mysql) or misparse the DSN (postgres), and the
-	// returned *DB would keep retrying in the background.
+	// An empty host means the database on the local machine: the mysql DSN becomes
+	// tcp(:port) and lib/pq reads host='' as localhost. HostName stays empty, so the DSN
+	// is the one earlier releases built and the drivers resolve the local address as before.
 	if dbConfig.Dialect != sqlite && dbConfig.HostName == "" {
-		logger.Errorf("connection to %s failed: host name is empty.", dbConfig.Dialect)
-
-		return nil
+		logger.Warnf("DB_HOST is not set, connecting to the %s database on the local machine", dbConfig.Dialect)
 	}
 
 	// Register MySQL TLS config if needed (BEFORE opening connection)
@@ -377,6 +380,9 @@ func retryConnection(ctx context.Context, database *DB) {
 
 	retryDuration := connRetryFrequencyInSeconds * time.Second
 
+	// The pings below check the health of the connection. They belong to no request.
+	ctx = untraced.Skip(ctx)
+
 	for {
 		select {
 		case <-database.stopSignal:
@@ -384,6 +390,7 @@ func retryConnection(ctx context.Context, database *DB) {
 		default:
 		}
 
+		start := time.Now()
 		if database.DB.PingContext(ctx) != nil {
 			select {
 			case <-database.stopSignal:
@@ -392,6 +399,7 @@ func retryConnection(ctx context.Context, database *DB) {
 			default:
 			}
 
+			untraced.CheckFailed("sql.connection.check", start)
 			database.logger.Info("retrying SQL database connection")
 
 			if !attemptReconnection(ctx, database, retryDuration) {
@@ -463,9 +471,10 @@ func getDBConfig(configs config.Config) *DBConfig {
 		MaxOpenConn: maxOpenConn,
 		MaxIdleConn: maxIdleConn,
 		// Supported for postgres, supabase, cockroachdb, and mysql
-		SSLMode:  configs.GetOrDefault("DB_SSL_MODE", sslModeDisable),
-		Charset:  configs.Get("DB_CHARSET"),
-		hideArgs: hideArgs(configs.Get(redactArgsKey)),
+		SSLMode:   configs.GetOrDefault("DB_SSL_MODE", sslModeDisable),
+		Charset:   configs.Get("DB_CHARSET"),
+		tlsCACert: configs.Get("DB_TLS_CA_CERT"),
+		hideArgs:  hideArgs(configs.Get(redactArgsKey)),
 	}
 }
 
@@ -568,6 +577,8 @@ func getDBConnectionString(dbConfig *DBConfig) (string, error) {
 			quotePGValue(dbConfig.HostName), quotePGValue(dbConfig.Port), quotePGValue(dbConfig.User),
 			quotePGValue(dbConfig.Password), quotePGValue(dbConfig.Database),
 			quotePGValue(dbConfig.SSLMode))
+
+		connStr += pgSSLRootCert(dbConfig)
 
 		if dbConfig.connectTimeout > 0 {
 			connStr = fmt.Sprintf("%s connect_timeout=%d", connStr, dbConfig.connectTimeout)
@@ -820,4 +831,16 @@ func getServerName(hostname string) string {
 	}
 
 	return hostname
+}
+
+// pgSSLRootCert returns the sslrootcert keyword for the libpq dialects, or "" when it must not be set.
+// Only the verify modes get the CA file. With require, lib/pq would also check the server certificate
+// against it once the file exists (lib/pq ssl.go, the libpq behavior), and require means encrypted but
+// not checked.
+func pgSSLRootCert(dbConfig *DBConfig) string {
+	if dbConfig.tlsCACert == "" || (dbConfig.SSLMode != sslModeVerifyCA && dbConfig.SSLMode != sslModeVerifyFull) {
+		return ""
+	}
+
+	return " sslrootcert=" + quotePGValue(dbConfig.tlsCACert)
 }

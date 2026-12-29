@@ -250,6 +250,10 @@ func (a *App) AddInfluxDB(db container.InfluxDB) {
 // It constructs only a driver.Connector from configuration, keeping its cloud SDK
 // out of core; AddSQLDB does the SQL wrapping so logging, metrics, health checks
 // and transactions behave identically to a normal gofr SQL connection.
+//
+// A SQLConnector may also implement UseLogger(any), as the other datasources do. AddSQLDB
+// then hands it the app's logger before calling Connect, so the provider can log what it
+// decided while connecting (for example, which of two conflicting settings it followed).
 type SQLConnector interface {
 	// Connect returns the driver.Connector to open, a cleanup to run on Close, and
 	// an error. A nil connector with a nil error means the provider defers to the
@@ -272,6 +276,10 @@ type SQLConnector interface {
 // otherwise its pool and the background retry/metrics goroutines leak. When the
 // provider defers (nil connector), that env-configured connection is kept as-is.
 func (a *App) AddSQLDB(c SQLConnector) {
+	if l, ok := c.(interface{ UseLogger(any) }); ok {
+		l.UseLogger(a.Logger())
+	}
+
 	connector, cleanup, err := c.Connect()
 	if err != nil {
 		// Connector setup failed. Tear down any env-configured SQL the container
