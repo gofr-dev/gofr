@@ -425,9 +425,18 @@ func (r *Resolver) QueryRowContext(ctx context.Context, query string, args ...an
 	return r.primary.QueryRowContext(tracedCtx, query, args...)
 }
 
-// queryRowAfterReplicaFailure records the failed replica read and, with read fallback enabled, retries it on the primary.
+// queryRowAfterReplicaFailure records the failed replica read and, with read fallback enabled, retries it on the
+// primary. A read the caller canceled is returned as is.
 func (r *Resolver) queryRowAfterReplicaFailure(ctx context.Context, span trace.Span, start time.Time,
 	wrapper *replicaWrapper, failed *sql.Row, query string, args ...any) *sql.Row {
+	// The caller canceled the request, which says nothing about the replica. A deadline still counts as a
+	// failure, since a hung replica looks like that.
+	if errors.Is(failed.Err(), context.Canceled) {
+		r.recordStats(start, "query-row", "replica", span, true, &wrapper.index)
+
+		return failed
+	}
+
 	wrapper.breaker.recordFailure()
 	r.stats.replicaFailures.Add(1)
 
