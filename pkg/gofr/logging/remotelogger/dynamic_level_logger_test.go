@@ -27,6 +27,14 @@ func TestMain(m *testing.M) {
 	m.Run()
 }
 
+// levelOf reads the current level under the lock, as the poller may be writing it.
+func levelOf(r *remoteLogger) logging.Level {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	return r.currentLevel
+}
+
 func TestRemoteLogger_UpdateLevel(t *testing.T) {
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -46,7 +54,7 @@ func TestRemoteLogger_UpdateLevel(t *testing.T) {
 
 	time.Sleep(200 * time.Millisecond)
 
-	assert.Equal(t, logging.DEBUG, rl.currentLevel)
+	assert.Equal(t, logging.DEBUG, levelOf(&rl))
 }
 
 func TestRemoteLogger_UpdateLevelError(t *testing.T) {
@@ -61,7 +69,7 @@ func TestRemoteLogger_UpdateLevelError(t *testing.T) {
 
 	time.Sleep(100 * time.Millisecond)
 
-	assert.Equal(t, logging.INFO, rl.currentLevel)
+	assert.Equal(t, logging.INFO, levelOf(&rl))
 }
 
 func Test_fetchAndUpdateLogLevel_InvalidResponse(t *testing.T) {
