@@ -117,6 +117,7 @@ type memS3 struct {
 	mu   sync.Mutex
 	objs map[string][]byte
 	puts map[string]http.Header // headers of the last PUT per key
+	deny string                 // HTTP method refused with AccessDenied on every object
 }
 
 func newMemS3(t *testing.T) (*memS3, *fakeS3) {
@@ -124,7 +125,7 @@ func newMemS3(t *testing.T) (*memS3, *fakeS3) {
 
 	m := &memS3{objs: map[string][]byte{}, puts: map[string]http.Header{}}
 
-	return m, newFakeS3(t, m.serve)
+	return m, newFakeS3(t, m.handle)
 }
 
 func (m *memS3) keys() []string {
@@ -146,6 +147,14 @@ func (m *memS3) put(key, body string) {
 	defer m.mu.Unlock()
 
 	m.objs[key] = []byte(body)
+}
+
+// refuse makes the server answer method on an object with 403 AccessDenied.
+func (m *memS3) refuse(method string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.deny = method
 }
 
 func (m *memS3) body(key string) string {
@@ -170,12 +179,22 @@ type listResult struct {
 	Prefixes []listPrefix  `xml:"CommonPrefixes"`
 }
 
-func (m *memS3) serve(w http.ResponseWriter, r *http.Request) {
+func (m *memS3) handle(w http.ResponseWriter, r *http.Request) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	key := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/"+testBucket), "/")
 
+	if key != "" && r.Method == m.deny {
+		writeS3Error(w, http.StatusForbidden, "AccessDenied")
+		return
+	}
+
+	m.serve(w, r, key)
+}
+
+// serve answers one request. The caller holds mu.
+func (m *memS3) serve(w http.ResponseWriter, r *http.Request, key string) {
 	switch {
 	case key == "" && r.Method == http.MethodHead:
 		w.WriteHeader(http.StatusOK)
@@ -659,6 +678,10 @@ func TestFileSystem_OpenFile_Flags(t *testing.T) {
 		{name: "O_CREATE existing", flag: os.O_RDWR | os.O_CREATE, exists: true, wantOpened: true},
 		{name: "O_TRUNC existing streams", flag: os.O_RDWR | os.O_TRUNC, exists: true},
 		{name: "O_CREATE missing streams", flag: os.O_WRONLY | os.O_CREATE},
+		{name: "O_APPEND missing streams", flag: os.O_WRONLY | os.O_APPEND},
+		{name: "O_TRUNC missing streams", flag: os.O_WRONLY | os.O_TRUNC},
+		{name: "O_CREATE alone missing", flag: os.O_CREATE, wantErr: file.ErrFileNotFound},
+		{name: "O_APPEND alone missing", flag: os.O_APPEND, wantErr: file.ErrFileNotFound},
 		{name: "O_RDWR missing", flag: os.O_RDWR, wantErr: file.ErrFileNotFound},
 		{name: "O_RDONLY missing", flag: os.O_RDONLY, wantErr: file.ErrFileNotFound},
 	}
@@ -727,6 +750,74 @@ func TestFileSystem_OpenedFile_WriteErrors(t *testing.T) {
 	assert.Empty(t, mem.keys(), "a failed write stores nothing")
 }
 
+func TestFileSystem_OpenedFile_RefusedRequests(t *testing.T) {
+	fs, mem, _ := newConnectedFS(t)
+	mem.put("a.txt", "hello world")
+
+	f, err := fs.Open("a.txt")
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = f.Close() })
+
+	mem.refuse(http.MethodPut)
+
+	_, err = f.Write([]byte("x"))
+	require.ErrorContains(t, err, "AccessDenied")
+
+	_, err = f.WriteAt([]byte("x"), 0)
+	require.ErrorContains(t, err, "AccessDenied")
+
+	assert.Equal(t, "hello world", mem.body("a.txt"), "a refused write changes nothing")
+
+	mem.refuse(http.MethodGet)
+
+	_, err = f.Seek(1, io.SeekStart)
+	require.ErrorContains(t, err, "AccessDenied")
+}
+
+func TestFileSystem_OpenedFile_WritePastShrunkObject(t *testing.T) {
+	fs, mem, _ := newConnectedFS(t)
+	mem.put("a.txt", "hello world")
+
+	f, err := fs.Open("a.txt")
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = f.Close() })
+
+	_, err = io.ReadFull(f, make([]byte, 5))
+	require.NoError(t, err)
+
+	mem.put("a.txt", "hi")
+
+	_, err = f.Write([]byte("x"))
+	require.ErrorIs(t, err, file.ErrOutOfRange)
+	assert.Equal(t, "hi", mem.body("a.txt"))
+}
+
+func TestFileSystem_OpenErrors(t *testing.T) {
+	fs, mem, _ := newConnectedFS(t)
+	mem.put("a.txt", "hello")
+	mem.refuse(http.MethodGet)
+
+	// The object exists, so a refused read must not look like a missing file.
+	for _, flag := range []int{os.O_RDONLY, os.O_RDWR} {
+		f, err := fs.OpenFile("a.txt", flag, 0)
+
+		require.ErrorContains(t, err, "AccessDenied")
+		require.NotErrorIs(t, err, file.ErrFileNotFound)
+		assert.Nil(t, f)
+	}
+
+	// A write that cannot start returns the error and a file that is safe to use.
+	created, err := fs.Create("")
+	require.ErrorIs(t, err, errEmptyObjectName)
+	require.ErrorIs(t, created.Close(), errEmptyObjectName)
+
+	withOptions, err := fs.CreateWithOptions(t.Context(), "", nil)
+	require.ErrorIs(t, err, errEmptyObjectName)
+	require.ErrorIs(t, withOptions.Close(), errEmptyObjectName)
+}
+
 func TestFileSystem_OpenedFile_Seek(t *testing.T) {
 	fs, mem, _ := newConnectedFS(t)
 	mem.put("a.txt", "hello world")
@@ -772,10 +863,12 @@ func TestFileSystem_OpenedFile_Seek(t *testing.T) {
 func TestFileSystem_ReturnsS3File(t *testing.T) {
 	fs, mem, _ := newConnectedFS(t)
 	mem.put("a.txt", "x")
+	mem.put("dir/a.txt", "x")
 
-	opened, err := fs.Open("a.txt")
+	opened, err := fs.Open("dir/a.txt")
 	require.NoError(t, err)
 	assert.IsType(t, &S3File{}, opened)
+	assert.Equal(t, "a.txt", opened.Name())
 
 	openFile, err := fs.OpenFile("a.txt", os.O_RDONLY, 0)
 	require.NoError(t, err)
@@ -855,14 +948,16 @@ func TestFileSystem_Stat(t *testing.T) {
 	tests := []struct {
 		name      string
 		target    string
+		wantName  string
 		wantDir   bool
 		wantSize  int64
 		wantErr   error
 		wantLabel string
 	}{
-		{name: "file", target: "dir/a.txt", wantSize: 5},
-		{name: "extensionless folder with keys under it", target: "dir", wantDir: true},
-		{name: "folder holding only subfolders", target: "top", wantDir: true},
+		{name: "file", target: "dir/a.txt", wantName: "a.txt", wantSize: 5},
+		{name: "extensionless folder with keys under it", target: "dir", wantName: "dir", wantDir: true},
+		{name: "folder holding only subfolders", target: "top", wantName: "top", wantDir: true},
+		{name: "nested folder with a trailing slash", target: "top/sub/", wantName: "sub", wantDir: true},
 		{name: "missing object is NOT_FOUND", target: "nope.txt", wantErr: file.ErrFileNotFound, wantLabel: "NOT_FOUND"},
 	}
 
@@ -882,6 +977,7 @@ func TestFileSystem_Stat(t *testing.T) {
 			}
 
 			require.NoError(t, err)
+			assert.Equal(t, tt.wantName, info.Name())
 			assert.Equal(t, tt.wantDir, info.IsDir())
 			assert.Equal(t, tt.wantSize, info.Size())
 		})
@@ -890,19 +986,74 @@ func TestFileSystem_Stat(t *testing.T) {
 
 func TestFileSystem_ReadDir(t *testing.T) {
 	fs, mem, _ := newConnectedFS(t)
+	mem.put("d/", "")
 	mem.put("d/a.txt", "1")
 	mem.put("d/sub/b.txt", "2")
+	mem.put("d.txt", "3")
 
-	entries, err := fs.ReadDir("d/")
+	inside := map[string]bool{"a.txt": false, "sub": true}
+	root := map[string]bool{"d": true, "d.txt": false}
 
-	require.NoError(t, err)
+	for dir, want := range map[string]map[string]bool{"d": inside, "d/": inside, ".": root, "": root, "nope": {}} {
+		t.Run(fmt.Sprintf("%q", dir), func(t *testing.T) {
+			entries, err := fs.ReadDir(dir)
+			require.NoError(t, err)
 
-	got := map[string]bool{}
-	for _, e := range entries {
-		got[e.Name()] = e.IsDir()
+			got := map[string]bool{}
+			for _, e := range entries {
+				got[e.Name()] = e.IsDir()
+			}
+
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
+func TestFileSystem_RemoveAll(t *testing.T) {
+	all := []string{"logs", "logs-archive/c.txt", "logs.txt", "logs/", "logs/a.txt", "logs/sub/b.txt", "logsfoo"}
+	siblings := []string{"logs-archive/c.txt", "logs.txt", "logsfoo"}
+
+	tests := []struct {
+		dir     string
+		wantErr error
+		want    []string
+	}{
+		{dir: "logs", want: siblings},
+		{dir: "logs/", want: siblings},
+		{dir: "logs/sub", want: []string{"logs", "logs-archive/c.txt", "logs.txt", "logs/", "logs/a.txt", "logsfoo"}},
+		{dir: "logs.txt", want: []string{"logs", "logs-archive/c.txt", "logs/", "logs/a.txt", "logs/sub/b.txt", "logsfoo"}},
+		{dir: "nope", want: all},
+		{dir: "", wantErr: errRemoveBucketRoot, want: all},
+		{dir: ".", wantErr: errRemoveBucketRoot, want: all},
+		{dir: "/", wantErr: errRemoveBucketRoot, want: all},
+		{dir: "//", wantErr: errRemoveBucketRoot, want: all},
+		{dir: "logs/..", wantErr: errRemoveBucketRoot, want: all},
 	}
 
-	assert.Equal(t, map[string]bool{"a.txt": false, "sub": true}, got)
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%q", tt.dir), func(t *testing.T) {
+			fs, mem, _ := newConnectedFS(t)
+
+			for _, key := range all {
+				mem.put(key, "x")
+			}
+
+			require.ErrorIs(t, fs.RemoveAll(tt.dir), tt.wantErr)
+			assert.Equal(t, tt.want, mem.keys())
+		})
+	}
+}
+
+func TestFileSystem_RemoveAll_Errors(t *testing.T) {
+	fs, mem, metrics := newConnectedFS(t)
+	mem.put("logs/a.txt", "x")
+	mem.refuse(http.MethodDelete)
+
+	require.ErrorContains(t, fs.RemoveAll("logs"), "AccessDenied")
+	assert.Equal(t, []string{"logs/a.txt"}, mem.keys())
+	assert.True(t, metrics.hasSample(file.AppFileStats, file.StatusError))
+
+	require.Error(t, New(&Config{}).RemoveAll("logs"), "a store that is not connected")
 }
 
 func TestFileSystem_Rename(t *testing.T) {

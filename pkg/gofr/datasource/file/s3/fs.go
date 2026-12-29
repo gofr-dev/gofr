@@ -2,6 +2,10 @@ package s3
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"path"
+	"strings"
 	"time"
 
 	"gofr.dev/pkg/gofr/datasource"
@@ -12,6 +16,8 @@ const (
 	defaultTimeout       = 10 * time.Second
 	defaultRetryInterval = time.Minute
 )
+
+var errRemoveBucketRoot = errors.New("cannot remove the root of the bucket")
 
 type fileSystem struct {
 	*file.CommonFileSystem
@@ -136,3 +142,81 @@ func (f *fileSystem) startRetryConnect() {
 		}
 	}
 }
+
+// RemoveAll deletes the object dirPath and every object under dirPath + "/". The root of the bucket
+// ("", ".", "/" or any path that cleans to one) is refused, so an empty configuration value cannot
+// delete the whole bucket.
+func (f *fileSystem) RemoveAll(dirPath string) error {
+	var msg string
+
+	st := file.StatusError
+	start := time.Now()
+
+	defer f.Observe(file.OpRemoveAll, start, &st, &msg)
+
+	if clean := path.Clean(dirPath); clean == "." || clean == "/" {
+		msg = fmt.Sprintf("refused to remove %q", dirPath)
+
+		return fmt.Errorf("%w: %q", errRemoveBucketRoot, dirPath)
+	}
+
+	ctx := context.Background()
+	dir := strings.TrimRight(dirPath, "/")
+
+	keys, err := f.adapter.ListObjects(ctx, dir)
+	if err != nil {
+		msg = fmt.Sprintf("failed to list objects: %v", err)
+
+		return err
+	}
+
+	for _, key := range keys {
+		// S3 lists by plain prefix, so "logs" also returns "logs.txt" and "logs-archive/...".
+		if key != dir && !strings.HasPrefix(key, dir+"/") {
+			continue
+		}
+
+		if err := f.adapter.DeleteObject(ctx, key); err != nil {
+			msg = fmt.Sprintf("failed to delete %q: %v", key, err)
+
+			return err
+		}
+	}
+
+	st = file.StatusSuccess
+	msg = fmt.Sprintf("Directory %q and all contents deleted successfully", dirPath)
+
+	return nil
+}
+
+// ReadDir lists what is directly inside dir, with or without a trailing "/". Both "" and "." list the
+// root of the bucket.
+func (f *fileSystem) ReadDir(dir string) ([]file.FileInfo, error) {
+	if dir == "." {
+		dir = ""
+	}
+
+	// S3 lists by plain prefix, and "logs" would return the folder "logs/" itself.
+	if dir != "" && !strings.HasSuffix(dir, "/") {
+		dir += "/"
+	}
+
+	return f.CommonFileSystem.ReadDir(dir)
+}
+
+// Stat returns the metadata of an object or a folder. Its Name is the last element of name.
+func (f *fileSystem) Stat(name string) (file.FileInfo, error) {
+	info, err := f.CommonFileSystem.Stat(name)
+	if err != nil {
+		return nil, err
+	}
+
+	return baseNameInfo{FileInfo: info}, nil
+}
+
+// baseNameInfo reports the last path element as the name; the shared Stat reports the whole key.
+type baseNameInfo struct {
+	file.FileInfo
+}
+
+func (i baseNameInfo) Name() string { return path.Base(i.FileInfo.Name()) }

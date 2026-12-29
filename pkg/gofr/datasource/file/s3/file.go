@@ -65,10 +65,11 @@ func (f *fileSystem) Open(name string) (file.File, error) {
 	return f.wrapOpened(opened), err
 }
 
-// OpenFile opens name with flag. Earlier releases ignored the flags and always returned what
-// Open does, so an existing object keeps that: a handle that can be read and written, unless
-// os.O_TRUNC asks for a fresh object. A missing object with os.O_CREATE or os.O_APPEND is
-// created and streams like Create; a missing one without them is file.ErrFileNotFound.
+// OpenFile opens name with flag. Earlier releases ignored the flags and always returned what Open does,
+// so an existing object keeps that: a handle that can be read and written, unless os.O_TRUNC together
+// with os.O_WRONLY or os.O_RDWR asks for a fresh object. A missing object is created, and streams like
+// Create, when os.O_WRONLY or os.O_RDWR is combined with os.O_CREATE, os.O_APPEND or os.O_TRUNC. With
+// any other flags a missing object is file.ErrFileNotFound, also with os.O_CREATE or os.O_APPEND alone.
 func (f *fileSystem) OpenFile(name string, flag int, perm os.FileMode) (file.File, error) {
 	writing := flag&(os.O_WRONLY|os.O_RDWR|os.O_CREATE|os.O_APPEND) != 0
 
@@ -115,6 +116,12 @@ func (f *fileSystem) CreateWithOptions(ctx context.Context, name string, opts *f
 	return wrapStreaming(created), err
 }
 
+// Name returns the last path element of the object's key.
+func (s *S3File) Name() string { return path.Base(s.key()) }
+
+// key returns the object's full key.
+func (s *S3File) key() string { return s.CommonFile.Name() }
+
 // Read reads from the current offset.
 func (s *S3File) Read(p []byte) (int, error) {
 	n, err := s.CommonFile.Read(p)
@@ -157,16 +164,16 @@ func (s *S3File) Seek(offset int64, whence int) (int64, error) {
 
 	// The shared Seek asks for an open-ended range, which this adapter reads as empty, so the
 	// range is stated here.
-	reader, err := s.fs.adapter.NewRangeReader(context.Background(), s.Name(), offset, size-offset)
+	reader, err := s.fs.adapter.NewRangeReader(context.Background(), s.key(), offset, size-offset)
 	if err != nil {
-		msg = fmt.Sprintf("failed to read %q from %d: %v", s.Name(), offset, err)
+		msg = fmt.Sprintf("failed to read %q from %d: %v", s.key(), offset, err)
 		return 0, err
 	}
 
 	s.reopen(s.info(size), reader, offset)
 
 	st = file.StatusSuccess
-	msg = fmt.Sprintf("Sought to position %d in %q", offset, s.Name())
+	msg = fmt.Sprintf("Sought to position %d in %q", offset, s.key())
 
 	return offset, nil
 }
@@ -191,7 +198,7 @@ func (s *S3File) Write(p []byte) (int, error) {
 	if s.offset != 0 {
 		current, err := s.fetch()
 		if err != nil {
-			msg = fmt.Sprintf("failed to read %q before writing: %v", s.Name(), err)
+			msg = fmt.Sprintf("failed to read %q before writing: %v", s.key(), err)
 			return 0, err
 		}
 
@@ -202,7 +209,7 @@ func (s *S3File) Write(p []byte) (int, error) {
 	}
 
 	if err := s.put(buffer); err != nil {
-		msg = fmt.Sprintf("failed to write %q: %v", s.Name(), err)
+		msg = fmt.Sprintf("failed to write %q: %v", s.key(), err)
 		return 0, err
 	}
 
@@ -210,7 +217,7 @@ func (s *S3File) Write(p []byte) (int, error) {
 	s.replace(buffer)
 
 	st = file.StatusSuccess
-	msg = fmt.Sprintf("Wrote %d bytes to %q", len(p), s.Name())
+	msg = fmt.Sprintf("Wrote %d bytes to %q", len(p), s.key())
 
 	return len(p), nil
 }
@@ -231,7 +238,7 @@ func (s *S3File) WriteAt(p []byte, off int64) (int, error) {
 
 	current, err := s.fetch()
 	if err != nil {
-		msg = fmt.Sprintf("failed to read %q before writing: %v", s.Name(), err)
+		msg = fmt.Sprintf("failed to read %q before writing: %v", s.key(), err)
 		return 0, err
 	}
 
@@ -242,14 +249,14 @@ func (s *S3File) WriteAt(p []byte, off int64) (int, error) {
 	}
 
 	if err := s.put(buffer); err != nil {
-		msg = fmt.Sprintf("failed to write %q: %v", s.Name(), err)
+		msg = fmt.Sprintf("failed to write %q: %v", s.key(), err)
 		return 0, err
 	}
 
 	s.replace(buffer)
 
 	st = file.StatusSuccess
-	msg = fmt.Sprintf("WriteAt %d bytes to %q at offset %d", len(p), s.Name(), off)
+	msg = fmt.Sprintf("WriteAt %d bytes to %q at offset %d", len(p), s.key(), off)
 
 	return len(p), nil
 }
@@ -274,7 +281,7 @@ func splice(current []byte, off int64, p []byte) ([]byte, error) {
 
 // fetch reads the whole object.
 func (s *S3File) fetch() ([]byte, error) {
-	r, err := s.fs.adapter.NewReader(context.Background(), s.Name())
+	r, err := s.fs.adapter.NewReader(context.Background(), s.key())
 	if err != nil {
 		return nil, err
 	}
@@ -286,7 +293,7 @@ func (s *S3File) fetch() ([]byte, error) {
 
 // put stores body as the whole object.
 func (s *S3File) put(body []byte) error {
-	w := s.fs.adapter.NewWriter(context.Background(), s.Name())
+	w := s.fs.adapter.NewWriter(context.Background(), s.key())
 
 	if _, err := w.Write(body); err != nil {
 		_ = w.Close()
@@ -311,9 +318,9 @@ func (s *S3File) replace(body []byte) {
 
 func (s *S3File) info(size int64) *file.ObjectInfo {
 	return &file.ObjectInfo{
-		Name:         s.Name(),
+		Name:         s.key(),
 		Size:         size,
-		ContentType:  mime.TypeByExtension(path.Ext(s.Name())),
+		ContentType:  mime.TypeByExtension(path.Ext(s.key())),
 		LastModified: s.ModTime(),
 	}
 }
