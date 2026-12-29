@@ -40,7 +40,7 @@ route and the remaining arguments become query values.
 
 A JSON response is returned to the agent as-is. Any other text body (text, CSV, HTML, XML) is returned as a
 string: shown as plain text over MCP, and JSON-quoted if read through `ctx.LLM()`. A binary body (for example
-an image or PDF) fails the call, because it cannot be shown as text. A response larger than 4 MiB also fails
+an image or PDF) or text that is not UTF-8 fails the call, because it cannot be shown as text. A response larger than 4 MiB also fails
 the call. With `HIDE_INTERNAL_ERRORS` on, the client sees the generic error message instead of these reasons.
 
 ### Read-only

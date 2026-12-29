@@ -713,8 +713,10 @@ func TestLogGRPCEntry_WithSendMethod(t *testing.T) {
 	logGRPCEntry(mockLogger, log, "/test.Service/Stream/Send")
 }
 
-func TestLogGRPCEntry_UnaryNamedSendOrRecvIsInfo(t *testing.T) {
-	for _, method := range []string{"/mail.Mailer/SendEmail", "/chat.Chat/RecvUpdates", "/test.Service/Send"} {
+func TestLogGRPCEntry_UnaryAndCloseSendAreInfo(t *testing.T) {
+	for _, method := range []string{
+		"/mail.Mailer/SendEmail", "/chat.Chat/RecvUpdates", "/test.Service/Send", "/chat.Chat/Stream/CloseSend",
+	} {
 		t.Run(method, func(t *testing.T) {
 			mockLogger, _, ctrl := createMocks(t)
 			defer ctrl.Finish()

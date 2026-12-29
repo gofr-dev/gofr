@@ -25,7 +25,7 @@ import (
 var (
 	errToolStatus         = errors.New("tool returned an error status")
 	errToolResultTooLarge = errors.New("tool result too large")
-	errToolResultNotText  = errors.New("tool result is not text")
+	errToolResultNotText  = errors.New("tool result is not UTF-8 text")
 	errUnsafePathParam    = errors.New("unsafe path parameter")
 )
 
@@ -129,13 +129,24 @@ func (rt *routerTools) Call(ctx context.Context, name string, args json.RawMessa
 		return ai.Result{}, fmt.Errorf("%w: tool %q result exceeds %d MiB", errToolResultTooLarge, name, maxToolResponseBytes/bytesPerMiB)
 	case len(body) == 0:
 		return ai.NewResult(nil), nil
-	case json.Valid(body):
+	// A response declared as JSON is not checked here: it is encoded later, which validates it, and
+	// scanning a large body twice is slow.
+	case isJSONContentType(rec.Header().Get("Content-Type")) || json.Valid(body):
 		return ai.NewResult(json.RawMessage(body)), nil
 	case !utf8.Valid(body):
 		return ai.Result{}, fmt.Errorf("%w: tool %q", errToolResultNotText, name)
 	default:
 		return ai.NewResult(string(body)), nil
 	}
+}
+
+// isJSONContentType reports whether a Content-Type header names JSON, such as application/json or
+// application/problem+json.
+func isJSONContentType(contentType string) bool {
+	mediaType, _, _ := strings.Cut(contentType, ";")
+	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+
+	return mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")
 }
 
 func (rt *routerTools) specFor(method, pathTemplate string) (ai.ToolSpec, bool) {
