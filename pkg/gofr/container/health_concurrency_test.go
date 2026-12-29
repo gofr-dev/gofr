@@ -628,7 +628,7 @@ func probeGoroutinePatterns() []string {
 	return []string{
 		"container.runCheck.func",
 		"container.waitForChecks.func",
-		"container.(*Container).runHealthChecks.func",
+		"container.(*Container).releaseRound.func",
 	}
 }
 
