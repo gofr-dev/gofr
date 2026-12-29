@@ -415,6 +415,16 @@ func (e exitCodeError) Error() string { return fmt.Sprintf("wants exit code %d",
 
 func (e exitCodeError) ExitCode() int { return int(e) }
 
+// subprocessError is an application error that wraps a subprocess error and chooses its own code.
+type subprocessError struct {
+	error
+	code int
+}
+
+func (e subprocessError) Unwrap() error { return e.error }
+
+func (e subprocessError) ExitCode() int { return e.code }
+
 // TestApp_runCMD_exitCode drives runCMD end to end and records what it reports to the process
 // through the exit seam: a failed command must exit with the code its error chooses, or with
 // exitCodeFailure, and anything else must not exit at all (returning from main is exit status 0).
@@ -543,26 +553,23 @@ func Test_exitCodeFor(t *testing.T) {
 	}
 }
 
-// Test_exitCodeFor_Subprocess uses real subprocesses, because the code comes from the ExitCode
-// method of Go's *exec.ExitError, which is -1 when a signal ended the process.
+// Test_exitCodeFor_Subprocess uses real subprocesses, because their *exec.ExitError has an ExitCode
+// method too: it must not choose the exit code unless the application's own error passes it on.
 func Test_exitCodeFor_Subprocess(t *testing.T) {
 	testCases := []struct {
 		desc    string
 		cmd     *exec.Cmd
 		wantErr string
-		want    int
 	}{
 		{
 			desc:    "exits with a code",
 			cmd:     exec.CommandContext(t.Context(), "sh", "-c", "exit 3"),
 			wantErr: "exit status 3",
-			want:    3,
 		},
 		{
 			desc:    "killed by a signal",
 			cmd:     exec.CommandContext(t.Context(), "sh", "-c", "kill -9 $$"),
 			wantErr: "signal: killed",
-			want:    1,
 		},
 	}
 
@@ -571,7 +578,9 @@ func Test_exitCodeFor_Subprocess(t *testing.T) {
 			err := tc.cmd.Run()
 			require.EqualError(t, err, tc.wantErr)
 
-			assert.Equal(t, tc.want, exitCodeFor(fmt.Errorf("sh: %w", err)))
+			assert.Equal(t, 1, exitCodeFor(err))
+			assert.Equal(t, 1, exitCodeFor(fmt.Errorf("sh: %w", err)))
+			assert.Equal(t, 3, exitCodeFor(subprocessError{error: err, code: 3}), "the application's own error")
 		})
 	}
 }

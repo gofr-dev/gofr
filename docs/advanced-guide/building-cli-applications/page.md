@@ -130,8 +130,8 @@ app.SubCommand("check", func(c *gofr.Context) (any, error) {
 
 - The code is also used when the error is wrapped with `%w`.
 - The code must be from `1` to `255`. For any other value, including `0`, the process exits with `1`.
-- The error of a failed subprocess (`*exec.ExitError`) has this method, so a command that returns it exits
-  with the subprocess's code, or with `1` if a signal killed the subprocess. To exit with `1` in every case,
-  return a plain error instead, for example one made with `%v` rather than `%w`.
+- The error of a failed subprocess (`*exec.ExitError`) also has this method, but GoFr ignores it: a command
+  that returns or wraps it exits with `1`. To exit with the subprocess's code, return your own error type
+  with that code.
 
 For more details, see the [sample-cmd example](https://github.com/gofr-dev/gofr/tree/main/examples/sample-cmd).

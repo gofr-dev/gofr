@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 
 	cmd2 "gofr.dev/pkg/gofr/cmd"
@@ -73,6 +74,9 @@ func (cmd *cmd) Run(c *container.Container) int {
 // exitCodeFor returns the exit code for the error a handler returned. An error, or one it wraps,
 // chooses the code with an ExitCode() int method. A code outside 1-255 becomes exitCodeFailure:
 // 0 would report a failed command as a success, and Unix keeps only the lowest 8 bits.
+//
+// *exec.ExitError has the same method, but the application did not choose its code, so a failed
+// subprocess is a plain failure.
 func exitCodeFor(err error) int {
 	if err == nil {
 		return 0
@@ -80,10 +84,16 @@ func exitCodeFor(err error) int {
 
 	var coder interface{ ExitCode() int }
 
-	if errors.As(err, &coder) {
-		if code := coder.ExitCode(); code > 0 && code <= maxExitCode {
-			return code
-		}
+	if !errors.As(err, &coder) {
+		return exitCodeFailure
+	}
+
+	if _, subprocess := coder.(*exec.ExitError); subprocess {
+		return exitCodeFailure
+	}
+
+	if code := coder.ExitCode(); code > 0 && code <= maxExitCode {
+		return code
 	}
 
 	return exitCodeFailure
