@@ -81,12 +81,13 @@ func (d sqlMigrator) checkAndCreateMigrationTable(c *container.Container) error 
 }
 
 // createTable runs a CREATE TABLE IF NOT EXISTS statement. Instances starting together can race on the
-// create and one gets a duplicate-key error (e.g. Postgres pg_type); the table then exists, so the
-// statement is retried once.
+// create, and one gets a duplicate-key error (e.g. Postgres pg_type) or an "already exists" error; the
+// table then exists, so the statement is retried once. The "already exists" check stays here because the
+// lock code also uses isDuplicateKeyError.
 func (sqlMigrator) createTable(c *container.Container, query string) error {
 	_, err := c.SQL.Exec(query)
-	if err != nil && isDuplicateKeyError(err) {
-		c.Debugf("SQL migration table create hit a duplicate key, retrying once: %v", err)
+	if err != nil && (isDuplicateKeyError(err) || strings.Contains(strings.ToLower(err.Error()), "already exists")) {
+		c.Debugf("SQL migration table was created by another instance, retrying once: %v", err)
 
 		_, err = c.SQL.Exec(query)
 	}

@@ -17,13 +17,15 @@ import (
 )
 
 var (
-	errCreateTable  = errors.New("create table error")
-	errDuplicateKey = errors.New("duplicate key")
-	errDB           = errors.New("db error")
-	errDuplicate    = errors.New(`pq: duplicate key value violates unique constraint "pg_type_typname_nsp_index"`)
-	errUpdateFailed = errors.New("update failed")
-	errSQLExec      = errors.New("exec error")
-	errSQLCommit    = errors.New("commit error")
+	errCreateTable    = errors.New("create table error")
+	errDuplicateKey   = errors.New("duplicate key")
+	errDB             = errors.New("db error")
+	errDuplicate      = errors.New(`pq: duplicate key value violates unique constraint "pg_type_typname_nsp_index"`)
+	errRelationExists = errors.New(`pq: relation "gofr_migrations" already exists (42P07)`)
+	errTypeExists     = errors.New(`pq: type "gofr_migrations" already exists (42710)`)
+	errUpdateFailed   = errors.New("update failed")
+	errSQLExec        = errors.New("exec error")
+	errSQLCommit      = errors.New("commit error")
 )
 
 func TestQuery(t *testing.T) {
@@ -913,11 +915,16 @@ func TestSQLMigrator_RollbackSuccess(t *testing.T) {
 func TestSQLMigrator_CheckAndCreateMigrationTable_RetriesDuplicateKey(t *testing.T) {
 	testCases := []struct {
 		desc string
-		// failIdx is the index of the create statement whose first attempt fails with a duplicate key.
+		// failIdx is the index of the create statement whose first attempt fails with err.
 		failIdx int
+		err     error
 	}{
-		{desc: "migrations table", failIdx: 0},
-		{desc: "locks table", failIdx: 1},
+		{desc: "migrations table, duplicate key", failIdx: 0, err: errDuplicate},
+		{desc: "locks table, duplicate key", failIdx: 1, err: errDuplicate},
+		{desc: "migrations table, relation already exists", failIdx: 0, err: errRelationExists},
+		{desc: "locks table, relation already exists", failIdx: 1, err: errRelationExists},
+		{desc: "migrations table, type already exists", failIdx: 0, err: errTypeExists},
+		{desc: "locks table, type already exists", failIdx: 1, err: errTypeExists},
 	}
 
 	for _, tc := range testCases {
@@ -931,7 +938,7 @@ func TestSQLMigrator_CheckAndCreateMigrationTable_RetriesDuplicateKey(t *testing
 
 			for i, q := range []string{createSQLGoFrMigrationsTable, createSQLGoFrMigrationLocksTable} {
 				if i == tc.failIdx {
-					mocks.SQL.ExpectExec(q).WillReturnError(errDuplicate)
+					mocks.SQL.ExpectExec(q).WillReturnError(tc.err)
 				}
 
 				mocks.SQL.ExpectExec(q).WillReturnResult(sqlmock.NewResult(0, 0))
