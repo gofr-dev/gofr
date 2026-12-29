@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -101,9 +100,12 @@ func (w *Connection) Bind(v any) error {
 
 // WriteMessage writes the data on the underlying ws connection.
 //
-// gorilla/websocket allows one concurrent writer: NextWriter, WriteMessage, WriteJSON,
-// WritePreparedMessage, SetWriteDeadline, EnableWriteCompression and SetCompressionLevel are
-// all serialized by this wrapper through the same mutex, so they may be called concurrently.
+// gorilla/websocket allows one concurrent writer: WriteMessage, WriteJSON, WritePreparedMessage,
+// SetWriteDeadline, EnableWriteCompression and SetCompressionLevel are all serialized by this
+// wrapper through the same mutex, so they may be called concurrently.
+//
+// NextWriter is not: it comes from gorilla as is, and its writer is used after the call returns.
+// Do not use it while another goroutine can write, which includes GoFr writing a handler's response.
 func (w *Connection) WriteMessage(messageType int, data []byte) error {
 	w.writeMutex.Lock()
 	defer w.writeMutex.Unlock()
@@ -141,48 +143,6 @@ func (w *Connection) SetCompressionLevel(level int) error {
 	defer w.writeMutex.Unlock()
 
 	return w.Conn.SetCompressionLevel(level)
-}
-
-// NextWriter returns a writer for the next message. The write lock is held until the returned
-// writer is closed (or a Write on it fails), so the caller must Close it; other writes on this
-// connection block meanwhile, so the goroutine holding the writer must not call them (including
-// SetWriteDeadline) before Close. Unlike gorilla, an open writer is not auto-closed by the next write.
-func (w *Connection) NextWriter(messageType int) (io.WriteCloser, error) {
-	w.writeMutex.Lock()
-
-	wc, err := w.Conn.NextWriter(messageType)
-	if err != nil {
-		w.writeMutex.Unlock()
-
-		return nil, err
-	}
-
-	return &lockedWriter{WriteCloser: wc, unlock: w.writeMutex.Unlock}, nil
-}
-
-// lockedWriter releases the connection write lock exactly once when closed.
-type lockedWriter struct {
-	io.WriteCloser
-
-	once   sync.Once
-	unlock func()
-}
-
-// Write releases the lock when it fails: gorilla has already ended the message by then, so a
-// caller that returns on the error without calling Close must not wedge every later write.
-func (l *lockedWriter) Write(p []byte) (int, error) {
-	n, err := l.WriteCloser.Write(p)
-	if err != nil {
-		l.once.Do(l.unlock)
-	}
-
-	return n, err
-}
-
-func (l *lockedWriter) Close() error {
-	defer l.once.Do(l.unlock)
-
-	return l.WriteCloser.Close()
 }
 
 // ReadMessage reads the next message from the websocket connection.

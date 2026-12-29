@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1512,50 +1511,21 @@ func TestConnection_ConcurrentWriteJSONAndWriteMessage(t *testing.T) {
 	}
 }
 
-// TestConnection_NextWriterHoldsLock checks a NextWriter writer blocks other writes until closed.
-// On the old code WriteMessage proceeded while the writer was open.
-func TestConnection_NextWriterHoldsLock(t *testing.T) {
-	ready := make(chan struct{})
-	release := make(chan struct{})
-	finished := make(chan struct{})
-
+// TestConnection_OpenNextWriterDoesNotBlockWrites checks that a writer left open by the handler does not
+// block later writes: gorilla closes it when the next write starts.
+func TestConnection_OpenNextWriterDoesNotBlockWrites(t *testing.T) {
 	server := setupWebSocketServer(t, func(wsConn *Connection) {
-		defer close(finished)
-
-		var readyOnce sync.Once
-
-		closeReady := func() { readyOnce.Do(func() { close(ready) }) }
-		defer closeReady() // never leave the client blocked if NextWriter fails
-
 		w, err := wsConn.NextWriter(websocket.TextMessage)
 		if err != nil {
 			t.Errorf("NextWriter: %v", err)
 			return
 		}
 
-		done := make(chan struct{})
-
-		go func() {
-			defer close(done)
-
-			assert.NoError(t, wsConn.WriteMessage(websocket.TextMessage, []byte("second")))
-		}()
-
-		closeReady()
-		<-release
-
-		select {
-		case <-done:
-			t.Error("WriteMessage returned while NextWriter writer was open")
-		default:
-		}
-
 		_, err = w.Write([]byte("first"))
 		assert.NoError(t, err)
-		assert.NoError(t, w.Close())
-		_ = w.Close() // a second Close must not unlock twice (would panic: unlock of unlocked mutex)
 
-		<-done
+		assert.NoError(t, wsConn.SetWriteDeadline(time.Now().Add(5*time.Second)))
+		assert.NoError(t, wsConn.WriteMessage(websocket.TextMessage, []byte("second")))
 	})
 	defer server.Close()
 
@@ -1566,41 +1536,12 @@ func TestConnection_NextWriterHoldsLock(t *testing.T) {
 		resp.Body.Close()
 	}
 
-	<-ready
-	close(release)
+	// A blocked write fails the test here instead of hanging it.
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
 
-	_, msg, err := conn.ReadMessage()
-	require.NoError(t, err)
-	assert.Equal(t, "first", string(msg))
-
-	_, msg, err = conn.ReadMessage()
-	require.NoError(t, err)
-	assert.Equal(t, "second", string(msg))
-
-	<-finished
-}
-
-// failingWriter is a message writer whose Write always fails.
-type failingWriter struct{}
-
-func (failingWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
-
-func (failingWriter) Close() error { return nil }
-
-// TestLockedWriter_FailedWriteReleasesLock checks a failed Write releases the write lock, so a caller
-// that returns on the error without Close does not block every later write.
-func TestLockedWriter_FailedWriteReleasesLock(t *testing.T) {
-	var mu sync.Mutex
-
-	mu.Lock()
-
-	w := &lockedWriter{WriteCloser: failingWriter{}, unlock: mu.Unlock}
-
-	_, err := w.Write([]byte("x"))
-	require.ErrorIs(t, err, io.ErrClosedPipe)
-	require.True(t, mu.TryLock(), "a failed Write must release the lock")
-
-	// The lock now belongs to the next writer, which a late Close must not unlock.
-	require.NoError(t, w.Close())
-	require.False(t, mu.TryLock(), "Close after a failed Write must not unlock again")
+	for _, want := range []string{"first", "second"} {
+		_, msg, err := conn.ReadMessage()
+		require.NoError(t, err)
+		assert.Equal(t, want, string(msg))
+	}
 }
