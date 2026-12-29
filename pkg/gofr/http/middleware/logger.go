@@ -151,8 +151,8 @@ func colorForStatusCode(status int) int {
 type jsonRequestLog RequestLog
 
 // AppendJSON appends rl as encoding/json encodes a RequestLog: declared field order, every field
-// omitted when zero. It reports false, with b unchanged, when a string field is not valid UTF-8; the
-// caller then encodes rl with encoding/json. A reflective test fails if a field is added to RequestLog
+// omitted when zero. It reports false, with b unchanged, when valid does; the caller then
+// encodes rl with encoding/json. A reflective test fails if a field is added to RequestLog
 // without being handled here.
 func (rl *jsonRequestLog) AppendJSON(b []byte) ([]byte, bool) {
 	if rl == nil {
@@ -186,10 +186,43 @@ func (rl *jsonRequestLog) AppendJSON(b []byte) ([]byte, bool) {
 	return append(b, '}'), true
 }
 
+const (
+	// maxHandEncodedLen bounds the user agent and URI together: a longer line does not fit a pooled buffer.
+	maxHandEncodedLen = 48 << 10
+	// maxNonASCIILen is the length above which encoding/json is faster on a string that is not plain ASCII.
+	maxNonASCIILen = 512
+)
+
+// valid reports whether AppendJSON may encode rl: every string is valid UTF-8, and none is of a size
+// or content that encoding/json encodes faster.
 func (rl *jsonRequestLog) valid() bool {
-	return utf8.ValidString(rl.TraceID) && utf8.ValidString(rl.SpanID) && utf8.ValidString(rl.StartTime) &&
-		utf8.ValidString(rl.Method) && utf8.ValidString(rl.UserAgent) && utf8.ValidString(rl.IP) &&
-		utf8.ValidString(rl.URI)
+	return len(rl.UserAgent)+len(rl.URI) <= maxHandEncodedLen &&
+		handEncodable(rl.TraceID) && handEncodable(rl.SpanID) && handEncodable(rl.StartTime) &&
+		handEncodable(rl.Method) && handEncodable(rl.UserAgent) && handEncodable(rl.IP) &&
+		handEncodable(rl.URI)
+}
+
+// handEncodable reports whether s is valid UTF-8 and, when longer than maxNonASCIILen, plain ASCII.
+func handEncodable(s string) bool {
+	if len(s) <= maxNonASCIILen {
+		return utf8.ValidString(s)
+	}
+
+	const word = 8
+
+	for ; len(s) >= word; s = s[word:] {
+		if (s[0]|s[1]|s[2]|s[3]|s[4]|s[5]|s[6]|s[7])&utf8.RuneSelf != 0 {
+			return false
+		}
+	}
+
+	for i := range len(s) {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+
+	return true
 }
 
 // appendKey writes `"key":`, preceded by a comma unless b is still just past the opening brace at n.

@@ -2213,6 +2213,40 @@ func TestRequestLog_AppendJSON_DeclinesInvalidUTF8(t *testing.T) {
 	}
 }
 
+// TestRequestLog_AppendJSON_LeavesLongValuesToEncodingJSON pins which long values are encoded by hand:
+// plain ASCII up to 48 KB, and anything else only up to 512 bytes.
+func TestRequestLog_AppendJSON_LeavesLongValuesToEncodingJSON(t *testing.T) {
+	const limit = 48 << 10
+
+	tests := []struct {
+		name string
+		rl   RequestLog
+		want bool
+	}{
+		{"long ASCII URI", RequestLog{URI: strings.Repeat("a", 4096)}, true},
+		{"non-ASCII at 512 bytes", RequestLog{UserAgent: strings.Repeat("é", 256)}, true},
+		{"non-ASCII over 512 bytes", RequestLog{UserAgent: strings.Repeat("é", 257)}, false},
+		{"non-ASCII in the last word", RequestLog{URI: strings.Repeat("a", 512) + "é"}, false},
+		{"non-ASCII after the last full word", RequestLog{URI: strings.Repeat("a", 520) + "é"}, false},
+		{"user agent and URI at the limit", RequestLog{UserAgent: strings.Repeat("a", limit/2), URI: strings.Repeat("b", limit/2)}, true},
+		{"user agent and URI over the limit", RequestLog{UserAgent: strings.Repeat("a", limit/2), URI: strings.Repeat("b", limit/2+1)}, false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := (*jsonRequestLog)(&tc.rl).AppendJSON(nil)
+
+			require.Equal(t, tc.want, ok)
+
+			if tc.want {
+				assert.Equal(t, stdJSON(t, &tc.rl), string(got))
+			} else {
+				assert.Empty(t, got)
+			}
+		})
+	}
+}
+
 // TestRequestLog_AppendJSON_HandlesEveryField fails when a field is added to RequestLog and AppendJSON
 // does not write it: each field is set alone to a non-zero value and the output compared with
 // encoding/json, which writes every exported field.
@@ -2258,7 +2292,7 @@ func FuzzRequestLogEncoding(f *testing.F) {
 
 		got, ok := (*jsonRequestLog)(rl).AppendJSON(nil)
 		if !ok {
-			t.Skip("invalid UTF-8 stays on the reflective path")
+			t.Skip("invalid UTF-8 and long values stay on the reflective path")
 		}
 
 		assert.Equal(t, stdJSON(t, rl), string(got))
