@@ -544,6 +544,7 @@ func TestOracleMigrator_Rollback(t *testing.T) {
 
 				// Fatalf exits the process and skips defers, so the lock must be released before it runs.
 				gomock.InOrder(
+					exec,
 					mockMigrator.EXPECT().rollback(mockContainer, &data),
 					mockLogger.EXPECT().Fatalf(gomock.Any()),
 				)
@@ -591,6 +592,7 @@ func TestOracleMigrator_Rollback(t *testing.T) {
 
 				// Fatalf exits the process and skips defers, so the lock must be released before it runs.
 				gomock.InOrder(
+					exec,
 					mockMigrator.EXPECT().rollback(mockContainer, &data),
 					mockLogger.EXPECT().Fatalf(gomock.Any(), gomock.Any()),
 				)
