@@ -504,6 +504,82 @@ func TestKafkaClient_dial_WarnsOnce(t *testing.T) {
 	assert.Contains(t, logger.errs[0], "falling back to plaintext")
 }
 
+// levelRecorder keeps the formatted lines per level.
+type levelRecorder struct {
+	pubsub.Logger
+	errs, warns, debugs []string
+}
+
+func (l *levelRecorder) Errorf(format string, args ...any) {
+	l.errs = append(l.errs, fmt.Sprintf(format, args...))
+}
+
+func (l *levelRecorder) Warnf(format string, args ...any) {
+	l.warns = append(l.warns, fmt.Sprintf(format, args...))
+}
+
+func (l *levelRecorder) Debugf(format string, args ...any) {
+	l.debugs = append(l.debugs, fmt.Sprintf(format, args...))
+}
+
+// Each dial logs one broker failure through the logger it is given, as the real connectToBrokers does.
+func TestKafkaClient_dial_LogLevels(t *testing.T) {
+	const (
+		secureLine = "failed to connect to broker localhost:9092: secure"
+		plainLine  = "failed to connect to broker localhost:9092: plain"
+	)
+
+	tests := []struct {
+		desc      string
+		protocol  string
+		secureOK  bool
+		plainOK   bool
+		expErrs   []string
+		expDebugs []string
+		expWarns  int
+	}{
+		{desc: "fallback connects", protocol: "ssl", plainOK: true, expDebugs: []string{plainLine, secureLine}, expWarns: 1},
+		{desc: "nothing connects", protocol: "ssl", expErrs: []string{secureLine},
+			expDebugs: []string{plainLine, "kafka plaintext fallback not used: " + errFailedToConnectBrokers.Error()}},
+		{desc: "secure connects to some brokers", protocol: "ssl", secureOK: true, expErrs: []string{secureLine}},
+		{desc: "uppercase value fails", protocol: protocolSSL, expErrs: []string{secureLine}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			original := connectToBrokers
+
+			t.Cleanup(func() { connectToBrokers = original })
+
+			conn := answeringConn(gomock.NewController(t))
+
+			connectToBrokers = func(_ context.Context, _ []string, d *kafka.Dialer, logger pubsub.Logger) ([]Connection, error) {
+				line, ok := plainLine, tc.plainOK
+				if isSecure(d) {
+					line, ok = secureLine, tc.secureOK
+				}
+
+				logger.Errorf("%s", line)
+
+				if !ok {
+					return nil, errFailedToConnectBrokers
+				}
+
+				return []Connection{conn}, nil
+			}
+
+			logger := &levelRecorder{Logger: logging.NewMockLogger(logging.DEBUG)}
+			k := &kafkaClient{config: secureConfig(tc.protocol), logger: logger}
+
+			_, _ = k.dial(t.Context())
+
+			assert.Equal(t, tc.expErrs, logger.errs)
+			assert.Equal(t, tc.expDebugs, logger.debugs)
+			assert.Len(t, logger.warns, tc.expWarns)
+		})
+	}
+}
+
 func TestKafkaClient_reconnectAdminLocked_Fallback(t *testing.T) {
 	secureDialer, err := setupDialer(&Config{SecurityProtocol: protocolSSL, TLS: TLSConfig{InsecureSkipVerify: true}})
 	require.NoError(t, err)
@@ -574,7 +650,7 @@ func TestKafkaClient_dialWith_SilentBrokerDoesNotBlock(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		_, err := k.dialWith(t.Context(), dialer)
+		_, err := k.dialWith(t.Context(), dialer, k.logger)
 		done <- err
 	}()
 

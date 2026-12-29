@@ -196,7 +196,7 @@ func (k *kafkaClient) reconnectAdminLocked(ctx context.Context) error {
 // falls back to plaintext later.
 func (k *kafkaClient) connect(ctx context.Context, known *kafka.Dialer) (*multiConn, error) {
 	if known != nil {
-		return k.dialWith(ctx, known)
+		return k.dialWith(ctx, known, k.logger)
 	}
 
 	return k.dial(ctx)
@@ -208,18 +208,32 @@ func (k *kafkaClient) connect(ctx context.Context, known *kafka.Dialer) (*multiC
 // in plaintext, so an app with such a value and a plaintext listener works. To
 // keep it working, a failed secure connect is retried in plaintext for those
 // values only. An uppercase value never falls back.
+//
+// The brokers that fail in the secure attempt are logged at ERROR only if the
+// fallback does not connect either: an app that works must not raise alerts.
 func (k *kafkaClient) dial(ctx context.Context) (*multiConn, error) {
-	conn, err := k.dialConfigured(ctx)
-	if err == nil || !allowsPlaintextFallback(k.config.SecurityProtocol) {
-		return conn, err
+	if !allowsPlaintextFallback(k.config.SecurityProtocol) {
+		return k.dialConfigured(ctx, k.logger)
+	}
+
+	held := &heldErrors{Logger: k.logger}
+
+	conn, err := k.dialConfigured(ctx, held)
+	if err == nil {
+		held.writeTo(k.logger.Errorf)
+
+		return conn, nil
 	}
 
 	plain, plainErr := k.dialPlaintext(ctx)
 	if plainErr != nil {
+		held.writeTo(k.logger.Errorf)
 		k.logger.Debugf("kafka plaintext fallback not used: %v", plainErr)
 
 		return nil, err
 	}
+
+	held.writeTo(k.logger.Debugf)
 
 	k.plaintextWarnOnce.Do(func() {
 		logWarnf(k.logger, "KAFKA_SECURITY_PROTOCOL '%s' could not connect with %s (%v); falling back to plaintext as before; "+
@@ -230,20 +244,42 @@ func (k *kafkaClient) dial(ctx context.Context) (*multiConn, error) {
 	return plain, nil
 }
 
-func (k *kafkaClient) dialConfigured(ctx context.Context) (*multiConn, error) {
+// heldErrors keeps ERROR lines until it is known at which level they belong.
+type heldErrors struct {
+	pubsub.Logger
+	lines []string
+}
+
+func (h *heldErrors) Errorf(format string, args ...any) {
+	h.lines = append(h.lines, fmt.Sprintf(format, args...))
+}
+
+func (h *heldErrors) writeTo(logf func(format string, args ...any)) {
+	for _, line := range h.lines {
+		logf("%s", line)
+	}
+}
+
+// errorsAsDebug logs ERROR lines at DEBUG.
+type errorsAsDebug struct{ pubsub.Logger }
+
+func (e errorsAsDebug) Errorf(format string, args ...any) { e.Debugf(format, args...) }
+
+func (k *kafkaClient) dialConfigured(ctx context.Context, logger pubsub.Logger) (*multiConn, error) {
 	dialer, err := setupDialer(&k.config)
 	if err != nil {
 		return nil, err
 	}
 
-	return k.dialWith(ctx, dialer)
+	return k.dialWith(ctx, dialer, logger)
 }
 
 // dialPlaintext connects without TLS and SASL, and returns the connection only
 // if a broker answers on it. A plaintext dial just opens a TCP connection, so it
 // also succeeds against a TLS or SASL listener that then rejects every request.
+// Its failures are logged at DEBUG: the secure attempt already reports the broker.
 func (k *kafkaClient) dialPlaintext(ctx context.Context) (*multiConn, error) {
-	conn, err := k.dialWith(ctx, newPlaintextDialer())
+	conn, err := k.dialWith(ctx, newPlaintextDialer(), errorsAsDebug{k.logger})
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +296,7 @@ func (k *kafkaClient) dialPlaintext(ctx context.Context) (*multiConn, error) {
 	return conn, nil
 }
 
-func (k *kafkaClient) dialWith(ctx context.Context, dialer *kafka.Dialer) (*multiConn, error) {
+func (k *kafkaClient) dialWith(ctx context.Context, dialer *kafka.Dialer, logger pubsub.Logger) (*multiConn, error) {
 	dialing := dialer
 
 	// Before SASL was applied to these values the client did not wait for the
@@ -272,7 +308,7 @@ func (k *kafkaClient) dialWith(ctx context.Context, dialer *kafka.Dialer) (*mult
 		dialing = bounded
 	}
 
-	conns, err := connectToBrokers(ctx, k.config.Brokers, dialing, k.logger)
+	conns, err := connectToBrokers(ctx, k.config.Brokers, dialing, logger)
 	if err != nil {
 		return nil, err
 	}
