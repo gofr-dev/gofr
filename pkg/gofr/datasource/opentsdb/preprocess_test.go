@@ -4,6 +4,7 @@ import (
 	"math"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -209,6 +210,31 @@ func TestInitializeClient(t *testing.T) {
 			assert.Equal(t, tc.expDetectDeltaNum, client.config.DetectDeltaNum)
 			assert.Equal(t, tc.expMaxContentLength, client.config.MaxContentLength)
 			assert.Equal(t, tc.expIdleConnsPerHost, transport.MaxIdleConnsPerHost)
+		})
+	}
+}
+
+func TestInitializeClientRequestTimeout(t *testing.T) {
+	tests := []struct {
+		desc    string
+		timeout time.Duration
+		exp     time.Duration
+	}{
+		{desc: "zero uses default", timeout: 0, exp: defaultRequestTimeout},
+		{desc: "custom timeout is kept", timeout: 2 * time.Second, exp: 2 * time.Second},
+		{desc: "negative disables", timeout: -1, exp: 0},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			client := New(Config{Host: "localhost:4242", Timeout: tc.timeout})
+			client.UseLogger(NewMockLogger(gomock.NewController(t)))
+
+			client.initializeClient()
+
+			httpClient, ok := client.client.(*http.Client)
+			require.True(t, ok)
+			assert.Equal(t, tc.exp, httpClient.Timeout)
 		})
 	}
 }

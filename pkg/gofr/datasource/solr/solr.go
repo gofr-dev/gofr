@@ -16,9 +16,30 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// defaultRequestTimeout bounds a Solr request when Config.Timeout is not set,
+// so a server that accepts the connection but never answers cannot block
+// Connect (and with it app startup) forever.
+const defaultRequestTimeout = 30 * time.Second
+
 type Config struct {
 	Host string
 	Port string
+
+	// Timeout bounds every request, including the health check in Connect.
+	// Zero uses the default of 30 seconds. A negative value disables it.
+	Timeout time.Duration
+}
+
+// requestTimeout resolves Config.Timeout to the http.Client timeout.
+func requestTimeout(timeout time.Duration) time.Duration {
+	switch {
+	case timeout < 0:
+		return 0
+	case timeout == 0:
+		return defaultRequestTimeout
+	default:
+		return timeout
+	}
 }
 
 type Client struct {
@@ -39,7 +60,7 @@ type Client struct {
 func New(conf Config) *Client {
 	s := &Client{}
 	s.url = "http://" + conf.Host + ":" + conf.Port + "/solr"
-	s.client = &http.Client{}
+	s.client = &http.Client{Timeout: requestTimeout(conf.Timeout)}
 
 	return s
 }

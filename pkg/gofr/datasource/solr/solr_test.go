@@ -548,3 +548,35 @@ func Test_SpanEndedForEveryOperation(t *testing.T) {
 		})
 	}
 }
+
+func Test_RequestTimeout(t *testing.T) {
+	assert.Equal(t, defaultRequestTimeout, New(Config{}).client.Timeout)
+	assert.Equal(t, 2*time.Second, New(Config{Timeout: 2 * time.Second}).client.Timeout)
+	assert.Zero(t, New(Config{Timeout: -1}).client.Timeout)
+}
+
+func Test_HealthCheckTimesOutOnSilentServer(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done() // accept, never answer
+	}))
+	defer ts.Close()
+	defer ts.CloseClientConnections()
+
+	addr := strings.Split(ts.Listener.Addr().String(), ":")
+
+	ctrl := gomock.NewController(t)
+	mockLogger := NewMockLogger(ctrl)
+	mockMetrics := NewMockMetrics(ctrl)
+	mockLogger.EXPECT().Debug(gomock.Any())
+	mockMetrics.EXPECT().RecordHistogram(gomock.Any(), "app_solr_stats", gomock.Any(), "type", gomock.Any())
+
+	client := New(Config{Host: addr[0], Port: addr[1], Timeout: 50 * time.Millisecond})
+	client.logger = mockLogger
+	client.metrics = mockMetrics
+
+	start := time.Now()
+	_, err := client.HealthCheck(context.Background())
+
+	require.Error(t, err)
+	assert.Less(t, time.Since(start), 5*time.Second)
+}

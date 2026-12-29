@@ -29,6 +29,11 @@ const (
 	defaultDialTime   = 5 * time.Second  // Default time for establishing TCP connections.
 	connectionTimeout = 30 * time.Second // Timeout for keeping connections alive.
 
+	// defaultRequestTimeout bounds a request when Config.Timeout is not set,
+	// so a server that accepts the connection but never answers cannot block
+	// Connect (and with it app startup) forever.
+	defaultRequestTimeout = 30 * time.Second
+
 	// API paths for OpenTSDB endpoints.
 	putPath        = "/api/put"
 	aggregatorPath = "/api/aggregators"
@@ -83,6 +88,10 @@ type Config struct {
 	// This value is optional, and if it is not set, client.defaultTransport, which
 	// enables tcp keepalive mode, will be used in the opentsdb client.
 	Transport *http.Transport
+
+	// Timeout bounds every request, including the version call in Connect.
+	// Zero uses the default of 30 seconds. A negative value disables it.
+	Timeout time.Duration
 
 	// The maximal number of datapoints which will be inserted into the opentsdb
 	// via one calling of /api/put method.
