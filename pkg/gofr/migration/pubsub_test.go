@@ -94,6 +94,54 @@ func Test_pubsubMigrator_Delegation(t *testing.T) {
 	assert.Equal(t, "PubSub", p.name())
 }
 
+// An application whose only datasource is Pub/Sub keeps running when a migration fails, for example because
+// the broker is not reachable yet. With another datasource next to it, the process exits.
+func Test_acquireLockAndRun_PubSubFailure(t *testing.T) {
+	tests := []struct {
+		desc    string
+		inner   func(ctrl *gomock.Controller) migrator
+		expExit int
+	}{
+		{
+			desc:  "Pub/Sub is the only datasource",
+			inner: func(*gomock.Controller) migrator { return &Datasource{} },
+		},
+		{
+			desc: "Pub/Sub with another datasource",
+			inner: func(ctrl *gomock.Controller) migrator {
+				m := NewMockmigrator(ctrl)
+				m.EXPECT().lock(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+				m.EXPECT().getAppliedMigrations(gomock.Any()).Return(map[int64]struct{}{}, nil)
+				m.EXPECT().beginTransaction(gomock.Any()).Return(transactionData{}, nil)
+				m.EXPECT().rollback(gomock.Any(), gomock.Any())
+				m.EXPECT().unlock(gomock.Any(), gomock.Any()).Return(nil)
+
+				return m
+			},
+			expExit: 1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			mockLogger := container.NewMockLogger(ctrl)
+			c, _ := container.NewMockContainer(t)
+			c.Logger = mockLogger
+
+			mg := pubsubDS{client: c.PubSub}.apply(tc.inner(ctrl))
+
+			mockLogger.EXPECT().Infof(gomock.Any(), gomock.Any()).AnyTimes()
+			mockLogger.EXPECT().Errorf("failed to run migration : [%v], err: %v", int64(1), errTopic)
+			mockLogger.EXPECT().Fatalf(gomock.Any(), gomock.Any()).Times(tc.expExit)
+
+			migrationMap := map[int64]Migrate{1: {UP: func(Datasource) error { return errTopic }}}
+
+			acquireLockAndRun(c, mg, &Datasource{}, migrationMap, []int64{1})
+		})
+	}
+}
+
 func Test_PubSub_GhostDataConflict(t *testing.T) {
 	// Setup miniredis
 	s := miniredis.RunT(t)

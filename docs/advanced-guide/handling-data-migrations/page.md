@@ -233,7 +233,7 @@ When running multiple instances of your application (e.g., in Kubernetes or Dock
 - Lock TTL: 15 seconds
 - Heartbeat: Refreshes every 5 seconds for long migrations
 
-**When a migration fails:** GoFr rolls back the open transactions, releases every lock this instance owns, and then exits with a fatal error, so the next start does not wait for a lock to expire.
+**When a migration fails:** GoFr rolls back the open transactions, releases every lock this instance owns, and then exits with a fatal error, so the next start does not wait for a lock to expire. If Pub/Sub is the only datasource, the error is logged and the application keeps running.
 
 **Retry Behavior:**
 - Max retries: Indefinite (pods wait until migration is complete)

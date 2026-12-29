@@ -133,7 +133,8 @@ func acquireLockAndRun(c *container.Container, mg migrator, ds *Datasource, migr
 	}
 
 	// Fatalf exits the process and skips deferred calls, so it runs only after the locks are released.
-	if err := runUnderLock(ctx, cancel, c, mg, ds, migrationsMap, keys, ownerID); err != nil {
+	err := runUnderLock(ctx, cancel, c, mg, ds, migrationsMap, keys, ownerID)
+	if err != nil && !isPubSubOnly(mg) {
 		c.Fatalf("%v", err)
 	}
 }

@@ -18,6 +18,19 @@ type pubsubMigrator struct {
 	migrator migrator
 }
 
+// isPubSubOnly reports whether Pub/Sub is the only configured datasource. A failed migration does not stop
+// such an application: the broker can be unreachable at startup and connect later.
+func isPubSubOnly(m migrator) bool {
+	pm, ok := m.(pubsubMigrator)
+	if !ok {
+		return false
+	}
+
+	_, ok = pm.migrator.(*Datasource)
+
+	return ok
+}
+
 func (ds pubsubDS) CreateTopic(ctx context.Context, name string) error {
 	return ds.client.CreateTopic(ctx, name)
 }
