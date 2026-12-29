@@ -221,12 +221,10 @@ func (mg mongoMigrator) lock(ctx context.Context, cancel context.CancelFunc, c *
 	}
 }
 
+// unlock always delegates to the next migrator, even when releasing the MongoDB lock fails, so one
+// failed release does not leave the other datasources' locks to expire on their TTL.
 func (mg mongoMigrator) unlock(c *container.Container, ownerID string) error {
-	if err := mg.releaseLock(c, ownerID); err != nil {
-		return err
-	}
-
-	return mg.migrator.unlock(c, ownerID)
+	return joinUnlockErrors(mg.releaseLock(c, ownerID), mg.migrator.unlock(c, ownerID))
 }
 
 // releaseLock deletes the lock document only if ownerID still holds it.

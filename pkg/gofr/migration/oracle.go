@@ -191,10 +191,20 @@ func (om oracleMigrator) commitMigration(c *container.Container, data *transacti
 func (om oracleMigrator) rollback(c *container.Container, data *transactionData) {
 	if data.OracleTx != nil {
 		if err := data.OracleTx.Rollback(); err != nil {
+			// Fatalf below exits the process and skips the deferred unlock, so release the lock here;
+			// otherwise the next start waits for the lock TTL to expire.
+			_ = om.releaseLock(c, data.OwnerID)
+
+			om.migrator.rollback(c, data)
 			c.Fatalf("unable to rollback Oracle transaction: %v", err)
-		} else {
-			c.Fatalf("Oracle migration failed, transaction rolled back - exiting application")
 		}
+
+		// Fatalf below exits the process and skips the deferred unlock, so release the lock here;
+		// otherwise the next start waits for the lock TTL to expire.
+		_ = om.releaseLock(c, data.OwnerID)
+
+		om.migrator.rollback(c, data)
+		c.Fatalf("Oracle migration failed, transaction rolled back - exiting application")
 	}
 
 	// Call the base migrator's rollback.
@@ -289,7 +299,13 @@ func isOracleDuplicateKeyError(err error) bool {
 	return strings.Contains(msg, "ora-00001") || isDuplicateKeyError(err)
 }
 
+// unlock always delegates to the next migrator, even when releasing the Oracle lock fails, so one
+// failed release does not leave the other datasources' locks to expire on their TTL.
 func (om oracleMigrator) unlock(c *container.Container, ownerID string) error {
+	return joinUnlockErrors(om.releaseLock(c, ownerID), om.migrator.unlock(c, ownerID))
+}
+
+func (om oracleMigrator) releaseLock(c *container.Container, ownerID string) error {
 	if err := om.Oracle.Exec(context.Background(), deleteOracleLock, lockKey, ownerID); err != nil {
 		c.Errorf("unable to release Oracle lock: %v", err)
 		return errLockReleaseFailed
@@ -297,7 +313,7 @@ func (om oracleMigrator) unlock(c *container.Container, ownerID string) error {
 
 	c.Debug("Oracle lock released successfully")
 
-	return om.migrator.unlock(c, ownerID)
+	return nil
 }
 
 func (oracleMigrator) name() string {

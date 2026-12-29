@@ -356,6 +356,8 @@ func TestOracleMigrator_Unlock(t *testing.T) {
 
 		mocks.Oracle.EXPECT().Exec(gomock.Any(), deleteOracleLock, lockKey, "owner-1").
 			Return(sql.ErrConnDone)
+		// The old early return skipped this call, so the next datasource's lock was left to expire.
+		mockMigrator.EXPECT().unlock(mockContainer, "owner-1").Return(nil).Times(1)
 
 		err := m.unlock(mockContainer, "owner-1")
 		assert.Equal(t, errLockReleaseFailed, err)
@@ -373,6 +375,7 @@ func TestOracleMigrator_Unlock(t *testing.T) {
 		// PL/SQL raises error when 0 rows deleted (lock was stolen)
 		mocks.Oracle.EXPECT().Exec(gomock.Any(), deleteOracleLock, lockKey, "owner-1").
 			Return(errOracleLockStolen)
+		mockMigrator.EXPECT().unlock(mockContainer, "owner-1").Return(nil)
 
 		err := m.unlock(mockContainer, "owner-1")
 		assert.Equal(t, errLockReleaseFailed, err)
@@ -506,44 +509,98 @@ func TestOracleMigrator_Rollback(t *testing.T) {
 		m.rollback(mockContainer, &data)
 	})
 
-	t.Run("RollbackSuccess", func(t *testing.T) {
-		ctrl := gomock.NewController(t)
-		t.Cleanup(ctrl.Finish)
+	t.Run("RollbackSuccessReleasesLock", func(t *testing.T) {
+		tests := []struct {
+			desc    string
+			execErr error
+		}{
+			{desc: "lock owned by this process is released"},
+			{desc: "release error does not stop the exit", execErr: errDB},
+		}
 
-		mockContainer, _ := container.NewMockContainer(t)
-		mockLogger := container.NewMockLogger(ctrl)
-		mockContainer.Logger = mockLogger
-		mockMigrator := NewMockmigrator(ctrl)
-		mockTx := container.NewMockOracleTx(ctrl)
-		m := oracleMigrator{migrator: mockMigrator}
+		for _, tc := range tests {
+			t.Run(tc.desc, func(t *testing.T) {
+				ctrl := gomock.NewController(t)
+				t.Cleanup(ctrl.Finish)
 
-		data := transactionData{MigrationNumber: 1, OracleTx: mockTx}
+				mockContainer, mocks := container.NewMockContainer(t)
+				mockLogger := container.NewMockLogger(ctrl)
+				mockContainer.Logger = mockLogger
+				mockMigrator := NewMockmigrator(ctrl)
+				mockTx := container.NewMockOracleTx(ctrl)
+				m := oracleMigrator{Oracle: mocks.Oracle, migrator: mockMigrator}
+				mockContainer.Oracle = mocks.Oracle
 
-		mockTx.EXPECT().Rollback().Return(nil)
-		mockLogger.EXPECT().Fatalf(gomock.Any())
-		mockMigrator.EXPECT().rollback(mockContainer, &data)
+				data := transactionData{MigrationNumber: 1, OracleTx: mockTx, OwnerID: "owner-1"}
 
-		m.rollback(mockContainer, &data)
+				mockTx.EXPECT().Rollback().Return(nil)
+				exec := mocks.Oracle.EXPECT().Exec(gomock.Any(), deleteOracleLock, lockKey, "owner-1")
+				if tc.execErr != nil {
+					exec.Return(tc.execErr)
+					mockLogger.EXPECT().Errorf(gomock.Any(), gomock.Any()).AnyTimes()
+				} else {
+					exec.Return(nil)
+				}
+
+				// Fatalf exits the process and skips defers, so the lock must be released before it runs.
+				gomock.InOrder(
+					mockMigrator.EXPECT().rollback(mockContainer, &data),
+					mockLogger.EXPECT().Fatalf(gomock.Any()),
+				)
+				mockLogger.EXPECT().Debug(gomock.Any()).AnyTimes()
+
+				assert.NotPanics(t, func() {
+					m.rollback(mockContainer, &data)
+				})
+			})
+		}
 	})
 
-	t.Run("RollbackError", func(t *testing.T) {
-		ctrl := gomock.NewController(t)
-		t.Cleanup(ctrl.Finish)
+	t.Run("RollbackErrorReleasesLock", func(t *testing.T) {
+		tests := []struct {
+			desc    string
+			execErr error
+		}{
+			{desc: "lock owned by this process is released"},
+			{desc: "release error does not stop the exit", execErr: errDB},
+		}
 
-		mockContainer, _ := container.NewMockContainer(t)
-		mockLogger := container.NewMockLogger(ctrl)
-		mockContainer.Logger = mockLogger
-		mockMigrator := NewMockmigrator(ctrl)
-		mockTx := container.NewMockOracleTx(ctrl)
-		m := oracleMigrator{migrator: mockMigrator}
+		for _, tc := range tests {
+			t.Run(tc.desc, func(t *testing.T) {
+				ctrl := gomock.NewController(t)
+				t.Cleanup(ctrl.Finish)
 
-		data := transactionData{MigrationNumber: 1, OracleTx: mockTx}
+				mockContainer, mocks := container.NewMockContainer(t)
+				mockLogger := container.NewMockLogger(ctrl)
+				mockContainer.Logger = mockLogger
+				mockMigrator := NewMockmigrator(ctrl)
+				mockTx := container.NewMockOracleTx(ctrl)
+				m := oracleMigrator{Oracle: mocks.Oracle, migrator: mockMigrator}
+				mockContainer.Oracle = mocks.Oracle
 
-		mockTx.EXPECT().Rollback().Return(sql.ErrConnDone)
-		mockLogger.EXPECT().Fatalf(gomock.Any(), gomock.Any())
-		mockMigrator.EXPECT().rollback(mockContainer, &data)
+				data := transactionData{MigrationNumber: 1, OracleTx: mockTx, OwnerID: "owner-1"}
 
-		m.rollback(mockContainer, &data)
+				mockTx.EXPECT().Rollback().Return(sql.ErrConnDone)
+				exec := mocks.Oracle.EXPECT().Exec(gomock.Any(), deleteOracleLock, lockKey, "owner-1")
+				if tc.execErr != nil {
+					exec.Return(tc.execErr)
+					mockLogger.EXPECT().Errorf(gomock.Any(), gomock.Any()).AnyTimes()
+				} else {
+					exec.Return(nil)
+				}
+
+				// Fatalf exits the process and skips defers, so the lock must be released before it runs.
+				gomock.InOrder(
+					mockMigrator.EXPECT().rollback(mockContainer, &data),
+					mockLogger.EXPECT().Fatalf(gomock.Any(), gomock.Any()),
+				)
+				mockLogger.EXPECT().Debug(gomock.Any()).AnyTimes()
+
+				assert.NotPanics(t, func() {
+					m.rollback(mockContainer, &data)
+				})
+			})
+		}
 	})
 }
 

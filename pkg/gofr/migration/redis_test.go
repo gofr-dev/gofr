@@ -489,6 +489,8 @@ func TestRedisMigrator_UnlockError(t *testing.T) {
 	testErr := errEval
 	mocks.Redis.EXPECT().Eval(gomock.Any(), gomock.Any(), []string{lockKey}, "owner-1").Return(goRedis.NewCmdResult(nil, testErr))
 	mockLogger.EXPECT().Errorf(gomock.Any(), gomock.Any()).AnyTimes()
+	// The old early return skipped this call, so the next datasource's lock was left to expire.
+	mockMigrator.EXPECT().unlock(c, "owner-1").Return(nil)
 
 	err := m.unlock(c, "owner-1")
 	assert.Equal(t, errLockReleaseFailed, err)
@@ -567,11 +569,13 @@ func TestRedisMigrator_Unlock_NotOwned(t *testing.T) {
 			c, mocks := container.NewMockContainer(t)
 			mockLogger := container.NewMockLogger(ctrl)
 			c.Logger = mockLogger
-			m := redisMigrator{Redis: mocks.Redis, migrator: NewMockmigrator(ctrl)}
+			mockMigrator := NewMockmigrator(ctrl)
+			m := redisMigrator{Redis: mocks.Redis, migrator: mockMigrator}
 
 			mocks.Redis.EXPECT().Eval(gomock.Any(), gomock.Any(), []string{lockKey}, "owner-1").
 				Return(goRedis.NewCmdResult(tc.result, nil))
 			mockLogger.EXPECT().Errorf("failed to release Redis lock: lock was already released or stolen")
+			mockMigrator.EXPECT().unlock(c, "owner-1").Return(nil)
 
 			err := m.unlock(c, "owner-1")
 

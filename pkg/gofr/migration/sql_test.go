@@ -957,6 +957,8 @@ func TestSQLMigrator_UnlockError(t *testing.T) {
 		WithArgs("gofr_migrations_lock", "owner-1").WillReturnError(testErr)
 
 	mockLogger.EXPECT().Errorf(gomock.Any(), gomock.Any()).Times(1)
+	// The old early return skipped this call, so the next datasource's lock was left to expire.
+	mockMigrator.EXPECT().unlock(mockContainer, "owner-1").Return(nil)
 
 	err := m.unlock(mockContainer, "owner-1")
 	assert.Equal(t, errLockReleaseFailed, err)
@@ -1170,6 +1172,7 @@ func TestSQLMigrator_Unlock_Errors(t *testing.T) {
 			mocks.SQL.ExpectDialect().WillReturnString(tc.dialect)
 			mocks.SQL.ExpectExec(tc.deleteQuery).WithArgs(lockKey, "owner-1").WillReturnResult(tc.result)
 			mockLogger.EXPECT().Errorf(tc.expLog, tc.expLogArgs...)
+			mockMigrator.EXPECT().unlock(mockContainer, "owner-1").Return(nil)
 
 			err := m.unlock(mockContainer, "owner-1")
 

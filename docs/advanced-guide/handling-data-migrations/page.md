@@ -232,7 +232,12 @@ When running multiple instances of your application (e.g., in Kubernetes or Dock
 - Lock TTL: 15 seconds
 - Heartbeat: Refreshes every 5 seconds for long migrations
 
-For SQL, Redis, and MongoDB, when a migration fails, the lock is released before the application exits, so the next start does not wait for it to expire. Only a lock this instance owns is released.
+**Oracle:**
+- Uses a dedicated `gofr_migration_locks` table
+- Lock TTL: 15 seconds
+- Heartbeat: Refreshes every 5 seconds for long migrations
+
+For SQL, Redis, MongoDB, and Oracle, when a migration fails, the lock is released before the application exits, so the next start does not wait for it to expire. Only a lock this instance owns is released.
 
 **Retry Behavior:**
 - Max retries: Indefinite (pods wait until migration is complete)
