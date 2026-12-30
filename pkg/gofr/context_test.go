@@ -3,6 +3,7 @@ package gofr
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -985,4 +986,29 @@ func BenchmarkContext_Infof(b *testing.B) {
 			ctx.Infof("hello %s", "world")
 		}
 	})
+}
+
+func TestContext_Bind_LogsQueryBoundFormField(t *testing.T) {
+	// The warning is logged once per route in a process, so each run needs its own route.
+	path := "/wiring/" + rand.Text()
+
+	logs := testutil.StdoutOutputForFunc(func() {
+		c := &container.Container{Logger: logging.NewMockLogger(logging.DEBUG)}
+		router := mux.NewRouter()
+		router.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			var got struct {
+				Value string `form:"queryOnlyField"`
+			}
+
+			assert.NoError(t, newHTTPContext(w, r, c).Bind(&got))
+			assert.Equal(t, "a", got.Value)
+		})
+
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path+"?queryOnlyField=a", http.NoBody)
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+		router.ServeHTTP(httptest.NewRecorder(), r)
+	})
+
+	assert.Contains(t, logs, "was bound from the URL query on POST "+path)
 }

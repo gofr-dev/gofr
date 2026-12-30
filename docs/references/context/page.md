@@ -98,6 +98,9 @@ a request that looks correct can bind nothing.
   ```
 
   - The `form` tag is used to bind non-file fields.
+  - **Deprecated:** for `application/x-www-form-urlencoded`, a field missing from the body is still bound from the URL
+    query, and GoFr logs a warning once per route and field. A future major release will bind only the body, so send
+    form fields in the request body and read query parameters with `ctx.Param`.
   - The `file` tag is used to bind file fields. If the tag is not present, the field name is used as the key.
   - Uploads larger than 32 MB are written to temporary files on disk. GoFr removes them when the handler returns, so
     a `*multipart.FileHeader` must be opened and read inside the handler, not in a goroutine that outlives it.
