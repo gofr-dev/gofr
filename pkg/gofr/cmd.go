@@ -3,6 +3,7 @@ package gofr
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	cmd2 "gofr.dev/pkg/gofr/cmd"
@@ -16,10 +17,11 @@ type cmd struct {
 }
 
 type route struct {
-	pattern     string
-	handler     Handler
-	description string
-	help        string
+	pattern      string
+	handler      Handler
+	description  string
+	help         string
+	valueOptions []string
 }
 
 // Options is a function type used to configure a route in the command handler.
@@ -46,9 +48,9 @@ func (cmd *cmd) Run(c *container.Container) bool {
 		return false
 	}
 
-	r := cmd.handler(subCommand)
+	r, routeArgs := cmd.handler(args)
 	responder := &cmd2.Responder{}
-	ctx := newCMDContext(responder, cmd2.NewRequest(args), c, cmd.out)
+	ctx := newCMDContext(responder, cmd2.NewRequest(routeArgs), c, cmd.out)
 
 	commandForError := getCommandForError(subCommand, firstArg)
 
@@ -94,6 +96,50 @@ func parseArgs(args []string) (subCommand string, showHelp bool, firstArg string
 	return subCommand, showHelp, firstArg
 }
 
+// joinOptionValues turns "--name Alice" into "--name=Alice" for each option named in valueOptions,
+// so cmd.NewRequest reads Alice as the value of name and parseArgs does not treat it as part of the command.
+func joinOptionValues(args, valueOptions []string) []string {
+	if len(valueOptions) == 0 {
+		return args
+	}
+
+	joined := make([]string, 0, len(args))
+
+	for i := 0; i < len(args); i++ {
+		if takesValue(args[i], valueOptions) {
+			if next := nextArg(args, i); next < len(args) && args[next][0] != '-' {
+				joined = append(joined, args[i]+"="+args[next])
+				i = next
+
+				continue
+			}
+		}
+
+		joined = append(joined, args[i])
+	}
+
+	return joined
+}
+
+func takesValue(arg string, valueOptions []string) bool {
+	if arg == "" || arg[0] != '-' || arg == helpFlagShort || arg == helpFlagLong {
+		return false
+	}
+
+	name := strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-")
+
+	return !strings.Contains(name, "=") && slices.Contains(valueOptions, name)
+}
+
+func nextArg(args []string, i int) int {
+	next := i + 1
+	for next < len(args) && args[next] == "" {
+		next++
+	}
+
+	return next
+}
+
 // getCommandForError returns the command string to use in error messages.
 func getCommandForError(subCommand, firstArg string) string {
 	commandForError := strings.TrimSpace(subCommand)
@@ -124,19 +170,21 @@ func (cmd *cmd) noCommandResponse(r *route, ctx *Context, subCommand string) boo
 	return false
 }
 
-func (cmd *cmd) handler(path string) *route {
-	// Trim leading dashes
-	path = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(path, "--"), "-"))
-
-	// Iterate over the routes to find a matching handler
+// handler returns the first route matching the command, along with args rewritten for that route's value options.
+func (cmd *cmd) handler(args []string) (matched *route, routeArgs []string) {
 	for _, r := range cmd.routes {
+		joined := joinOptionValues(args, r.valueOptions)
+		subCommand, _, _ := parseArgs(joined)
+
+		// Trim leading dashes
+		path := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(subCommand, "--"), "-"))
+
 		if strings.HasPrefix(path, r.pattern) {
-			return &r
+			return &r, joined
 		}
 	}
 
-	// Return nil if no handler matches
-	return nil
+	return nil, args
 }
 
 // AddDescription adds the description text for a specified subcommand.
@@ -151,6 +199,14 @@ func AddDescription(descString string) Options {
 func AddHelp(helperString string) Options {
 	return func(r *route) {
 		r.help = helperString
+	}
+}
+
+// AddValueOptions declares options of the subcommand that take the next argument as their value,
+// so "greet --name Alice" sets name to "Alice". Options that are not declared stay flags set to "true".
+func AddValueOptions(names ...string) Options {
+	return func(r *route) {
+		r.valueOptions = append(r.valueOptions, names...)
 	}
 }
 
