@@ -61,6 +61,8 @@ type OperationObservability struct {
 	Logger    datasource.Logger
 	Metrics   StorageMetrics
 	Operation string
+	// Location is recorded as the bucket label, so it must name the store (such as its
+	// bucket), never a single file: each new value adds new metric series.
 	Location  string
 	Provider  string
 	StartTime time.Time
@@ -93,6 +95,7 @@ func ObserveOperation(params *OperationObservability) {
 			"type", params.Operation,
 			"status", cleanString(params.Status),
 			"provider", params.Provider,
+			"bucket", params.Location,
 		)
 	}
 }

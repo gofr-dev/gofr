@@ -1704,3 +1704,25 @@ func TestCommonFileSystem_CreateWithOptions_ProviderWithoutMetadata(t *testing.T
 		})
 	}
 }
+
+func TestCommonFileSystem_RecordsBucketLabel(t *testing.T) {
+	mockProvider := NewMockStorageProvider(gomock.NewController(t))
+	mockProvider.EXPECT().NewWriter(gomock.Any(), "dir/a.txt").Return(&bufWriteCloser{})
+
+	metrics := &recordingMetrics{}
+	fs := &CommonFileSystem{Provider: mockProvider, Location: "my-bucket", Metrics: metrics}
+
+	f, err := fs.Create("dir/a.txt")
+	require.NoError(t, err)
+
+	_, err = f.Write([]byte("abc"))
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	require.Len(t, metrics.labels, 3) // CREATE, WRITE and CLOSE
+
+	for _, labels := range metrics.labels {
+		require.Len(t, labels, 8)
+		assert.Equal(t, []string{"bucket", "my-bucket"}, labels[6:], "labels: %v", labels)
+	}
+}

@@ -131,6 +131,7 @@ func TestGCSFileSystem_Observe_ProviderName(t *testing.T) {
 		"type", gomock.Any(),
 		"status", gomock.Any(),
 		"provider", "GCS",
+		"bucket", "test-bucket",
 	)
 
 	mockLogger.EXPECT().Debug(gomock.Any()).Do(func(log any) {
