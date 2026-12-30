@@ -306,11 +306,18 @@ func TestClient_HealthCheck(t *testing.T) {
 	assert.Equal(t, int32(1), atomic.LoadInt32(&count))
 }
 
-func TestRedactBaseURL(t *testing.T) {
-	assert.Equal(t, "https://llm.internal/v1", redactBaseURL("https://user:secret@llm.internal/v1"))
-	assert.Equal(t, "https://llm.internal/v1", redactBaseURL("https://llm.internal/v1?api_key=secret"))
-	assert.Equal(t, "https://api.openai.com/v1", redactBaseURL("https://api.openai.com/v1"))
-	assert.Equal(t, "", redactBaseURL(""))
+func TestProbeRedactsBaseURL(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://user:secret@llm.internal/v1":      "https://REDACTED@llm.internal/v1",
+		"https://llm.internal/v1?api_key=token123": "https://llm.internal/v1?REDACTED",
+		"https://api.openai.com/v1":                "https://api.openai.com/v1",
+		"":                                         "",
+		"http://user:s3 cret@host/v1":              "REDACTED@host/v1",
+		"host/v1?key=s3cret":                       "host/v1?REDACTED",
+	} {
+		c := &Client{baseURL: raw}
+		assert.Equal(t, want, c.probe(t.Context()).Details["base_url"], raw)
+	}
 }
 
 func TestClient_HealthCheck_Down(t *testing.T) {
