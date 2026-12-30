@@ -141,6 +141,8 @@ func (c *Client) Connect() {
 		return
 	}
 
+	c.warnIgnoredGenericKey()
+
 	if c.MaxConcurrentRequests > 0 {
 		c.sem = make(chan struct{}, c.MaxConcurrentRequests)
 	}
@@ -173,12 +175,52 @@ func (c *Client) resolve() {
 		return
 	}
 
-	// Prefer the generic LLM_API_KEY (consistent with LLM_PROVIDER/LLM_MODEL) and fall back to the
-	// provider-specific key (OPENAI_API_KEY, GROQ_API_KEY, ...) so existing conventions still work.
-	c.apiKey = c.lookupKey(envAPIKey)
+	c.resolveAPIKey(def, ok)
+}
+
+// resolveAPIKey prefers the generic LLM_API_KEY (consistent with LLM_PROVIDER/LLM_MODEL) when it
+// belongs to this client's provider, and falls back to the provider-specific key (OPENAI_API_KEY,
+// GROQ_API_KEY, ...) so existing conventions still work. A client of another provider never gets
+// the generic key, so one provider's key is not sent to another provider.
+func (c *Client) resolveAPIKey(def providerDefault, ok bool) {
+	if c.usesGenericKey() {
+		c.apiKey = c.lookupKey(envAPIKey)
+	}
+
 	if c.apiKey == "" && ok {
 		c.apiKey = c.lookupKey(def.envVar)
 	}
+}
+
+// usesGenericKey reports whether LLM_API_KEY applies to this client: LLM_PROVIDER is unset, or names
+// this client's provider.
+func (c *Client) usesGenericKey() bool {
+	p := c.lookupKey(envProvider)
+
+	return p == "" || p == string(c.Provider)
+}
+
+// warnIgnoredGenericKey logs that LLM_API_KEY is set but not sent by this client because LLM_PROVIDER
+// names another provider, and where its key comes from instead. It never logs a key.
+func (c *Client) warnIgnoredGenericKey() {
+	if c.usesGenericKey() || c.lookupKey(envAPIKey) == "" {
+		return
+	}
+
+	logger, ok := c.logger.(interface {
+		Warnf(format string, args ...any)
+	})
+	if !ok {
+		return
+	}
+
+	source := "this provider has no key variable of its own, so requests are sent without a key"
+	if def, known := providerDefaults(c.Provider); known {
+		source = "its key is read from " + def.envVar
+	}
+
+	logger.Warnf("%s is not used for LLM provider %q (model %q) because %s is %q; %s",
+		envAPIKey, c.Provider, c.Model, envProvider, c.lookupKey(envProvider), source)
 }
 
 // lookupKey reads a key through the injected config only. GoFr's config is env-backed, so this
