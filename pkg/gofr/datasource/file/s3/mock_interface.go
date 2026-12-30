@@ -19,6 +19,8 @@ import (
 )
 
 // MockLogger is a mock of Logger interface.
+//
+// Deprecated: kept so code written against earlier releases still compiles; the S3 package no longer uses it.
 type MockLogger struct {
 	ctrl     *gomock.Controller
 	recorder *MockLoggerMockRecorder
@@ -26,11 +28,15 @@ type MockLogger struct {
 }
 
 // MockLoggerMockRecorder is the mock recorder for MockLogger.
+//
+// Deprecated: see MockLogger.
 type MockLoggerMockRecorder struct {
 	mock *MockLogger
 }
 
 // NewMockLogger creates a new mock instance.
+//
+// Deprecated: see MockLogger.
 func NewMockLogger(ctrl *gomock.Controller) *MockLogger {
 	mock := &MockLogger{ctrl: ctrl}
 	mock.recorder = &MockLoggerMockRecorder{mock}
@@ -127,6 +133,8 @@ func (mr *MockLoggerMockRecorder) Warnf(pattern any, args ...any) *gomock.Call {
 }
 
 // Mocks3Client is a mock of s3Client interface.
+//
+// Deprecated: kept so code written against earlier releases still compiles; the S3 package no longer uses it.
 type Mocks3Client struct {
 	ctrl     *gomock.Controller
 	recorder *Mocks3ClientMockRecorder
@@ -134,11 +142,15 @@ type Mocks3Client struct {
 }
 
 // Mocks3ClientMockRecorder is the mock recorder for Mocks3Client.
+//
+// Deprecated: see Mocks3Client.
 type Mocks3ClientMockRecorder struct {
 	mock *Mocks3Client
 }
 
 // NewMocks3Client creates a new mock instance.
+//
+// Deprecated: see Mocks3Client.
 func NewMocks3Client(ctrl *gomock.Controller) *Mocks3Client {
 	mock := &Mocks3Client{ctrl: ctrl}
 	mock.recorder = &Mocks3ClientMockRecorder{mock}
@@ -271,6 +283,8 @@ func (mr *Mocks3ClientMockRecorder) PutObject(ctx, params any, optFns ...any) *g
 }
 
 // Mocks3Presigner is a mock of s3Presigner interface.
+//
+// Deprecated: kept so code written against earlier releases still compiles; the S3 package no longer uses it.
 type Mocks3Presigner struct {
 	ctrl     *gomock.Controller
 	recorder *Mocks3PresignerMockRecorder
@@ -278,11 +292,15 @@ type Mocks3Presigner struct {
 }
 
 // Mocks3PresignerMockRecorder is the mock recorder for Mocks3Presigner.
+//
+// Deprecated: see Mocks3Presigner.
 type Mocks3PresignerMockRecorder struct {
 	mock *Mocks3Presigner
 }
 
 // NewMocks3Presigner creates a new mock instance.
+//
+// Deprecated: see Mocks3Presigner.
 func NewMocks3Presigner(ctrl *gomock.Controller) *Mocks3Presigner {
 	mock := &Mocks3Presigner{ctrl: ctrl}
 	mock.recorder = &Mocks3PresignerMockRecorder{mock}
@@ -315,6 +333,8 @@ func (mr *Mocks3PresignerMockRecorder) PresignGetObject(ctx, params any, optFns 
 }
 
 // MockMetrics is a mock of Metrics interface.
+//
+// Deprecated: kept so code written against earlier releases still compiles; the S3 package no longer uses it.
 type MockMetrics struct {
 	ctrl     *gomock.Controller
 	recorder *MockMetricsMockRecorder
@@ -322,11 +342,15 @@ type MockMetrics struct {
 }
 
 // MockMetricsMockRecorder is the mock recorder for MockMetrics.
+//
+// Deprecated: see MockMetrics.
 type MockMetricsMockRecorder struct {
 	mock *MockMetrics
 }
 
 // NewMockMetrics creates a new mock instance.
+//
+// Deprecated: see MockMetrics.
 func NewMockMetrics(ctrl *gomock.Controller) *MockMetrics {
 	mock := &MockMetrics{ctrl: ctrl}
 	mock.recorder = &MockMetricsMockRecorder{mock}
