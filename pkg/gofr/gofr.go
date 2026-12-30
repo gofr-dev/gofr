@@ -111,8 +111,8 @@ type App struct {
 
 // exitCodeFailure is the status the process reports when a run failed: startup was abandoned (a
 // failed OnStart hook, an unclaimable MCP port, or an MCP_PORT that could never be served), or a
-// CMD app's subcommand failed (its handler returned an error, or the subcommand was missing or
-// unknown).
+// CMD app's subcommand failed (its handler returned an error that does not choose another code, or
+// the subcommand was missing or unknown).
 //
 // It matters because whatever started the process reads it and nothing else. Under restartPolicy:
 // OnFailure, or in a Job, a service that refused to start and exited 0 is recorded as having

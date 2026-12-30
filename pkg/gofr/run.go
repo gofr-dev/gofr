@@ -23,12 +23,12 @@ const telemetryFlushTimeout = 10 * time.Second
 // The flush is bounded by telemetryFlushTimeout so an unreachable collector
 // cannot hang the invocation.
 //
-// If the command failed, runCMD then exits the process with exitCodeFailure,
+// If the command failed, runCMD then exits the process with the code cmd.Run returned,
 // after the flush and after the logger is closed. Because that is os.Exit, functions
 // deferred in the application's main() do not run on the failure path; cleanup that
 // must happen either way should not rely on a defer in main().
 func (a *App) runCMD() {
-	failed := a.cmd.Run(a.container)
+	code := a.cmd.Run(a.container)
 
 	a.flushCMDTelemetry()
 
@@ -36,8 +36,8 @@ func (a *App) runCMD() {
 		closer.Close()
 	}
 
-	if failed {
-		a.exitProcess(exitCodeFailure)
+	if code != 0 {
+		a.exitProcess(code)
 	}
 }
 

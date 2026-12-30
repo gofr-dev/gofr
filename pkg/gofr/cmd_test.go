@@ -352,9 +352,9 @@ func Test_Run_handler_help(t *testing.T) {
 	assert.Equal(t, "this a helper string for hello sub command\n", out)
 }
 
-// Test_Run_ReturnsErroredTrueOnHandlerError asserts cmd.Run reports failure when the
-// handler returns an error, which is what App.runCMD uses to set a non-zero exit code.
-func Test_Run_ReturnsErroredTrueOnHandlerError(t *testing.T) {
+// Test_Run_ReturnsFailureCodeOnHandlerError asserts cmd.Run returns 1 when the handler
+// returns an error, which App.runCMD then exits the process with.
+func Test_Run_ReturnsFailureCodeOnHandlerError(t *testing.T) {
 	os.Args = []string{"", "fail"}
 
 	c := cmd{}
@@ -362,18 +362,17 @@ func Test_Run_ReturnsErroredTrueOnHandlerError(t *testing.T) {
 		return nil, errTest
 	})
 
-	var failed bool
+	var code int
 
 	_ = testutil.StderrOutputForFunc(func() {
-		failed = c.Run(container.NewContainer(config.NewEnvFile("", logging.NewMockLogger(logging.DEBUG))))
+		code = c.Run(container.NewContainer(config.NewEnvFile("", logging.NewMockLogger(logging.DEBUG))))
 	})
 
-	assert.True(t, failed, "cmd.Run should report failure when the handler returns an error")
+	assert.Equal(t, 1, code, "exit code when the handler returns an error")
 }
 
-// Test_Run_ReturnsErroredFalseOnSuccess asserts cmd.Run reports success when the
-// handler returns no error.
-func Test_Run_ReturnsErroredFalseOnSuccess(t *testing.T) {
+// Test_Run_ReturnsZeroOnSuccess asserts cmd.Run returns 0 when the handler returns no error.
+func Test_Run_ReturnsZeroOnSuccess(t *testing.T) {
 	os.Args = []string{"", "ok"}
 
 	c := cmd{}
@@ -381,18 +380,18 @@ func Test_Run_ReturnsErroredFalseOnSuccess(t *testing.T) {
 		return "done", nil
 	})
 
-	var failed bool
+	var code int
 
 	_ = testutil.StdoutOutputForFunc(func() {
-		failed = c.Run(container.NewContainer(config.NewEnvFile("", logging.NewMockLogger(logging.DEBUG))))
+		code = c.Run(container.NewContainer(config.NewEnvFile("", logging.NewMockLogger(logging.DEBUG))))
 	})
 
-	assert.False(t, failed, "cmd.Run should report success when the handler returns no error")
+	assert.Equal(t, 0, code, "exit code when the handler returns no error")
 }
 
-// Test_Run_ReturnsErroredTrueOnUnknownCommand asserts cmd.Run reports failure when the
+// Test_Run_ReturnsFailureCodeOnUnknownCommand asserts cmd.Run returns 1 when the
 // requested subcommand does not exist.
-func Test_Run_ReturnsErroredTrueOnUnknownCommand(t *testing.T) {
+func Test_Run_ReturnsFailureCodeOnUnknownCommand(t *testing.T) {
 	os.Args = []string{"", "does-not-exist"}
 
 	c := cmd{}
@@ -400,11 +399,11 @@ func Test_Run_ReturnsErroredTrueOnUnknownCommand(t *testing.T) {
 		return "done", nil
 	})
 
-	var failed bool
+	var code int
 
 	_ = testutil.StderrOutputForFunc(func() {
-		failed = c.Run(container.NewContainer(config.NewEnvFile("", logging.NewMockLogger(logging.DEBUG))))
+		code = c.Run(container.NewContainer(config.NewEnvFile("", logging.NewMockLogger(logging.DEBUG))))
 	})
 
-	assert.True(t, failed, "cmd.Run should report failure for an unknown command")
+	assert.Equal(t, 1, code, "exit code for an unknown command")
 }
