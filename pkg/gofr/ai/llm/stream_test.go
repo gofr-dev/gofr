@@ -363,3 +363,79 @@ func TestClient_Stream_CRLFLines(t *testing.T) {
 	assert.Equal(t, "hi", v)
 	require.NoError(t, s.Err())
 }
+
+// streamFor serves body verbatim with a 200 and returns the stream over it.
+func streamFor(t *testing.T, body string) ai.Streamer {
+	t.Helper()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+
+	c := testClient(t, OpenAI, srv.URL)
+
+	s, err := c.Stream(t.Context(), []ai.Message{{Role: ai.RoleUser, Content: "x"}})
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = s.Close() })
+
+	return s
+}
+
+func TestClient_Stream_EOFWithoutDoneIsError(t *testing.T) {
+	s := streamFor(t, "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n")
+
+	v, ok := s.Next()
+	require.True(t, ok)
+	assert.Equal(t, "Hi", v)
+
+	_, ok = s.Next()
+	assert.False(t, ok)
+	require.ErrorIs(t, s.Err(), errStreamIncomplete)
+}
+
+func TestClient_Stream_JSONErrorBodyWith200IsError(t *testing.T) {
+	s := streamFor(t, `{"error":{"message":"bad"}}`)
+
+	_, ok := s.Next()
+	assert.False(t, ok)
+	require.ErrorIs(t, s.Err(), errStreamIncomplete)
+}
+
+func TestClient_Stream_EmptyBodyIsError(t *testing.T) {
+	s := streamFor(t, "")
+
+	_, ok := s.Next()
+	assert.False(t, ok)
+	require.ErrorIs(t, s.Err(), errStreamIncomplete)
+}
+
+// Guard against over-correcting: gateways that end with a finish_reason but omit [DONE] are complete.
+func TestClient_Stream_FinishReasonWithoutDoneIsComplete(t *testing.T) {
+	s := streamFor(t, "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n"+
+		"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+
+	v, ok := s.Next()
+	require.True(t, ok)
+	assert.Equal(t, "Hi", v)
+
+	_, ok = s.Next()
+	assert.False(t, ok)
+	require.NoError(t, s.Err())
+}
+
+func TestClient_Stream_FinishThenUsageChunkWithoutDone(t *testing.T) {
+	s := streamFor(t, "data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n"+
+		"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"+
+		"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\n")
+
+	for {
+		if _, ok := s.Next(); !ok {
+			break
+		}
+	}
+
+	require.NoError(t, s.Err())
+	assert.Equal(t, ai.Usage{PromptTokens: 5, CompletionTokens: 2}, s.(interface{ Usage() ai.Usage }).Usage())
+}

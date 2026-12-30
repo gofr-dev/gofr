@@ -157,6 +157,10 @@ if tc, ok := stream.(ai.ToolCallStreamer); ok {
 }
 ```
 
+After draining, check `stream.Err()`. It is non-nil if the connection ended before the provider marked
+the answer complete (no `[DONE]` and no `finish_reason`), including a 200 response that is not an event
+stream. Content already returned may then be a partial answer.
+
 ## Embeddings
 
 Embeddings turn text into vectors — the primitive behind semantic search and agent memory: embed text
@@ -249,6 +253,10 @@ never appears in a log, error, span or health detail.
 
 The model registers as a datasource, so its reachability is reported on the health endpoint
 alongside your databases.
+
+An unknown `LLM_PROVIDER` with no `LLM_BASE_URL` logs an error at startup, every call returns
+`llm: unknown provider and no BaseURL set: "<name>"`, and health is DOWN with that error under
+`details.error`.
 
 ## Configuration
 

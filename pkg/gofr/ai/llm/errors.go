@@ -9,6 +9,7 @@ var (
 	errEncodeRequest    = errors.New("llm: failed to encode request")
 	errDecodeResponse   = errors.New("llm: failed to decode response")
 	errStreamRead       = errors.New("llm: stream read failed")
+	errStreamIncomplete = errors.New("llm: stream ended before completion")
 	errProvider         = errors.New("llm: provider returned an error")
 	errUnknownProvider  = errors.New("llm: unknown provider and no BaseURL set")
 )
