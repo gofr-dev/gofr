@@ -225,9 +225,16 @@ func (c *Client) sendOperationStats(start time.Time, methodType, method string, 
 		span.SetAttributes(attribute.Int64(fmt.Sprintf("natskv.%v.duration(μs)", method), duration.Microseconds()))
 	}
 
-	c.metrics.RecordHistogram(context.Background(), "app_nats_kv_stats", float64(duration.Milliseconds()),
+	c.metrics.RecordHistogram(context.Background(), "app_nats_kv_stats", durationMS(duration),
 		"bucket", c.configs.Bucket,
 		"operation", methodType)
+}
+
+const microsPerMilli = 1000.0
+
+// durationMS converts d to fractional milliseconds, so sub-millisecond calls are not recorded as 0.
+func durationMS(d time.Duration) float64 {
+	return float64(d.Microseconds()) / microsPerMilli
 }
 
 func (c *Client) addTrace(ctx context.Context, method, key string) trace.Span {

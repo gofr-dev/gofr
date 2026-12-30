@@ -9,6 +9,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/assert"
@@ -699,4 +700,48 @@ func Test_LogPrettyPrint(t *testing.T) {
 			assert.Contains(t, buf.String(), fmt.Sprintf("%dμs", tc.log.Duration))
 		})
 	}
+}
+
+func Test_durationMS(t *testing.T) {
+	tests := []struct {
+		d    time.Duration
+		want float64
+	}{
+		{300 * time.Microsecond, 0.3},
+		{1500 * time.Microsecond, 1.5},
+		{2 * time.Second, 2000},
+		{0, 0},
+	}
+
+	for _, tc := range tests {
+		assert.InDelta(t, tc.want, durationMS(tc.d), 1e-9, tc.d.String())
+	}
+}
+
+func Test_sendOperationStats_SubMillisecond(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockLogger := NewMockLogger(ctrl)
+	mockMetrics := NewMockMetrics(ctrl)
+	configs := &Configs{Bucket: "test_bucket"}
+
+	mockLogger.EXPECT().Debug(gomock.Any())
+
+	// Elapsed time is at least 300µs, so a fractional-millisecond value must be recorded.
+	// The loose upper bound keeps the test deterministic under scheduling delays.
+	mockMetrics.EXPECT().RecordHistogram(
+		gomock.Any(),
+		"app_nats_kv_stats",
+		gomock.Cond(func(v any) bool {
+			f, ok := v.(float64)
+			return ok && f >= 0.3 && f < 1000
+		}),
+		"bucket", configs.Bucket,
+		"operation", "GET",
+	)
+
+	c := Client{logger: mockLogger, metrics: mockMetrics, configs: configs}
+
+	c.sendOperationStats(time.Now().Add(-300*time.Microsecond), "GET", "get", nil, "k")
 }
