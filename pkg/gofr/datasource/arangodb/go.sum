@@ -1,5 +1,5 @@
-github.com/arangodb/go-driver/v2 v2.4.2 h1:hjYk5HTxSXodrOHuGIKP6pdNCOpsiw3byUYcWDIbVlg=
-github.com/arangodb/go-driver/v2 v2.4.2/go.mod h1:hS7n7cobpQnGl7t5Y1C2nUY8s0qnViAbzeIRFf0WhX4=
+github.com/arangodb/go-driver/v2 v2.5.0 h1:gxeyd7gsr1k3LuhEgT3avEKM0dBMsUFS/8mVCsKYL2M=
+github.com/arangodb/go-driver/v2 v2.5.0/go.mod h1:pg/+g8/BwvtM0T/Avus42ORiSQd/EvFk9X7Dn0+u390=
 github.com/arangodb/go-velocypack v0.0.0-20200318135517-5af53c29c67e h1:Xg+hGrY2LcQBbxd0ZFdbGSyRKTYMZCfBbw/pMJFOk1g=
 github.com/arangodb/go-velocypack v0.0.0-20200318135517-5af53c29c67e/go.mod h1:mq7Shfa/CaixoDxiyAAc5jZ6CVBAyPaNQCGS7mkj4Ho=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
