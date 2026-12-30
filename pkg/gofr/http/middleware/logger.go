@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/trace"
+
+	"gofr.dev/pkg/gofr/internal/ownmw"
 )
 
 var errHijackNotSupported = errors.New("response writer does not support hijacking")
@@ -239,7 +241,7 @@ func Logging(probes LogProbes, logger logger) func(inner http.Handler) http.Hand
 	// supports. The per-request path then carries none of that branching.
 	sink := newLogSink(logger)
 
-	return func(inner http.Handler) http.Handler {
+	return ownmw.Mark(func(inner http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			srw := pool.Get().(*StatusResponseWriter)
 			srw.ResponseWriter = w
@@ -292,7 +294,7 @@ func Logging(probes LogProbes, logger logger) func(inner http.Handler) http.Hand
 
 			inner.ServeHTTP(srw, r)
 		})
-	}
+	})
 }
 
 func handleRequestLog(srw *StatusResponseWriter, r *http.Request, start time.Time,

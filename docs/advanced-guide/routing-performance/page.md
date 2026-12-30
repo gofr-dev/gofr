@@ -46,8 +46,9 @@ Two further caveats worth setting expectations against:
   route count grows.
 - **The trie also allocates less**, where it used to allocate more. On a 100-route table, per
   matched request: a static route costs 536 B / 8 allocations against the default matcher's
-  960 B / 12, and a parameterised route 1208 B / 11 against 1264 B / 13. The middleware chain is
-  composed once per route instead of per request, and an empty path-parameter map is no longer
+  960 B / 12, and a parameterised route 1208 B / 11 against 1264 B / 13. The trie composes the middleware
+  chain once per route. The default matcher does so only when all middleware is GoFr's own, which narrows
+  the gap; these figures were measured without that reuse. An empty path-parameter map is no longer
   stored. This applies to routes registered through the framework (`app.GET`, `app.POST`, ...).
 
 ## What stays the same
