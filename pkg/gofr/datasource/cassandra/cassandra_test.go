@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/mock/gomock"
 )
 
@@ -201,51 +203,82 @@ func Test_Query(t *testing.T) {
 	}
 }
 
-func TestExecWithCtxForwardsCancellation(t *testing.T) {
-	client, mocks := initTest(t)
-	client.tracer = nil
+func TestDriverCallsOutliveCaller(t *testing.T) {
+	traceID := trace.TraceID{1}
+	parent := trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, SpanID: trace.SpanID{1}})
 
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithTimeout(trace.ContextWithSpanContext(t.Context(), parent), time.Minute)
 	cancel()
 
-	mocks.mockSession.EXPECT().query("INSERT").Return(mocks.mockQuery)
-	mocks.mockQuery.EXPECT().execWithCtx(gomock.Any()).DoAndReturn(func(driverCtx context.Context) error {
-		return driverCtx.Err()
+	// The driver gets the caller's trace, but not its cancellation or deadline.
+	detached := gomock.Cond(func(driverCtx context.Context) bool {
+		_, hasDeadline := driverCtx.Deadline()
+
+		return driverCtx.Err() == nil && !hasDeadline && trace.SpanContextFromContext(driverCtx).TraceID() == traceID
 	})
 
-	require.ErrorIs(t, client.ExecWithCtx(ctx, "INSERT"), context.Canceled)
-}
+	var (
+		rows []int
+		id   int
+	)
 
-func TestQueryAndBatchForwardDeadline(t *testing.T) {
-	client, mocks := initTest(t)
-	deadline := time.Now().Add(time.Minute)
+	tests := []struct {
+		name string
+		call func(c *Client, m *mockDependencies, q *Mockquery, b *Mockbatch) error
+	}{
+		{"exec", func(c *Client, _ *mockDependencies, q *Mockquery, _ *Mockbatch) error {
+			q.EXPECT().execWithCtx(detached).Return(nil)
 
-	ctx, cancel := context.WithDeadline(t.Context(), deadline)
-	defer cancel()
+			return c.ExecWithCtx(ctx, "stmt")
+		}},
+		{"query", func(c *Client, m *mockDependencies, q *Mockquery, _ *Mockbatch) error {
+			q.EXPECT().withContext(detached).Return(m.mockQuery)
+			m.mockQuery.EXPECT().iter().Return(m.mockIter)
+			m.mockIter.EXPECT().numRows().Return(0)
+			m.mockIter.EXPECT().close().Return(nil)
 
-	hasDeadline := gomock.Cond(func(driverCtx context.Context) bool {
-		got, ok := driverCtx.Deadline()
+			return c.QueryWithCtx(ctx, &rows, "stmt")
+		}},
+		{"exec CAS", func(c *Client, m *mockDependencies, q *Mockquery, _ *Mockbatch) error {
+			q.EXPECT().withContext(detached).Return(m.mockQuery)
+			m.mockQuery.EXPECT().scanCAS(&id).Return(true, nil)
 
-		return ok && got.Equal(deadline)
-	})
+			_, err := c.ExecCASWithCtx(ctx, &id, "stmt")
 
-	q := NewMockquery(mocks.ctrl)
-	mocks.mockSession.EXPECT().query("SELECT").Return(q)
-	q.EXPECT().withContext(hasDeadline).Return(mocks.mockQuery)
-	mocks.mockQuery.EXPECT().iter().Return(mocks.mockIter)
-	mocks.mockIter.EXPECT().numRows().Return(0)
-	mocks.mockIter.EXPECT().close().Return(nil)
+			return err
+		}},
+		{"batch", func(c *Client, m *mockDependencies, _ *Mockquery, b *Mockbatch) error {
+			b.EXPECT().withContext(detached).Return(m.mockBatch)
+			m.mockSession.EXPECT().executeBatch(m.mockBatch).Return(nil)
 
-	var rows []int
+			return c.ExecuteBatchWithCtx(ctx, mockBatchName)
+		}},
+		{"batch CAS", func(c *Client, m *mockDependencies, _ *Mockquery, b *Mockbatch) error {
+			b.EXPECT().withContext(detached).Return(m.mockBatch)
+			m.mockSession.EXPECT().executeBatchCAS(m.mockBatch, &id).Return(true, nil)
 
-	require.NoError(t, client.QueryWithCtx(ctx, &rows, "SELECT"))
+			_, err := c.ExecuteBatchCASWithCtx(ctx, mockBatchName, &id)
 
-	b := NewMockbatch(mocks.ctrl)
-	client.cassandra.batches[mockBatchName] = b
-	b.EXPECT().withContext(hasDeadline).Return(mocks.mockBatch)
-	mocks.mockSession.EXPECT().executeBatch(mocks.mockBatch).Return(nil)
+			return err
+		}},
+	}
 
-	require.NoError(t, client.ExecuteBatchWithCtx(ctx, mockBatchName))
+	for _, tc := range tests {
+		for name, tracer := range map[string]trace.Tracer{"traced": noop.NewTracerProvider().Tracer(""), "no tracer": nil} {
+			t.Run(tc.name+" "+name, func(t *testing.T) {
+				client, mocks := initTest(t)
+				client.tracer = tracer
+
+				q := NewMockquery(mocks.ctrl)
+				b := NewMockbatch(mocks.ctrl)
+				client.cassandra.batches[mockBatchName] = b
+
+				mocks.mockSession.EXPECT().query("stmt").Return(q).MaxTimes(1)
+
+				require.NoError(t, tc.call(client, mocks, q, b))
+			})
+		}
+	}
 }
 
 func TestQueryAndBatchContexts(t *testing.T) {
