@@ -130,6 +130,58 @@ func TestClient_BuildRequest_StreamRequestsUsage(t *testing.T) {
 	assert.NotContains(t, string(plain), "stream_options")
 }
 
+func TestClient_InvalidParts_SendNothing(t *testing.T) {
+	const (
+		secretText = "part-contents-must-not-leak"
+		secretURL  = "https://example.com/private-link"
+		png        = "image/png"
+		pdf        = "application/pdf"
+	)
+
+	var count atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { count.Add(1) }))
+	defer srv.Close()
+
+	c := testClient(t, OpenAI, srv.URL)
+	data := []byte(secretText)
+
+	tests := []struct {
+		desc string
+		role string
+		part ai.Part
+		exp  error
+	}{
+		{"part on a system message", ai.RoleSystem, ai.Part{MediaType: png, Data: data}, errPartRole},
+		{"both data and URL", ai.RoleUser, ai.Part{MediaType: png, Data: data, URL: secretURL}, errPartSource},
+		{"neither data nor URL", ai.RoleUser, ai.Part{MediaType: png}, errPartSource},
+		{"PDF by URL", ai.RoleUser, ai.Part{MediaType: pdf, URL: secretURL}, errPartPDFURL},
+		{"unsupported media type", ai.RoleUser, ai.Part{MediaType: "audio/wav", Data: data}, errPartMediaType},
+		{"missing media type", ai.RoleUser, ai.Part{URL: secretURL}, errPartMediaType},
+		{"malformed media type", ai.RoleUser, ai.Part{MediaType: "image/", Data: data}, errPartMediaType},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			msgs := []ai.Message{
+				{Role: ai.RoleUser, Content: "hi"},
+				{Role: tc.role, Content: secretText, Parts: []ai.Part{tc.part}},
+			}
+
+			_, err := c.Chat(t.Context(), msgs)
+			require.ErrorIs(t, err, tc.exp)
+			assert.Contains(t, err.Error(), "message 1")
+			assert.NotContains(t, err.Error(), secretText)
+			assert.NotContains(t, err.Error(), secretURL)
+
+			_, err = c.Stream(t.Context(), msgs)
+			require.ErrorIs(t, err, tc.exp)
+
+			assert.Zero(t, count.Load(), "no request may be sent")
+		})
+	}
+}
+
 func TestClient_Chat_MissingUsage(t *testing.T) {
 	srv := chatServer(t, http.StatusOK, `{"choices":[{"message":{"content":"ok"}}]}`)
 

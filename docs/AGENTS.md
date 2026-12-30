@@ -68,7 +68,8 @@ Rules to keep in your head so you don't have to re-fetch on every change:
    `GROQ_API_KEY`, ...).
 3. **Call the model through `c.LLM()`**: `Generate`, `Chat`, `Stream`, `Embed`. It is already traced and metered. Extra
    models: `app.AddLLM(m, gofr.WithName("fast"))`, used as `c.LLM("fast")`. Not every provider supports every method;
-   handle `ai.ErrEmbedNotSupported` / `ai.ErrStreamNotSupported` as ordinary errors.
+   handle `ai.ErrEmbedNotSupported` / `ai.ErrStreamNotSupported` as ordinary errors. Send images (bytes or URL) and PDFs
+   (bytes only) as `Parts` of a user `ai.Message`, never as text in `Content`.
 4. **Stream tokens** by returning `response.Stream{Source: stream}` from the handler
    (`gofr.dev/pkg/gofr/http/response`).
 5. **Expose handlers to agents with `app.EnableMCP()`.** It serves the *read-only* handlers (`GET`, `HEAD`, `OPTIONS`,

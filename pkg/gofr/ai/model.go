@@ -143,6 +143,22 @@ type Message struct {
 	Content    string
 	ToolCalls  []ToolCall
 	ToolCallID string
+	// Parts are images or documents sent after Content. Only a user message may have them.
+	Parts []Part
+}
+
+// Part is an image or document attached to a Message. Set exactly one of Data and URL. A Model that
+// cannot send a part must return an error rather than drop it. Parts are prompt content, so they must
+// not appear in logs, spans or errors.
+type Part struct {
+	// MediaType is the MIME type, such as "image/png" or "application/pdf". It is always required.
+	MediaType string
+	// Data is the raw content, not base64.
+	Data []byte
+	// URL is where the provider can download the content.
+	URL string
+	// Name is an optional file name.
+	Name string
 }
 
 // ToolCall is a model's request to invoke a named tool with JSON arguments.
