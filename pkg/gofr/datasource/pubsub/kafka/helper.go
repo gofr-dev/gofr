@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"strings"
 	"time"
 
 	"github.com/segmentio/kafka-go"
@@ -185,27 +187,14 @@ func (k *kafkaClient) ensureConnected(ctx context.Context) bool {
 // caller MUST hold connMu for writing. It deliberately does not touch the
 // writer or reader map — those keep their own connections.
 func (k *kafkaClient) reconnectAdminLocked(ctx context.Context) error {
-	dialer := k.dialer
-	if dialer == nil {
-		d, err := setupDialer(&k.config)
-		if err != nil {
-			return err
-		}
-
-		dialer = d
-	}
-
-	conns, err := connectToBrokers(ctx, k.config.Brokers, dialer, k.logger)
+	conn, err := k.connect(ctx, k.dialer)
 	if err != nil {
 		return err
 	}
 
 	old := k.conn
-	k.conn = &multiConn{
-		conns:  conns,
-		dialer: dialer,
-	}
-	k.dialer = dialer
+	k.conn = conn
+	k.dialer = conn.dialer
 
 	// Safe to close while holding the write lock: no other goroutine can
 	// be using the old multiConn because admin entry points all take
@@ -217,13 +206,194 @@ func (k *kafkaClient) reconnectAdminLocked(ctx context.Context) error {
 	return nil
 }
 
-func setupDialer(conf *Config) (*kafka.Dialer, error) {
-	dialer := &kafka.Dialer{
+// connect reuses known, the dialer that connected before, or chooses one if
+// there is none. A client that reached the broker securely therefore never
+// falls back to plaintext later.
+func (k *kafkaClient) connect(ctx context.Context, known *kafka.Dialer) (*multiConn, error) {
+	if known != nil {
+		return k.dialWith(ctx, known, k.logger)
+	}
+
+	return k.dial(ctx)
+}
+
+// dial connects to the brokers with the configured security protocol.
+//
+// A protocol that is not uppercase used to be ignored, and the client connected
+// in plaintext, so an app with such a value and a plaintext listener works. To
+// keep it working, a failed secure connect is retried in plaintext for those
+// values only. An uppercase value never falls back.
+//
+// The brokers that fail in the secure attempt are logged at ERROR only if the
+// fallback does not connect either: an app that works must not raise alerts.
+func (k *kafkaClient) dial(ctx context.Context) (*multiConn, error) {
+	if !allowsPlaintextFallback(k.config.SecurityProtocol) {
+		return k.dialConfigured(ctx, k.logger)
+	}
+
+	held := &heldErrors{Logger: k.logger}
+
+	conn, err := k.dialConfigured(ctx, held)
+	if err == nil {
+		held.writeTo(k.logger.Errorf)
+
+		return conn, nil
+	}
+
+	plain, plainErr := k.dialPlaintext(ctx)
+	if plainErr != nil {
+		held.writeTo(k.logger.Errorf)
+		k.logger.Debugf("kafka plaintext fallback not used: %v", plainErr)
+
+		return nil, err
+	}
+
+	held.writeTo(k.logger.Debugf)
+
+	k.plaintextWarnOnce.Do(func() {
+		logWarnf(k.logger, "KAFKA_SECURITY_PROTOCOL '%s' could not connect with %s (%v); falling back to plaintext as before; "+
+			"set PLAINTEXT or fix the broker; this fallback will be removed in a future release",
+			k.config.SecurityProtocol, strings.ToUpper(k.config.SecurityProtocol), err)
+	})
+
+	return plain, nil
+}
+
+// heldErrors keeps ERROR lines until it is known at which level they belong.
+type heldErrors struct {
+	pubsub.Logger
+	lines []string
+}
+
+func (h *heldErrors) Errorf(format string, args ...any) {
+	h.lines = append(h.lines, fmt.Sprintf(format, args...))
+}
+
+func (h *heldErrors) writeTo(logf func(format string, args ...any)) {
+	for _, line := range h.lines {
+		logf("%s", line)
+	}
+}
+
+// errorsAsDebug logs ERROR lines at DEBUG.
+type errorsAsDebug struct{ pubsub.Logger }
+
+func (e errorsAsDebug) Errorf(format string, args ...any) { e.Debugf(format, args...) }
+
+func (k *kafkaClient) dialConfigured(ctx context.Context, logger pubsub.Logger) (*multiConn, error) {
+	dialer, err := setupDialer(&k.config)
+	if err != nil {
+		return nil, err
+	}
+
+	return k.dialWith(ctx, dialer, logger)
+}
+
+// dialPlaintext connects without TLS and SASL, and returns the connection only
+// if a broker answers on it. A plaintext dial just opens a TCP connection, so it
+// also succeeds against a TLS or SASL listener that then rejects every request.
+// Its failures are logged at DEBUG: the secure attempt already reports the broker.
+func (k *kafkaClient) dialPlaintext(ctx context.Context) (*multiConn, error) {
+	conn, err := k.dialWith(ctx, newPlaintextDialer(), errorsAsDebug{k.logger})
+	if err != nil {
+		return nil, err
+	}
+
+	// A listener that never answers must not block the caller.
+	conn.setDeadline(time.Now().Add(defaultRetryTimeout))
+
+	if _, err := conn.Controller(); err != nil {
+		return nil, errors.Join(err, conn.Close())
+	}
+
+	conn.setDeadline(time.Time{})
+
+	return conn, nil
+}
+
+func (k *kafkaClient) dialWith(ctx context.Context, dialer *kafka.Dialer, logger pubsub.Logger) (*multiConn, error) {
+	dialing := dialer
+
+	// Before SASL was applied to these values the client did not wait for the
+	// broker to answer, so a silent broker must not block it forever now.
+	if dialer.SASLMechanism != nil && allowsPlaintextFallback(k.config.SecurityProtocol) {
+		bounded, stop := boundSASL(dialer)
+		defer stop()
+
+		dialing = bounded
+	}
+
+	conns, err := connectToBrokers(ctx, k.config.Brokers, dialing, logger)
+	if err != nil {
+		return nil, err
+	}
+
+	return &multiConn{conns: conns, dialer: dialer}, nil
+}
+
+// boundSASL returns a copy of dialer that closes a connection whose SASL
+// exchange takes longer than the dial timeout. kafka-go applies that timeout to
+// TCP and TLS only, and waits for the SASL answers without a limit. The caller
+// must call stop once dialing is done. The copy is for one dial at a time.
+func boundSASL(dialer *kafka.Dialer) (bounded *kafka.Dialer, stop func()) {
+	var watchdog *time.Timer
+
+	stop = func() {
+		if watchdog != nil {
+			watchdog.Stop()
+		}
+	}
+
+	clone := *dialer
+	clone.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+		// Brokers are dialed one after the other, so the previous one is done.
+		stop()
+
+		conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+
+		watchdog = time.AfterFunc(dialer.Timeout, func() { _ = conn.Close() })
+
+		return conn, nil
+	}
+
+	return &clone, stop
+}
+
+// allowsPlaintextFallback reports whether protocol asks for SASL or TLS in a casing that used to be ignored.
+func allowsPlaintextFallback(protocol string) bool {
+	upper := strings.ToUpper(protocol)
+
+	return protocol != upper && upper != protocolPlainText
+}
+
+// logWarnf logs at WARN when the logger supports it, as the pubsub Logger interface has no Warnf.
+func logWarnf(logger pubsub.Logger, format string, args ...any) {
+	if w, ok := logger.(interface{ Warnf(string, ...any) }); ok {
+		w.Warnf(format, args...)
+
+		return
+	}
+
+	logger.Errorf(format, args...)
+}
+
+func newPlaintextDialer() *kafka.Dialer {
+	return &kafka.Dialer{
 		Timeout:   defaultRetryTimeout,
 		DualStack: true,
 	}
+}
 
-	if conf.SecurityProtocol == protocolSASL || conf.SecurityProtocol == protocolSASLSSL {
+func setupDialer(conf *Config) (*kafka.Dialer, error) {
+	dialer := newPlaintextDialer()
+
+	// The validators match the protocol case-insensitively, so the dialer must too.
+	protocol := strings.ToUpper(conf.SecurityProtocol)
+
+	if protocol == protocolSASL || protocol == protocolSASLSSL {
 		mechanism, err := getSASLMechanism(conf.SASLMechanism, conf.SASLUser, conf.SASLPassword)
 		if err != nil {
 			return nil, err
@@ -232,7 +402,7 @@ func setupDialer(conf *Config) (*kafka.Dialer, error) {
 		dialer.SASLMechanism = mechanism
 	}
 
-	if conf.SecurityProtocol == protocolSSL || conf.SecurityProtocol == protocolSASLSSL {
+	if protocol == protocolSSL || protocol == protocolSASLSSL {
 		tlsConfig, err := createTLSConfig(&conf.TLS)
 		if err != nil {
 			return nil, err

@@ -91,6 +91,10 @@ type kafkaClient struct {
 	// every defaultRetryTimeout long after the client was closed.
 	closed    chan struct{}
 	closeOnce sync.Once
+
+	// plaintextWarnOnce keeps the plaintext-fallback WARN to one per client:
+	// retryConnect and ensureConnected can each fall back.
+	plaintextWarnOnce sync.Once
 }
 
 func New(conf *Config, logger pubsub.Logger, metrics Metrics) *kafkaClient { //nolint:revive // New allows

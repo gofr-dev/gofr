@@ -756,7 +756,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 - KAFKA_SECURITY_PROTOCOL
-- Security protocol used to communicate with Kafka (e.g., PLAINTEXT, SSL, SASL_PLAINTEXT, SASL_SSL)
+- Security protocol used to communicate with Kafka (PLAINTEXT, SSL, SASL_PLAINTEXT or SASL_SSL). Use uppercase: a value in any other casing can fall back to an unencrypted, unauthenticated connection, see [Security protocol casing](/docs/advanced-guide/using-publisher-subscriber#security-protocol-casing)
 - PLAINTEXT
 
 ---

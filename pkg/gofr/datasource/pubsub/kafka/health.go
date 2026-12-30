@@ -123,6 +123,12 @@ func (k *kafkaClient) getReaderStatsAsMap(readers []Reader) []any {
 func (k *kafkaClient) getWriterStatsAsMap() map[string]any {
 	writerStats := make(map[string]any)
 
+	// A reconnect from Subscribe or Query sets the admin connection before
+	// initialize has created the writer.
+	if k.writer == nil {
+		return writerStats
+	}
+
 	if err := convertStructToMap(k.writer.Stats(), &writerStats); err != nil {
 		k.logger.Errorf("kafka Writer Stats processing failed: %v", err)
 
