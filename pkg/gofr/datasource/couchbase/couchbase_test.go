@@ -10,9 +10,57 @@ import (
 	"github.com/couchbase/gocb/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/mock/gomock"
 )
+
+// endTrackingSpan records whether the caller's span was ended or had its status set.
+type endTrackingSpan struct {
+	noop.Span
+
+	ended     bool
+	statusSet bool
+}
+
+func (s *endTrackingSpan) End(...trace.SpanEndOption) { s.ended = true }
+
+func (s *endTrackingSpan) SetStatus(codes.Code, string) { s.statusSet = true }
+
+func TestClient_AddTrace_NoTracerLeavesCallerSpanOpen(t *testing.T) {
+	callerSpan := &endTrackingSpan{}
+	ctx := trace.ContextWithSpan(t.Context(), callerSpan)
+
+	c := &Client{config: &Config{Bucket: "gofr"}}
+
+	ctx2, span := c.addTrace(ctx, "Get", "k")
+	c.finishSpan(span, errLogic)
+
+	assert.False(t, callerSpan.ended, "finishSpan must not end the caller's span")
+	assert.False(t, callerSpan.statusSet, "finishSpan must not set status on the caller's span")
+	assert.Equal(t, trace.Span(callerSpan), trace.SpanFromContext(ctx2), "caller's span stays current in the context")
+}
+
+func TestClient_Get_NoTracerLeavesCallerSpanOpen(t *testing.T) {
+	mocks := newTestMocks(t)
+	callerSpan := &endTrackingSpan{}
+	ctx := trace.ContextWithSpan(t.Context(), callerSpan)
+
+	mocks.bucket.EXPECT().DefaultCollection().Return(mocks.collection)
+	mocks.collection.EXPECT().Get("k", gomock.Any()).Return(nil, gocb.ErrDocumentNotFound)
+	mocks.logger.EXPECT().Debug(gomock.Any())
+	mocks.logger.EXPECT().Errorf(gomock.Any(), gomock.Any(), gomock.Any())
+	mocks.metrics.EXPECT().RecordHistogram(gomock.Any(), "app_couchbase_stats", gomock.Any(), gomock.Any()).AnyTimes()
+
+	c := &Client{cluster: mocks.cluster, bucket: mocks.bucket, config: &Config{}, logger: mocks.logger, metrics: mocks.metrics}
+
+	err := c.Get(ctx, "k", &struct{}{})
+
+	require.ErrorIs(t, err, gocb.ErrDocumentNotFound)
+	assert.False(t, callerSpan.ended, "Get must not end the caller's span")
+	assert.False(t, callerSpan.statusSet, "Get must not set status on the caller's span")
+}
 
 var (
 	errMockTransaction = errors.New("transaction failed")
@@ -1083,15 +1131,29 @@ func TestClient_HealthCheck(t *testing.T) {
 	tests := []struct {
 		name       string
 		setupMocks func(mocks *testMocks)
+		nilCluster bool
+		uri        string
 		wantStatus string
+		wantHost   string
 		wantErr    error
+		wantErrAlt error
 	}{
+		{
+			name: "success: URI is shown as host when set",
+			setupMocks: func(mocks *testMocks) {
+				mocks.cluster.EXPECT().Ping(nil).Return(&gocb.PingResult{}, nil)
+			},
+			uri:        "couchbase://remotehost",
+			wantStatus: "UP",
+			wantHost:   "couchbase://remotehost",
+		},
 		{
 			name: "success: cluster is up",
 			setupMocks: func(mocks *testMocks) {
 				mocks.cluster.EXPECT().Ping(nil).Return(&gocb.PingResult{}, nil)
 			},
 			wantStatus: "UP",
+			wantHost:   "localhost",
 			wantErr:    nil,
 		},
 		{
@@ -1100,7 +1162,17 @@ func TestClient_HealthCheck(t *testing.T) {
 				mocks.cluster.EXPECT().Ping(nil).Return(nil, gocb.ErrUnambiguousTimeout)
 			},
 			wantStatus: "DOWN",
+			wantHost:   "localhost",
 			wantErr:    errStatusDown,
+		},
+		{
+			name:       "error: cluster not initialized",
+			setupMocks: func(_ *testMocks) {},
+			nilCluster: true,
+			wantStatus: "DOWN",
+			wantHost:   "localhost",
+			wantErr:    errStatusDown,
+			wantErrAlt: errClustertNotInitialized,
 		},
 	}
 
@@ -1110,17 +1182,29 @@ func TestClient_HealthCheck(t *testing.T) {
 			tt.setupMocks(mocks)
 
 			client := &Client{
-				cluster: mocks.cluster,
 				config: &Config{
 					Host:   "localhost",
+					URI:    tt.uri,
 					Bucket: "gofr",
 				},
+			}
+
+			if !tt.nilCluster {
+				client.cluster = mocks.cluster
 			}
 
 			health, err := client.HealthCheck(t.Context())
 
 			require.ErrorIs(t, err, tt.wantErr)
-			assert.Equal(t, tt.wantStatus, health.(*Health).Status)
+
+			if tt.wantErrAlt != nil {
+				require.ErrorIs(t, err, tt.wantErrAlt)
+			}
+
+			h, ok := health.(*Health)
+			require.True(t, ok)
+			assert.Equal(t, tt.wantStatus, h.Status)
+			assert.Equal(t, tt.wantHost, h.Details["host"])
 		})
 	}
 }
