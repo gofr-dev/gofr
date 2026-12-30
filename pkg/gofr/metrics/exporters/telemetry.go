@@ -39,14 +39,20 @@ type TelemetryData struct {
 
 // SendFrameworkStartupTelemetry sends telemetry data.
 func SendFrameworkStartupTelemetry(appName, appVersion string) {
+	// The ping runs in its own goroutine so app start never waits on the network.
+	sendStartupTelemetry(appName, appVersion, defaultTelemetryEndpoint, func(f func()) { go f() })
+}
+
+// sendStartupTelemetry applies the opt-out and hands the send to launch; endpoint and launch are seams for tests.
+func sendStartupTelemetry(appName, appVersion, endpoint string, launch func(func())) {
 	if os.Getenv("GOFR_TELEMETRY") == "false" {
 		return
 	}
 
-	go sendTelemetryData(appName, appVersion)
+	launch(func() { sendTelemetryData(appName, appVersion, endpoint) })
 }
 
-func sendTelemetryData(appName, appVersion string) {
+func sendTelemetryData(appName, appVersion, endpoint string) {
 	if appName == "" {
 		appName = defaultAppName
 	}
@@ -71,7 +77,7 @@ func sendTelemetryData(appName, appVersion string) {
 		StartupTime:      now.Format(time.RFC3339),
 	}
 
-	sendToEndpoint(&data, defaultTelemetryEndpoint)
+	sendToEndpoint(&data, endpoint)
 }
 
 func sendToEndpoint(data *TelemetryData, endpoint string) {

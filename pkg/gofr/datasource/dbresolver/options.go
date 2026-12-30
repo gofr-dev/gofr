@@ -1,5 +1,10 @@
 package dbresolver
 
+import (
+	"math"
+	"time"
+)
+
 // Option is a function type for configuring the resolver.
 type Option func(*Resolver)
 
@@ -20,5 +25,20 @@ func WithFallback(fallback bool) Option {
 func WithPrimaryRoutes(routes map[string]bool) Option {
 	return func(r *Resolver) {
 		r.primaryRoutes = routes
+	}
+}
+
+// WithCircuitBreaker sets how many consecutive failed queries open a replica's circuit breaker,
+// and for how many seconds a replica with an open breaker is skipped, in the same units as
+// Config.MaxFailures and Config.TimeoutSec. A zero value keeps the default: 5 failures, 30 seconds.
+func WithCircuitBreaker(maxFailures, timeoutSec uint32) Option {
+	return func(r *Resolver) {
+		if maxFailures > 0 {
+			r.breakerMaxFailures = int32(min(maxFailures, math.MaxInt32))
+		}
+
+		if timeoutSec > 0 {
+			r.breakerTimeout = time.Duration(timeoutSec) * time.Second
+		}
 	}
 }
