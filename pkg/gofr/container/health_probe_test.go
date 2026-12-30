@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"gofr.dev/pkg/gofr/logging"
+	"gofr.dev/pkg/gofr/testutil"
 )
 
 // healthConfig is a config.Config that only knows about the keys a test hands it.
@@ -137,4 +138,67 @@ func TestContainer_Create_WiresHealthProbe(t *testing.T) {
 
 	assert.Equal(t, 7*time.Second, c.health.ttl)
 	assert.Equal(t, 2*time.Second, c.health.timeout)
+}
+
+func TestContainer_healthDatasourceTimeout(t *testing.T) {
+	tests := []struct {
+		desc  string
+		value string
+		want  time.Duration
+	}{
+		{"unset keeps the default", "", defaultDatasourceTimeout},
+		{"a duration", "2s", 2 * time.Second},
+		{"zero keeps the default", "0", defaultDatasourceTimeout},
+		{"zero with a unit keeps the default", "0s", defaultDatasourceTimeout},
+		{"disabled keeps the default", "disabled", defaultDatasourceTimeout},
+		{"invalid keeps the default", "bad", defaultDatasourceTimeout},
+		{"negative keeps the default", "-1s", defaultDatasourceTimeout},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			c := &Container{}
+
+			got := c.healthDatasourceTimeout(healthConfig{healthDatasourceTimeoutKey: tc.value})
+
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// A value that would remove the limit is not silently replaced: it is logged.
+func TestContainer_healthDatasourceTimeout_LogsUnusableValue(t *testing.T) {
+	for _, value := range []string{"0", "disabled", "bad", "-1s"} {
+		t.Run(value, func(t *testing.T) {
+			logs := testutil.StdoutOutputForFunc(func() {
+				c := &Container{Logger: logging.NewMockLogger(logging.DEBUG)}
+
+				c.healthDatasourceTimeout(healthConfig{healthDatasourceTimeoutKey: value})
+			})
+
+			assert.Contains(t, logs, "invalid HEALTH_DATASOURCE_TIMEOUT value")
+			assert.Contains(t, logs, "keeping 5s")
+		})
+	}
+}
+
+func TestContainer_healthStrict(t *testing.T) {
+	tests := []struct {
+		desc  string
+		value string
+		want  bool
+	}{
+		{"unset is off", "", false},
+		{"true", "true", true},
+		{"false", "false", false},
+		{"invalid is off", "bad", false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			c := &Container{}
+
+			assert.Equal(t, tc.want, c.healthStrict(healthConfig{healthStrictKey: tc.value}))
+		})
+	}
 }

@@ -53,7 +53,7 @@ type Client struct {
 // Health represents the health status of the ScyllaDB cluster,
 // including the overall status (e.g., "UP" or "DOWN") and additional details.
 type Health struct {
-	Status  string         `json:" status,omitempty"`
+	Status  string         `json:"status,omitempty"`
 	Details map[string]any `json:"details,omitempty"`
 }
 

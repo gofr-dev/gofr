@@ -20,7 +20,9 @@ To connect to `SurrealDB`, you need to provide the following environment variabl
 
 `USERNAME` and `PASSWORD` must be set together; leave both empty to connect without signing in. Setting only one of
 them, or a failure to select the namespace/database or to sign in, is treated as a failed connection. GoFr then logs
-the error, closes the connection, and the SurrealDB health check reports `DOWN`.
+the error, closes the connection, and the SurrealDB health check (the `surrealdb` key of the health map) reports `DOWN`;
+it is reported in the health body, and makes the app report `DEGRADED` only with `HEALTH_CHECK_STRICT=true`.
+The check runs in the background: a health call waits at most 500 ms for it, then shows the last result, or `PENDING` if no check has finished yet (see [health checks](/docs/advanced-guide/monitoring-service-health)).
 
 ## Setup 
 GoFr supports injecting SurrealDB database that supports the following interface. Any driver that implements the interface can be added
