@@ -3,7 +3,7 @@ module gofr.dev/examples/using-gcp-metrics
 go 1.27.0
 
 require (
-	gofr.dev v1.63.1
+	gofr.dev v1.67.0
 	gofr.dev/pkg/gofr/metrics/exporters/gcp v0.0.0
 )
 
@@ -61,7 +61,7 @@ require (
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/segmentio/kafka-go v0.4.51 // indirect
 	github.com/stretchr/testify v1.12.1 // indirect
-	github.com/vektah/gqlparser/v2 v2.5.67 // indirect
+	github.com/vektah/gqlparser/v2 v2.5.64 // indirect
 	github.com/xdg-go/pbkdf2 v1.0.0 // indirect
 	github.com/xdg-go/scram v1.1.2 // indirect
 	github.com/xdg-go/stringprep v1.0.4 // indirect
