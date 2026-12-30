@@ -33,7 +33,7 @@ app_http_response_count{path="/orders",method="GET",status="200"} 612
 
 # HELP app_sql_open_connections Number of open SQL connections.
 # TYPE app_sql_open_connections gauge
-app_sql_open_connections 4
+app_sql_open_connections{hostname="db.internal",database="orders"} 4
 
 # HELP transaction_success used to track the count of successful transactions
 # TYPE transaction_success counter

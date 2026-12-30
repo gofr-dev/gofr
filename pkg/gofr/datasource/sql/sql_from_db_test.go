@@ -62,7 +62,7 @@ func TestNewSQLFromDB(t *testing.T) {
 			metrics := NewMockMetrics(ctrl)
 			metrics.EXPECT().RecordHistogram(gomock.Any(), gomock.Any(), gomock.Any(),
 				gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
-			metrics.EXPECT().SetGauge(gomock.Any(), gomock.Any()).AnyTimes()
+			metrics.EXPECT().SetGauge(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 			got := NewSQLFromDB(rawDB, tc.config, logging.NewMockLogger(logging.DEBUG), metrics)
 

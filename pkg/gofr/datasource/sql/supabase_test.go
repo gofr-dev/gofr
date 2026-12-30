@@ -500,7 +500,7 @@ func TestNewSupabaseSQL(t *testing.T) {
 			mockMetrics := NewMockMetrics(ctrl)
 
 			// We expect metrics to be set regardless of the result
-			mockMetrics.EXPECT().SetGauge(gomock.Any(), gomock.Any()).AnyTimes()
+			mockMetrics.EXPECT().SetGauge(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 			logs := testutil.StdoutOutputForFunc(func() {
 				mockLogger := logging.NewMockLogger(logging.DEBUG)
@@ -643,7 +643,7 @@ func TestSupabaseWithConnectionString(t *testing.T) {
 	mockMetrics := NewMockMetrics(ctrl)
 
 	// We expect metrics to be set
-	mockMetrics.EXPECT().SetGauge(gomock.Any(), gomock.Any()).AnyTimes()
+	mockMetrics.EXPECT().SetGauge(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 	supaConfig := GetSupabaseConfig(mockConfig)
 	assert.NotNil(t, supaConfig)
