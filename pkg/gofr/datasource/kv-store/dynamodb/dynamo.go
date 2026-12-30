@@ -286,7 +286,7 @@ func (c *Client) sendOperationsStats(start time.Time, methodType, method string,
 		span.SetAttributes(attribute.Int64(fmt.Sprintf("dynamodb.%v.duration(μs)", method), duration.Microseconds()))
 	}
 
-	c.metrics.RecordHistogram(context.Background(), "app_dynamodb_duration_ms", float64(duration.Milliseconds()),
+	c.metrics.RecordHistogram(context.Background(), "app_dynamodb_duration_ms", durationMS(duration),
 		"table", c.configs.Table,
 		"operation", methodType)
 }
@@ -303,4 +303,9 @@ func (c *Client) addTrace(ctx context.Context, method, key string) trace.Span {
 	}
 
 	return nil
+}
+
+// durationMS converts d to fractional milliseconds so sub-millisecond calls are not truncated to zero.
+func durationMS(d time.Duration) float64 {
+	return float64(d) / float64(time.Millisecond)
 }

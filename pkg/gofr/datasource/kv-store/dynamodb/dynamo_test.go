@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
@@ -627,4 +628,39 @@ func Test_ClientGetWithTracer(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, expectedValue, result)
+}
+
+func Test_durationMS(t *testing.T) {
+	tests := []struct {
+		name string
+		d    time.Duration
+		want float64
+	}{
+		{"zero", 0, 0},
+		{"sub millisecond", 300 * time.Microsecond, 0.3},
+		{"fractional", 1500 * time.Microsecond, 1.5},
+		{"seconds", 2 * time.Second, 2000},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.InDelta(t, tc.want, durationMS(tc.d), 1e-9)
+		})
+	}
+}
+
+func Test_sendOperationsStats_SubMillisecond(t *testing.T) {
+	deps := setupTest(t)
+	defer deps.finish()
+
+	deps.mockLogger.EXPECT().Debug(gomock.Any())
+	deps.mockMetrics.EXPECT().RecordHistogram(
+		gomock.Any(),
+		"app_dynamodb_duration_ms",
+		gomock.Cond(func(v float64) bool { return v >= 0.3 && v < 1000 }),
+		"table", deps.client.configs.Table,
+		"operation", "GET",
+	)
+
+	deps.client.sendOperationsStats(time.Now().Add(-300*time.Microsecond), "GET", "get", nil, "k")
 }
