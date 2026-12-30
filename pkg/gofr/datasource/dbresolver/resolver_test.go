@@ -1449,3 +1449,44 @@ func TestResolver_QueryRowContext_DeadlineIsAReplicaFailure(t *testing.T) {
 	require.ErrorIs(t, row.Err(), context.DeadlineExceeded)
 	assert.Equal(t, circuitStateOpen, cb.currentState())
 }
+
+func TestResolver_QueryContext_CanceledRequestIsNotAReplicaFailure(t *testing.T) {
+	mocks := setupMocks(t)
+	ctx := WithHTTPMethod(t.Context(), "GET")
+
+	// No call is expected on the primary, so a retry there fails the test.
+	mocks.Strategy.EXPECT().Next(2).Return(0)
+	mocks.MockReplicas[0].EXPECT().QueryContext(gomock.Any(), gomock.Any()).Return(nil, context.Canceled)
+
+	cb := mocks.Resolver.replicas[0].breaker
+	failuresToBrink(cb)
+
+	rows, err := mocks.Resolver.QueryContext(ctx, "SELECT name FROM users") //nolint:rowserrcheck // rows is nil here
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Nil(t, rows)
+	assert.Equal(t, int32(4), cb.failures.Load())
+	assert.Equal(t, circuitStateClosed, cb.currentState())
+	assert.Zero(t, mocks.Resolver.stats.replicaFailures.Load())
+}
+
+func TestResolver_QueryContext_DeadlineIsAReplicaFailure(t *testing.T) {
+	mocks := setupMocks(t)
+	ctx := WithHTTPMethod(t.Context(), "GET")
+
+	mocks.Strategy.EXPECT().Next(2).Return(0)
+	mocks.MockReplicas[0].EXPECT().QueryContext(gomock.Any(), gomock.Any()).Return(nil, context.DeadlineExceeded)
+	mocks.Primary.EXPECT().QueryContext(gomock.Any(), gomock.Any()).Return(nil, errTestConnRefused)
+	mocks.Logger.EXPECT().Warn("Falling back to primary for read operation")
+
+	cb := mocks.Resolver.replicas[0].breaker
+	failuresToBrink(cb)
+
+	rows, err := mocks.Resolver.QueryContext(ctx, "SELECT name FROM users") //nolint:rowserrcheck // rows is nil here
+
+	// The error is the primary's, so the read was retried there.
+	require.ErrorIs(t, err, errTestConnRefused)
+	assert.Nil(t, rows)
+	assert.Equal(t, circuitStateOpen, cb.currentState())
+	assert.Equal(t, uint64(1), mocks.Resolver.stats.replicaFailures.Load())
+}

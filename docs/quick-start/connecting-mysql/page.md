@@ -436,8 +436,9 @@ After `TimeoutSec` seconds the replica is tried again: a successful query closes
 for another `TimeoutSec`. When either field is 0, the default applies: 5 failures and 30 seconds.
 
 Reads that count toward the breaker are `Query`, `QueryContext` and `QueryRowContext` on a replica. For `QueryRowContext`
-the error returned when the query is issued is checked right away (before `Scan`), so an error a driver reports only on the first row fetch is not counted; an empty result is not a failure, and neither is a request the caller canceled. A deadline that passes is.
+the error returned when the query is issued is checked right away (before `Scan`), so an error a driver reports only on the first row fetch is not counted; an empty result is not a failure.
 When one of these reads fails on a replica and `ReadFallback` is true, it is retried on the primary.
+A request the caller canceled is not a failure for any of these reads: its error is returned and it is not retried. A deadline that passes is a failure.
 
 `Select` does not count: the result of a failed `Select` is not visible to the resolver, so it neither opens nor closes
 a replica's breaker, and it is not retried on the primary.

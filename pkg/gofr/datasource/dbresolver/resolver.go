@@ -351,6 +351,13 @@ func (r *Resolver) executeReplicaQuery(ctx context.Context, span trace.Span, sta
 		return rows, nil
 	}
 
+	// A canceled request says nothing about the replica, as in queryRowAfterReplicaFailure.
+	if errors.Is(err, context.Canceled) {
+		r.recordStats(start, "query", "replica", span, true, &wrapper.index)
+
+		return nil, err
+	}
+
 	// Record failure.
 	wrapper.breaker.recordFailure()
 	r.stats.replicaFailures.Add(1)
