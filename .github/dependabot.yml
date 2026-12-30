@@ -63,6 +63,14 @@ updates:
         patterns:
           - "*"
         update-types: ["minor", "patch"]
+    # gqlparser v2.5.65+ breaks GraphQL schema building at startup: GoFr exits
+    # with "GraphQL build error" on schemas that start fine on v2.5.64 (for
+    # example a deprecated required argument, an enum default given as a string,
+    # or a field deprecated on a type but not on its interface). Hold at v2.5.64
+    # until the upstream regression is resolved.
+    ignore:
+      - dependency-name: "github.com/vektah/gqlparser/v2"
+        versions: [">= 2.5.65"]
 
   - package-ecosystem: "github-actions"
     open-pull-requests-limit: 10  # avoid spam, if no one reacts
