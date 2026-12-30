@@ -239,3 +239,70 @@ func Test_ClientHealthCheckDown(t *testing.T) {
 		})
 	}
 }
+
+// setupCapturingDB returns a client whose Debug(*Log) entries are appended to the returned slice.
+func setupCapturingDB(t *testing.T) (*Client, *[]*Log) {
+	t.Helper()
+
+	cl := New(Configs{DirPath: t.TempDir()})
+
+	ctrl := gomock.NewController(t)
+	mockMetrics := NewMockMetrics(ctrl)
+	mockLogger := NewMockLogger(ctrl)
+
+	captured := &[]*Log{}
+
+	mockMetrics.EXPECT().NewHistogram("app_badger_stats", "Response time of Badger queries in microseconds.", gomock.Any())
+	mockMetrics.EXPECT().RecordHistogram(gomock.Any(), "app_badger_stats", gomock.Any(), "database", cl.configs.DirPath,
+		"type", gomock.Any()).AnyTimes()
+
+	mockLogger.EXPECT().Infof(gomock.Any(), gomock.Any()).AnyTimes()
+	mockLogger.EXPECT().Debugf(gomock.Any(), gomock.Any()).AnyTimes()
+	mockLogger.EXPECT().Debug(gomock.Any()).Do(func(args ...any) {
+		for _, a := range args {
+			if l, ok := a.(*Log); ok {
+				*captured = append(*captured, l)
+			}
+		}
+	}).AnyTimes()
+
+	cl.UseLogger(mockLogger)
+	cl.UseMetrics(mockMetrics)
+	cl.Connect()
+
+	return cl, captured
+}
+
+func findLog(logs []*Log, opType string) *Log {
+	for _, l := range logs {
+		if l.Type == opType {
+			return l
+		}
+	}
+
+	return nil
+}
+
+func Test_ClientSet_DebugLogOmitsValue(t *testing.T) {
+	cl, captured := setupCapturingDB(t)
+
+	require.NoError(t, cl.Set(context.Background(), "session:42", "secret-token"))
+
+	found := findLog(*captured, "SET")
+
+	require.NotNil(t, found)
+	assert.Equal(t, "session:42", found.Key)
+	assert.NotContains(t, found.Key, "secret-token")
+	assert.NotContains(t, found.Value, "secret-token")
+}
+
+func Test_ClientDelete_DebugLogKey(t *testing.T) {
+	cl, captured := setupCapturingDB(t)
+
+	require.NoError(t, cl.Delete(context.Background(), "k"))
+
+	found := findLog(*captured, "DELETE")
+
+	require.NotNil(t, found)
+	assert.Equal(t, "k", found.Key)
+}

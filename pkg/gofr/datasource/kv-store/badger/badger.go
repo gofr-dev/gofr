@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/dgraph-io/badger/v4"
@@ -110,7 +109,7 @@ func (c *Client) Get(ctx context.Context, key string) (string, error) {
 func (c *Client) Set(ctx context.Context, key, value string) error {
 	span := c.addTrace(ctx, "set", key)
 
-	defer c.sendOperationStats(time.Now(), "SET", "set", span, key, value)
+	defer c.sendOperationStats(time.Now(), "SET", "set", span, key)
 
 	return c.useTransaction(func(txn *badger.Txn) error {
 		return txn.Set([]byte(key), []byte(value))
@@ -120,7 +119,7 @@ func (c *Client) Set(ctx context.Context, key, value string) error {
 func (c *Client) Delete(ctx context.Context, key string) error {
 	span := c.addTrace(ctx, "delete", key)
 
-	defer c.sendOperationStats(time.Now(), "DELETE", "delete", span, key, "")
+	defer c.sendOperationStats(time.Now(), "DELETE", "delete", span, key)
 
 	return c.useTransaction(func(txn *badger.Txn) error {
 		return txn.Delete([]byte(key))
@@ -149,13 +148,13 @@ func (c *Client) useTransaction(f func(txn *badger.Txn) error) error {
 }
 
 func (c *Client) sendOperationStats(start time.Time, methodType string, method string,
-	span trace.Span, kv ...string) {
+	span trace.Span, key string) {
 	duration := time.Since(start).Microseconds()
 
 	c.logger.Debug(&Log{
 		Type:     methodType,
 		Duration: duration,
-		Key:      strings.Join(kv, " "),
+		Key:      key,
 	})
 
 	if span != nil {
