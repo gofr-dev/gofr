@@ -90,6 +90,8 @@ func GetConfigs(c config.Config, logger ...configLogger) Config {
 		}
 	}
 
+	warnCredentialsWithWildcardOrigin(middlewareConfigs.CorsHeaders, warnLogger)
+
 	// Config values for Log Probes
 	logDisableProbes := c.GetOrDefault("LOG_DISABLE_PROBES", "false")
 	middlewareConfigs.LogProbes.Paths = []string{service.HealthPath, service.AlivePath}
@@ -104,6 +106,23 @@ func GetConfigs(c config.Config, logger ...configLogger) Config {
 	middlewareConfigs.MetricsUnmatchedLimit = metricsUnmatchedLimit(c, warnLogger)
 
 	return middlewareConfigs
+}
+
+// warnCredentialsWithWildcardOrigin reports ACCESS_CONTROL_ALLOW_CREDENTIALS=true combined with
+// a wildcard origin (unset, which defaults to "*", or any "*" entry). Browsers reject a
+// credentialed response whose Allow-Origin is "*", so the combination never works. Behavior is
+// unchanged; only the startup warning is added.
+func warnCredentialsWithWildcardOrigin(corsHeaders map[string]string, logger configLogger) {
+	if logger == nil || corsHeaders[convertHeaderNames(keyAccessControlAllowCredentials)] != allowCredentialsTrue {
+		return
+	}
+
+	if !parseOrigins(corsHeaders[convertHeaderNames(keyAccessControlAllowOrigin)])["*"] {
+		return
+	}
+
+	logger.Warnf("%s is true but %s is unset or contains \"*\": browsers reject credentialed responses "+
+		"with a wildcard origin, list explicit origins instead", keyAccessControlAllowCredentials, keyAccessControlAllowOrigin)
 }
 
 // metricsUnmatchedLimit reads METRICS_UNMATCHED_LIMIT. Unset returns nil, which

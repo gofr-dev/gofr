@@ -73,6 +73,10 @@ automatically handle HTTP status code selection. These include:
 
 {% /table %}
 
+A handler that panics with `http.ErrAbortHandler` is not treated as a failure: as in `net/http`, the response is
+aborted and the connection closed, with no 500 response and no panic log. Known gap: the request's access log line
+still records a 200 status for an aborted response.
+
 A request for a path that is registered, but not for the method used, is answered with
 `ErrorMethodNotAllowed`: a 405 whose `Allow` header lists the methods the path accepts. A path that is
 not registered for any method is answered with `ErrorInvalidRoute`.

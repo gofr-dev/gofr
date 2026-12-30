@@ -387,6 +387,65 @@ func TestPublicKeys_updateKeys(t *testing.T) {
 	}
 }
 
+// staticJWKSProvider answers every fetch with the same body.
+type staticJWKSProvider struct {
+	body string
+}
+
+func (s staticJWKSProvider) GetWithHeaders(_ context.Context, _ string, _ map[string]any,
+	_ map[string]string) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewBufferString(s.body))}, nil
+}
+
+func TestUpdateKeys_InvalidJSONIsLogged(t *testing.T) {
+	logger := &errorfRecorder{}
+	previous := map[string]*rsa.PublicKey{"11": {}}
+	publicKeys := PublicKeys{keys: previous}
+
+	publicKeys.updateKeys(OauthConfigs{Provider: staticJWKSProvider{body: "not json"}, Path: "jwks", Logger: logger})
+
+	logs := logger.entries()
+	require.Len(t, logs, 1)
+	assert.Contains(t, logs[0], "keeping the previous keys")
+	assert.Equal(t, previous, publicKeys.keys)
+}
+
+func TestUpdateKeys_EmptyKeySetIsLogged(t *testing.T) {
+	logger := &errorfRecorder{}
+	previous := map[string]*rsa.PublicKey{"11": {}}
+	publicKeys := PublicKeys{keys: previous}
+
+	publicKeys.updateKeys(OauthConfigs{Provider: staticJWKSProvider{body: `{"keys":[]}`}, Path: "jwks", Logger: logger})
+
+	logs := logger.entries()
+	require.Len(t, logs, 1)
+	assert.Contains(t, logs[0], "no usable key")
+	assert.Contains(t, logs[0], "keeping the previous keys")
+	assert.Equal(t, previous, publicKeys.keys)
+}
+
+func TestUpdateKeys_LogOmitsQuery(t *testing.T) {
+	logger := &errorfRecorder{}
+	publicKeys := PublicKeys{}
+
+	publicKeys.updateKeys(OauthConfigs{Provider: staticJWKSProvider{body: "not json"}, Path: "jwks?token=s3cret", Logger: logger})
+
+	logs := logger.entries()
+	require.Len(t, logs, 1)
+	assert.Contains(t, logs[0], "jwks")
+	assert.NotContains(t, logs[0], "s3cret")
+}
+
+func TestUpdateKeys_ValidKeySetIsNotLogged(t *testing.T) {
+	logger := &errorfRecorder{}
+	publicKeys := PublicKeys{}
+
+	publicKeys.updateKeys(OauthConfigs{Provider: MockJWKSProvider{}, Path: "", Logger: logger})
+
+	assert.Empty(t, logger.entries())
+	assert.Len(t, publicKeys.keys, 2)
+}
+
 func TestNewOAuth_NonPositiveRefreshInterval(t *testing.T) {
 	for _, interval := range []time.Duration{0, -time.Second} {
 		provider := NewOAuth(OauthConfigs{Provider: MockJWKSProvider{}, RefreshInterval: interval})

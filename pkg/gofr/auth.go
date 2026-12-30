@@ -194,6 +194,7 @@ func (a *App) enableOAuth(jwksEndpoint string, refreshInterval int, options ...j
 		Provider:        a.container.GetHTTPService("gofr_oauth"),
 		RefreshInterval: time.Second * time.Duration(refreshInterval),
 		Path:            jwksPath,
+		Logger:          a.Logger(),
 	}
 
 	publicKeyProvider := middleware.NewOAuth(oauthOption)

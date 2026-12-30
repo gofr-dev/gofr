@@ -936,3 +936,61 @@ func TestNewMemoryRateLimiterStore_MaxKeysDefault(t *testing.T) {
 		})
 	}
 }
+
+func TestRateLimiter_MaxKeysOverflowLogsOnceAndCounts(t *testing.T) {
+	logger := &errorfRecorder{}
+	metrics := newRateLimiterMockMetrics()
+	config := RateLimiterConfig{RequestsPerSecond: 1, Burst: 1, PerIP: true, MaxKeys: 1}
+
+	handler := RateLimiter(config, metrics, WithRateLimiterLogger(logger))(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+
+	for _, addr := range []string{"10.0.0.1:1000", "10.0.0.2:1000", "10.0.0.3:1000"} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/test", http.NoBody)
+		req.RemoteAddr = addr
+
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+
+		assert.Equal(t, http.StatusOK, rr.Code, "client %s must be let through", addr)
+	}
+
+	logs := logger.entries()
+	require.Len(t, logs, 1)
+	assert.Contains(t, logs[0], "key limit")
+	assert.Equal(t, 2, metrics.GetCounter("app_http_rate_limit_max_keys_exceeded_total"))
+}
+
+func TestMemoryRateLimiterStore_OverflowHookNilSafe(t *testing.T) {
+	store := NewMemoryRateLimiterStore(RateLimiterConfig{RequestsPerSecond: 1, Burst: 1, MaxKeys: 1})
+
+	require.NotPanics(t, func() {
+		allowed, _, err := store.Allow(t.Context(), "a", RateLimiterConfig{})
+		require.NoError(t, err)
+		assert.True(t, allowed)
+
+		allowed, _, err = store.Allow(t.Context(), "b", RateLimiterConfig{})
+		require.NoError(t, err)
+		assert.True(t, allowed)
+	})
+}
+
+func TestMemoryRateLimiterStore_OverflowLogResetsAfterCleanup(t *testing.T) {
+	logger := &errorfRecorder{}
+	opts := &rateLimiterOptions{logger: logger}
+	store := opts.storeFor(RateLimiterConfig{RequestsPerSecond: 1, Burst: 1, MaxKeys: 1}, nil).(*memoryRateLimiterStore)
+
+	for _, key := range []string{"a", "b", "c"} {
+		_, _, err := store.Allow(t.Context(), key, RateLimiterConfig{})
+		require.NoError(t, err)
+	}
+
+	require.Len(t, logger.entries(), 1)
+
+	store.cleanup(time.Hour) // nothing is stale, but a pass still ends the window
+
+	_, _, err := store.Allow(t.Context(), "d", RateLimiterConfig{})
+	require.NoError(t, err)
+
+	assert.Len(t, logger.entries(), 2)
+}

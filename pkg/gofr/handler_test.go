@@ -1124,6 +1124,90 @@ func TestHandler_Char_PanicRecovery(t *testing.T) {
 	}
 }
 
+// panicRecorder records what logPanic writes through Error. The handler goroutine may log after
+// ServeHTTP has returned, so reads go through a mutex and callers wait on logged.
+type panicRecorder struct {
+	logging.Logger
+
+	mu     sync.Mutex
+	lines  []string
+	logged chan struct{}
+}
+
+func newPanicRecorder() *panicRecorder {
+	return &panicRecorder{Logger: logging.NewMockLogger(logging.FATAL), logged: make(chan struct{}, 8)}
+}
+
+func (r *panicRecorder) Error(args ...any) {
+	r.mu.Lock()
+	r.lines = append(r.lines, fmt.Sprintf("%+v", args))
+	r.mu.Unlock()
+
+	r.logged <- struct{}{}
+}
+
+func (r *panicRecorder) String() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return strings.Join(r.lines, "\n")
+}
+
+// serveCatchingPanic runs h and returns what ServeHTTP re-panicked with on the calling goroutine,
+// the way net/http would see it, along with the response recorder and the panic logger.
+func serveCatchingPanic(t *testing.T, fn Handler, timeout time.Duration) (recovered any, w *httptest.ResponseRecorder, rec *panicRecorder) {
+	t.Helper()
+
+	h := charHandler(fn, timeout)
+	rec = newPanicRecorder()
+	h.container.Logger = rec
+	w = httptest.NewRecorder()
+
+	func() {
+		defer func() { recovered = recover() }()
+
+		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody))
+	}()
+
+	return recovered, w, rec
+}
+
+// A handler panicking with http.ErrAbortHandler asks net/http to abort the response: no 500 envelope
+// and no panic log. The abort must reach net/http, so ServeHTTP re-panics it on its own goroutine.
+func TestHandler_ErrAbortHandler_Inline(t *testing.T) {
+	recovered, w, rec := serveCatchingPanic(t, func(*Context) (any, error) { panic(http.ErrAbortHandler) }, 0)
+
+	assert.Equal(t, http.ErrAbortHandler, recovered)
+	assert.Empty(t, w.Body.String(), "no error envelope is written")
+	assert.Empty(t, rec.String(), "an abort is not logged as a panic")
+}
+
+// On the goroutine path the abort branch returns before logPanic is reached, so no log can be
+// awaited; the re-panic and the empty body are the observable contract.
+func TestHandler_ErrAbortHandler_WithRequestTimeout(t *testing.T) {
+	recovered, w, _ := serveCatchingPanic(t, func(*Context) (any, error) { panic(http.ErrAbortHandler) }, time.Minute)
+
+	assert.Equal(t, http.ErrAbortHandler, recovered, "the re-panic must arrive on the ServeHTTP goroutine")
+	assert.Empty(t, w.Body.String(), "no error envelope is written")
+}
+
+func TestHandler_OrdinaryPanicStill500(t *testing.T) {
+	for _, timeout := range []time.Duration{0, time.Minute} {
+		recovered, w, rec := serveCatchingPanic(t, func(*Context) (any, error) { panic("boom") }, timeout)
+
+		// logPanic runs after the goroutine path has already released ServeHTTP.
+		select {
+		case <-rec.logged:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timeout %v: the panic was never logged", timeout)
+		}
+
+		assert.Nil(t, recovered, "timeout %v: an ordinary panic is recovered", timeout)
+		assert.Equal(t, http.StatusInternalServerError, w.Code, "timeout %v", timeout)
+		assert.Contains(t, rec.String(), "boom", "timeout %v", timeout)
+	}
+}
+
 // TestHandler_Char_PanicAfterPartialResult pins that a handler which panics
 // AFTER computing a value still yields the bare 500 envelope — the partial
 // result is discarded, not returned as 206.
