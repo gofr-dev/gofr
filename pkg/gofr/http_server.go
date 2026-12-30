@@ -131,6 +131,7 @@ func (s *httpServer) run(c *container.Container) {
 	}
 
 	c.Logf("Starting server on port: %d", s.port)
+	s.warnIncompleteTLS(c)
 
 	// Assign under the lock, then operate on the local copy so the blocking
 	// ListenAndServe call below never holds it. Shutdown reads srv under the
@@ -158,10 +159,25 @@ func (s *httpServer) run(c *container.Container) {
 		return
 	}
 
-	// If no certFile/keyFile is provided, run the HTTP server
+	// Unless both certFile and keyFile are provided, run the HTTP server
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		c.Errorf("error while listening to http server, err: %v", err)
 	}
+}
+
+// warnIncompleteTLS logs that the server falls back to plain HTTP because only one of CERT_FILE and
+// KEY_FILE is set, which otherwise looks the same as having asked for HTTP.
+func (s *httpServer) warnIncompleteTLS(c *container.Container) {
+	set, empty := "CERT_FILE", "KEY_FILE"
+
+	switch {
+	case (s.certFile == "") == (s.keyFile == ""):
+		return
+	case s.certFile == "":
+		set, empty = empty, set
+	}
+
+	c.Warnf("%s is set but %s is empty, serving plain HTTP; set both or neither", set, empty)
 }
 
 func (s *httpServer) Shutdown(ctx context.Context) error {
