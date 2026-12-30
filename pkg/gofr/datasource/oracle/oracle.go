@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
 	// Import for Oracle driver registration.
@@ -72,6 +73,14 @@ func (c *Client) UseTracer(tracer any) {
 }
 
 func (c *Client) Connect() {
+	if c.metrics != nil {
+		oracleBuckets := []float64{
+			50, 75, 100, 125, 150, 200, 300, 500, 750, 1000, 2000, 3000, 5000, 7500, 10000, // 50µs-10ms
+			25000, 50000, 100000, 250000, 500000, 1000000, 5000000, 10000000, 30000000, 60000000, 120000000, 180000000, // 25ms-3min
+		}
+		c.metrics.NewHistogram("app_oracle_stats", "Response time of Oracle queries in microseconds.", oracleBuckets...)
+	}
+
 	// Validation: check if host is non-empty.
 	if c.config.Host == "" {
 		c.logger.Errorf("invalid OracleDB host: host is empty")
@@ -110,6 +119,10 @@ func (c *Client) Connect() {
 // The method provides a standardized entry point for write and schema operations across gofr’s supported databases,
 // ensuring consistent usage patterns and compatibility with the gofr datasource interface conventions.
 func (c *Client) Exec(ctx context.Context, query string, args ...any) error {
+	if c.conn == nil {
+		return errNoConnection
+	}
+
 	tracedCtx, span := c.addTrace(ctx, "exec", query)
 
 	// Before the call, not after it. `defer f(time.Now())` evaluates its arguments where the defer
@@ -124,6 +137,10 @@ func (c *Client) Exec(ctx context.Context, query string, args ...any) error {
 // The dest parameter should be a pointer to a slice or other suitable container.
 // Query parameters can be passed via args to replace placeholders.
 func (c *Client) Select(ctx context.Context, dest any, query string, args ...any) error {
+	if c.conn == nil {
+		return errNoConnection
+	}
+
 	tracedCtx, span := c.addTrace(ctx, "select", query)
 
 	if reflect.TypeOf(dest).Kind() != reflect.Pointer || reflect.TypeOf(dest).Elem().Kind() != reflect.Slice {
@@ -312,11 +329,27 @@ func (c *Client) sendOperationStats(start time.Time, methodType, query, method s
 		Args:     args,
 	})
 
+	if c.metrics != nil {
+		c.metrics.RecordHistogram(context.Background(), "app_oracle_stats", float64(duration),
+			"hostname", c.config.Host, "database", c.config.Service, "type", getOperationType(query))
+	}
+
 	if span != nil {
 		defer span.End()
 
 		span.SetAttributes(attribute.Int64(fmt.Sprintf("oracle.%v.duration", method), duration))
 	}
+}
+
+// getOperationType returns the SQL verb of a query (SELECT, INSERT, ...): its first whitespace-separated
+// token, upper-cased.
+func getOperationType(query string) string {
+	fields := strings.Fields(query)
+	if len(fields) == 0 {
+		return ""
+	}
+
+	return strings.ToUpper(fields[0])
 }
 
 type Health struct {
@@ -332,6 +365,12 @@ func (c *Client) HealthCheck(ctx context.Context) (any, error) {
 
 	h.Details["host"] = c.config.Host
 	h.Details["database"] = c.config.Service
+
+	if c.conn == nil {
+		h.Status = StatusDown
+
+		return &h, errNoConnection
+	}
 
 	err := c.conn.Ping(ctx)
 	if err != nil {
