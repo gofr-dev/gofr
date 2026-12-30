@@ -21,15 +21,15 @@ type InfluxDB interface {
     DeleteOrganization(ctx context.Context, orgID string) error
     ListOrganization(ctx context.Context) (map[string]string, error)
 
-    CreateBucket(ctx context.Context, orgID, bucketName string) (string, error)
+    CreateBucket(ctx context.Context, orgID, bucket string) (string, error)
     DeleteBucket(ctx context.Context, bucketID string) error
     ListBuckets(ctx context.Context, org string) (map[string]string, error)
 
     Ping(ctx context.Context) (bool, error)
     HealthCheck(ctx context.Context) (any, error)
 
-    Query(ctx context.Context, org string, fluxQuery string) ([]map[string]any, error)
-    WritePoints(ctx context.Context, bucket string, org string, points []container.InfluxPoint) error
+    Query(ctx context.Context, org, fluxQuery string) ([]map[string]any, error)
+    WritePoint(ctx context.Context, org, bucket string, measurement string, tags map[string]string, fields map[string]any, timestamp time.Time) error
 }
 ```
 
@@ -50,29 +50,26 @@ When you register the client with `app.AddInfluxDB`, GoFr wires logs, the `app_i
 OpenCensus tracers passed to `client.UseTracer` still work and still receive the spans, but they are deprecated: GoFr logs a `WARN`, and support will be removed in a future release. Remove the `UseTracer` call to use GoFr's OpenTelemetry tracer.
 
 ## Example
+The client authenticates with `Token` only; the `Username` and `Password` fields of `influxdb.Config` are not used to connect.
+
 ```go
 package main
 
 import (
-"context"
-"fmt"
-"time"
+	"context"
 
 	"gofr.dev/pkg/gofr"
 	"gofr.dev/pkg/gofr/datasource/influxdb"
 )
 
 func main() {
-	
-    // Create a new GoFr application
-    app := gofr.New() 
-	
+	// Create a new GoFr application
+	app := gofr.New()
+
 	// Initialize InfluxDB client
 	client := influxdb.New(influxdb.Config{
-		Url:      "http://localhost:8086",
-		Username: "admin",
-		Password: "admin1234",
-		Token:    "<your-token>",
+		URL:   "http://localhost:8086",
+		Token: "<your-token>",
 	})
 
 	// Add InfluxDB to application context
