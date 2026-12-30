@@ -72,20 +72,12 @@ func (s *storageAdapter) removeAll(_ context.Context, name string) error {
 		return fmt.Errorf("%w: %q", errPathOutsideRoot, name)
 	}
 
-	conn, err := s.serverConn()
-	if err != nil {
-		return err
-	}
+	return s.withConn(func(conn *ftp.ServerConn) error {
+		w := s.newTreeRemover(conn)
+		defer w.close()
 
-	full := s.buildPath(rel)
-
-	s.cmdMu.Lock()
-	defer s.cmdMu.Unlock()
-
-	w := s.newTreeRemover(conn)
-	defer w.close()
-
-	return w.removePath(full)
+		return w.removePath(s.buildPath(rel))
+	})
 }
 
 // treeRemover deletes on the shared connection and lists with hidden entries. Some servers
