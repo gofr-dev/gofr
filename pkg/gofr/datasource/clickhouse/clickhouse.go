@@ -15,6 +15,7 @@ import (
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -163,10 +164,12 @@ func pushDBMetrics(conn Conn, metrics Metrics) {
 
 // Exec should be used for DDL and simple statements.
 // It should not be used for larger inserts or query iterations.
-func (c *Client) Exec(ctx context.Context, query string, args ...any) error {
+func (c *Client) Exec(ctx context.Context, query string, args ...any) (err error) {
 	tracedCtx, span := c.addTrace(ctx, "exec", query)
 
-	defer c.sendOperationStats(time.Now(), "Exec", query, "exec", span, args...)
+	defer func(start time.Time) {
+		c.sendOperationStats(start, "Exec", query, "exec", span, err, args...)
+	}(time.Now())
 
 	return c.conn.Exec(tracedCtx, query, args...)
 }
@@ -184,20 +187,24 @@ func (c *Client) Exec(ctx context.Context, query string, args ...any) error {
 // var user []User
 //
 // err = ctx.Clickhouse.Select(ctx, &user, "SELECT * FROM users") .
-func (c *Client) Select(ctx context.Context, dest any, query string, args ...any) error {
+func (c *Client) Select(ctx context.Context, dest any, query string, args ...any) (err error) {
 	tracedCtx, span := c.addTrace(ctx, "select", query)
 
-	defer c.sendOperationStats(time.Now(), "Select", query, "select", span, args...)
+	defer func(start time.Time) {
+		c.sendOperationStats(start, "Select", query, "select", span, err, args...)
+	}(time.Now())
 
 	return c.conn.Select(tracedCtx, dest, query, args...)
 }
 
 // AsyncInsert allows the user to specify whether the client should wait for the server to complete the insert or
 // respond once the data has been received.
-func (c *Client) AsyncInsert(ctx context.Context, query string, wait bool, args ...any) error {
+func (c *Client) AsyncInsert(ctx context.Context, query string, wait bool, args ...any) (err error) {
 	tracedCtx, span := c.addTrace(ctx, "async-insert", query)
 
-	defer c.sendOperationStats(time.Now(), "AsyncInsert", query, "async-insert", span, args...)
+	defer func(start time.Time) {
+		c.sendOperationStats(start, "AsyncInsert", query, "async-insert", span, err, args...)
+	}(time.Now())
 
 	return c.conn.AsyncInsert(tracedCtx, query, wait, args...)
 }
@@ -205,7 +212,7 @@ func (c *Client) AsyncInsert(ctx context.Context, query string, wait bool, args 
 // sendOperationStats records the duration of a database operation and logs the query context.
 // It also attaches metrics and trace attributes if enabled.
 func (c *Client) sendOperationStats(start time.Time, methodType, query string, method string,
-	span trace.Span, args ...any) {
+	span trace.Span, err error, args ...any) {
 	duration := time.Since(start).Microseconds()
 
 	c.logger.Debug(&Log{
@@ -217,6 +224,11 @@ func (c *Client) sendOperationStats(start time.Time, methodType, query string, m
 
 	if span != nil {
 		defer span.End()
+
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		}
 
 		span.SetAttributes(attribute.Int64(fmt.Sprintf("clickhouse.%v.duration", method), duration))
 	}

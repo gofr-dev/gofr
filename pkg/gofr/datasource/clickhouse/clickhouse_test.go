@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/mock/gomock"
@@ -216,6 +217,24 @@ type recordingSpan struct {
 	mu    sync.Mutex
 	attrs map[attribute.Key]attribute.Value
 	ended int
+
+	code     codes.Code
+	desc     string
+	recorded error
+}
+
+func (s *recordingSpan) SetStatus(code codes.Code, desc string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.code, s.desc = code, desc
+}
+
+func (s *recordingSpan) RecordError(err error, _ ...trace.EventOption) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.recorded = err
 }
 
 func (s *recordingSpan) SetAttributes(kv ...attribute.KeyValue) {
@@ -498,5 +517,59 @@ func Test_ClickHouse_OperationsWithTracer(t *testing.T) {
 
 			require.ErrorIs(t, err, tc.expErr)
 		})
+	}
+}
+
+func Test_ClickHouse_FailedCallMarksSpanError(t *testing.T) {
+	const query = "SELECT id FROM users WHERE id = ?"
+
+	var dest []struct{}
+
+	calls := map[string]struct {
+		call func(ctx context.Context, c *Client) error
+		mock func(conn *MockConn, err error)
+	}{
+		"exec": {func(ctx context.Context, c *Client) error { return c.Exec(ctx, query, 1) },
+			func(conn *MockConn, err error) { conn.EXPECT().Exec(gomock.Any(), query, 1).Return(err) }},
+		"select": {func(ctx context.Context, c *Client) error { return c.Select(ctx, &dest, query, 1) },
+			func(conn *MockConn, err error) { conn.EXPECT().Select(gomock.Any(), &dest, query, 1).Return(err) }},
+		"async-insert": {func(ctx context.Context, c *Client) error { return c.AsyncInsert(ctx, query, true, 1) },
+			func(conn *MockConn, err error) { conn.EXPECT().AsyncInsert(gomock.Any(), query, true, 1).Return(err) }},
+	}
+
+	for name, tc := range calls {
+		for _, driverErr := range []error{errDriver, nil} {
+			t.Run(fmt.Sprintf("%s/failed=%t", name, driverErr != nil), func(t *testing.T) {
+				mockConn, mockMetric, mockLogger, c := getClickHouseTestConnection(t)
+
+				span := &recordingSpan{attrs: map[attribute.Key]attribute.Value{}}
+				c.tracer = &recordingTracer{span: span}
+
+				tc.mock(mockConn, driverErr)
+				mockLogger.EXPECT().Debug(gomock.Any()).AnyTimes()
+				mockMetric.EXPECT().RecordHistogram(gomock.Any(), "app_clickhouse_stats", gomock.Any(),
+					"hosts", c.config.Hosts, "database", c.config.Database, "type", "SELECT").AnyTimes()
+
+				err := tc.call(t.Context(), &c)
+
+				span.mu.Lock()
+				defer span.mu.Unlock()
+
+				assert.Equal(t, 1, span.ended)
+
+				if driverErr == nil {
+					require.NoError(t, err)
+					assert.Equal(t, codes.Unset, span.code)
+					assert.NoError(t, span.recorded)
+
+					return
+				}
+
+				require.ErrorIs(t, err, errDriver)
+				assert.Equal(t, codes.Error, span.code)
+				assert.Equal(t, errDriver.Error(), span.desc)
+				require.ErrorIs(t, span.recorded, errDriver)
+			})
+		}
 	}
 }
