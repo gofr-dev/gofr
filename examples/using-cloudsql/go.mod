@@ -3,7 +3,7 @@ module gofr.dev/examples/using-cloudsql
 go 1.27.0
 
 require (
-	gofr.dev v1.66.0
+	gofr.dev v1.67.0
 	gofr.dev/pkg/gofr/datasource/cloudsql v0.0.0
 )
 
@@ -52,7 +52,6 @@ require (
 	github.com/jackc/puddle/v2 v2.2.4 // indirect
 	github.com/joho/godotenv v1.5.1 // indirect
 	github.com/klauspost/compress v1.21.0 // indirect
-	github.com/klauspost/cpuid/v2 v2.4.2 // indirect
 	github.com/lib/pq v1.12.3 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect

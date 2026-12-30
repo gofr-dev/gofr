@@ -6,7 +6,7 @@ require (
 	cloud.google.com/go/storage v1.71.1
 	github.com/stretchr/testify v1.12.1
 	go.uber.org/mock v0.6.0
-	gofr.dev v1.66.0
+	gofr.dev v1.67.0
 	golang.org/x/oauth2 v0.38.0
 	google.golang.org/api v0.317.0
 )
