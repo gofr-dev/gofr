@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -853,6 +854,54 @@ func TestCircuitBreaker_HTTP500_TripsCircuit(t *testing.T) {
 
 	require.ErrorIs(t, err, ErrCircuitOpen)
 	assert.Nil(t, resp)
+}
+
+// TestCircuitBreaker_OpensOnFailureAfterThreshold pins what Threshold means: that many consecutive
+// failures are tolerated and the next one opens the circuit, returning ErrCircuitOpen itself.
+func TestCircuitBreaker_OpensOnFailureAfterThreshold(t *testing.T) {
+	for _, threshold := range []int{1, 4} {
+		t.Run(fmt.Sprintf("threshold_%d", threshold), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}))
+			defer server.Close()
+
+			ctrl := gomock.NewController(t)
+			mockMetric := NewMockMetrics(ctrl)
+
+			mockMetric.EXPECT().RecordHistogram(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+			mockMetric.EXPECT().NewCounter(gomock.Any(), gomock.Any()).AnyTimes()
+			mockMetric.EXPECT().NewGauge(gomock.Any(), gomock.Any()).AnyTimes()
+			mockMetric.EXPECT().SetGauge(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+			mockMetric.EXPECT().IncrementCounter(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+
+			svc := &httpService{
+				Client:  &http.Client{},
+				url:     server.URL,
+				name:    "test-service",
+				Tracer:  otel.Tracer("gofr-http-client"),
+				Logger:  logging.NewMockLogger(logging.DEBUG),
+				Metrics: mockMetric,
+			}
+
+			cbConfig := CircuitBreakerConfig{Threshold: threshold, Interval: time.Hour}
+			cb := cbConfig.AddOption(svc)
+
+			for call := 1; call <= threshold; call++ {
+				resp, err := cb.Get(t.Context(), "fail", nil)
+				require.NoError(t, err, "call %d is within the threshold", call)
+				assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+				resp.Body.Close()
+			}
+
+			resp, err := cb.Get(t.Context(), "fail", nil)
+			if resp != nil {
+				resp.Body.Close()
+			}
+
+			require.ErrorIs(t, err, ErrCircuitOpen, "call %d exceeds the threshold", threshold+1)
+		})
+	}
 }
 
 type customTransport struct {

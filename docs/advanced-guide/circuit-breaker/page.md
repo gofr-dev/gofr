@@ -9,7 +9,7 @@ nextjs:
 # Circuit Breaker in HTTP Communication
 
 {% answer %}
-GoFr's `AddHTTPService` registers an instrumented HTTP client and accepts a `service.CircuitBreakerConfig`. Configure it with a failure threshold and a polling interval. When the failure count crosses the threshold, the breaker opens and short-circuits subsequent requests for fast failure; the polling interval drives recovery checks against the upstream's health endpoint so traffic resumes automatically once the dependency is healthy again.
+GoFr's `AddHTTPService` registers an instrumented HTTP client and accepts a `service.CircuitBreakerConfig`. Configure it with a failure threshold and a polling interval. When the failure count exceeds the threshold, the breaker opens and short-circuits subsequent requests for fast failure; the polling interval drives recovery checks against the upstream's health endpoint so traffic resumes automatically once the dependency is healthy again.
 {% /answer %}
 
 Calls to remote resources and services can fail due to temporary issues like slow network connections or timeouts, service unavailability. While transient faults can be mitigated using the "Retry pattern", there are cases where continual retries are futile, such as during severe service failures.
@@ -24,7 +24,7 @@ GoFr inherently provides the functionality, it can be enabled by passing circuit
 
 The circuit breaker tracks consecutive failed requests for a downstream service.
 
-- **Threshold:** The number of consecutive failed requests after which the circuit breaker transitions to an open state. While open, all requests to that service will fail immediately without making any actual outbound calls, effectively preventing request overflow to an already failing service.
+- **Threshold:** The number of consecutive failed requests tolerated. The next consecutive failure opens the circuit, and that request already returns `ErrCircuitOpen` (with `Threshold: 4`, the 5th failure). While open, all requests to that service will fail immediately without making any actual outbound calls, effectively preventing request overflow to an already failing service.
 
 
 
@@ -98,7 +98,7 @@ func main() {
 }
 ```
 
-Circuit breaker state changes to open when number of consecutive failed requests increases the threshold.
+Circuit breaker state changes to open when number of consecutive failed requests exceeds the threshold.
 When it is in open state, GoFr makes request to the health endpoint (default being - /.well-known/alive, or the custom endpoint if configured) at an equal interval of time provided in config.
 
 GoFr publishes the following metric to track circuit breaker state:

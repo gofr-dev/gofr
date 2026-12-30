@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"net/http"
+	"strings"
 )
 
 const AuthHeader = "Authorization"
@@ -15,6 +16,34 @@ func cloneHeaders(headers map[string]string) map[string]string {
 	maps.Copy(cloned, headers)
 
 	return cloned
+}
+
+// lookupHeader finds name in h without regard to letter case, as HTTP header names are case-insensitive.
+// Keys stay as the caller wrote them. If h holds several spellings of one name, which one is returned is undefined.
+func lookupHeader(h map[string]string, name string) (string, bool) {
+	if v, ok := h[name]; ok {
+		return v, true
+	}
+
+	for k, v := range h {
+		if strings.EqualFold(k, name) {
+			return v, true
+		}
+	}
+
+	return "", false
+}
+
+// setHeader sets name to value after removing every spelling of name already in h, so one request
+// never carries two keys for the same header. h must be a copy the caller owns.
+func setHeader(h map[string]string, name, value string) {
+	for k := range h {
+		if strings.EqualFold(k, name) {
+			delete(h, k)
+		}
+	}
+
+	h[name] = value
 }
 
 // headerExistsMessage names the header but not its value, which is usually a credential.

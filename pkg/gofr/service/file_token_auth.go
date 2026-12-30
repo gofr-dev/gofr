@@ -213,7 +213,7 @@ func (d *fileTokenDecorator) Unwrap() HTTP {
 func (d *fileTokenDecorator) inject(headers map[string]string) (map[string]string, error) {
 	headers = cloneHeaders(headers)
 
-	if existing, ok := headers[AuthHeader]; ok && existing != "" {
+	if existing, ok := lookupHeader(headers, AuthHeader); ok && existing != "" {
 		return nil, AuthErr{Err: errAuthHeaderPresent, Message: "authorization header already set on request"}
 	}
 
@@ -222,7 +222,7 @@ func (d *fileTokenDecorator) inject(headers map[string]string) (map[string]strin
 		return nil, err
 	}
 
-	headers[AuthHeader] = "Bearer " + token
+	setHeader(headers, AuthHeader, "Bearer "+token)
 
 	return headers, nil
 }

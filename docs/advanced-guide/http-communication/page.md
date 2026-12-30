@@ -29,8 +29,9 @@ Registration of multiple dependent services is quite easier, which is a common u
 
 Other provided options can be added additionally to coat the basic HTTP client with features like circuit-breaker and
 custom health check and add to the functionality of the HTTP service.
-The design choice for this was made such as many options as required can be added and are order agnostic,
-i.e. the order of the options is not important.
+As many options as required can be added. Options are applied in the order given, and each option wraps the ones
+registered before it, so the order changes behavior: `ConnectionPoolConfig` goes first, and see [Retries](#retries)
+and the [circuit breaker guide](/docs/advanced-guide/circuit-breaker) for the order of retries and the breaker.
 
 > Service names are to be kept unique to one service.
 
@@ -109,6 +110,8 @@ func Customer(ctx *gofr.Context) (any, error) {
 	paymentSvc := ctx.GetHTTPService("payment")
 
 	// Use the Get method to call the GET /user endpoint of payments service
+	// `path` may start with `/` or not; the address and path are joined with one `/`, and a trailing `/`
+	// on the path is dropped unless the path carries a query.
 	resp, err := paymentSvc.Get(ctx, "user", nil)
 	if err != nil {
 		return nil, err
@@ -163,6 +166,8 @@ GoFr provides its user with additional configurational options while registering
 
   **Important**: `ConnectionPoolConfig` must be applied **first** when using multiple options, as it needs access to the underlying HTTP client transport.
 
+> The auth options below look for an existing `Authorization` (or `X-API-KEY`) header without regard to letter case, so a call that already sets `authorization` gets the "already exists" error rather than a second header (for OAuth and file-token auth, only when the value is non-empty; an empty value is replaced). Two keys in one map that differ only in case are not supported.
+
 - **APIKeyConfig** - This option allows the user to set the `API-Key` Based authentication as the default auth for downstream HTTP Service.
 
   Redirects are followed, up to the same limit of 10 that `net/http` applies. The key is sent only to the host it was configured for and to that host's subdomains; it is dropped when a redirect goes to any other host, or when it downgrades from `https` to `http`. It follows the rule `net/http` applies to the `Authorization` header, with one difference: `Authorization` is still sent on an `https` to `http` hop to the same host while the api key is dropped there. As with `Authorization`, the drop is sticky: once a hop leaves the original host the key is not sent again, even if a later redirect points back at it.
@@ -181,8 +186,8 @@ echo -n "your-password" | base64
 
 - **OAuthConfig** - This option allows the user to add `OAuth` as default auth for downstream HTTP Service. The access token is cached and reused until it is close to expiring, so a new one is not requested on every call. Concurrent requests share a single token grant, and a failed grant is not cached so it is retried on the next call. The configuration is read once, when the service is registered.
 - **FileTokenAuthConfig** - This option reads a bearer token from a file and refreshes it periodically, injecting an `Authorization: Bearer <token>` header on every outgoing call. It is intended for Kubernetes projected service account tokens, which are rotated on disk. See [File-Based Token Authentication](#file-based-token-authentication) below.
-- **CircuitBreakerConfig** - This option allows the user to configure the GoFr Circuit Breaker's `threshold` and `interval` for the failing downstream HTTP Service calls. If the failing calls exceeds the threshold the circuit breaker will automatically be enabled.
-- **DefaultHeaders** - This option allows the user to set some default headers that will be propagated to the downstream HTTP Service every time it is being called.
+- **CircuitBreakerConfig** - This option allows the user to configure the GoFr Circuit Breaker's `threshold` and `interval` for the failing downstream HTTP Service calls. If the number of consecutive failing calls exceeds the threshold the circuit breaker will automatically be enabled.
+- **DefaultHeaders** - This option allows the user to set some default headers that will be propagated to the downstream HTTP Service every time it is being called. Header names are matched without regard to letter case, and a default header replaces a call header of the same name.
 - **HealthConfig** - This option allows the user to add the `HealthEndpoint` along with `Timeout` to enable and perform the timely health checks for downstream HTTP Service.
 - **RetryConfig** - This option allows the user to add the maximum number of retry count before returning error if any downstream HTTP Service fails. Retries are triggered for network errors and status codes **> 500** (e.g., 503 Service Unavailable). HTTP 500 is not retried. Retries stop as soon as the caller's context is canceled or past its deadline -- including a deadline that passes while an attempt is already on the wire -- and the error of the attempt it ended is returned. A `MaxRetries` of `0` or less makes a single attempt. Optional fields add waits between attempts (backoff with jitter), honor `Retry-After`, retry only methods that are safe to repeat, bound each attempt, and cap retries with a budget. See [Retries](#retries) below.
 - **RateLimiterConfig** -  This option allows the user to configure rate limiting for downstream service calls using token bucket algorithm. It controls the request rate to prevent overwhelming dependent services and supports both in-memory and Redis-based implementations. A path that does not parse as a URL (for example one with a bad percent escape such as `%zz`) returns the URL parse error (a `*url.Error`), as the service does without `RateLimiterConfig`, and does not use a token.

@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"maps"
 	"net/http"
 )
 
@@ -96,7 +95,9 @@ func (a *customHeader) QueryWithHeaders(ctx context.Context, path string, queryP
 func setCustomHeader(headers, customHeader map[string]string) map[string]string {
 	headers = cloneHeaders(headers)
 
-	maps.Copy(headers, customHeader)
+	for k, v := range customHeader {
+		setHeader(headers, k, v)
+	}
 
 	return headers
 }
