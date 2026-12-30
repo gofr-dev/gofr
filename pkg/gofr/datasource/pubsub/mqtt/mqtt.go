@@ -167,7 +167,7 @@ func (m *MQTT) Subscribe(ctx context.Context, topic string) (*pubsub.Message, er
 			PubSubBackend: mqttBackend,
 		})
 
-		return msg, nil
+		return msg.WithSpan(span), nil
 	case <-subs.done:
 		return nil, nil
 	case <-ctx.Done():

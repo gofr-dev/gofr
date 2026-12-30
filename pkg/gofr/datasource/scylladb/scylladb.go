@@ -119,10 +119,10 @@ func (c *Client) Exec(stmt string, values ...any) error {
 
 // ExecWithCtx executes a CQL statement by using the context,statement,values and returns error.
 func (c *Client) ExecWithCtx(ctx context.Context, stmt string, values ...any) error {
-	span := c.addTrace(ctx, "exec", stmt)
+	ctx, span := c.addTrace(ctx, "exec", stmt)
 	defer c.sendOperationStats(&QueryLog{Operation: "ExecWithCtx", Query: stmt, Keyspace: c.config.Keyspace}, time.Now(), "exec", span)
 
-	return c.scylla.session.Query(stmt, values...).Exec()
+	return c.scylla.session.Query(stmt, values...).ExecWithCtx(ctx)
 }
 
 // ExecCAS performs Compare and Set operation on ScyllaDB cluster.
@@ -139,7 +139,7 @@ func (c *Client) ExecCASWithCtx(ctx context.Context, dest any, stmt string, valu
 		err     error
 	)
 
-	span := c.addTrace(ctx, "exec-cas", stmt)
+	ctx, span := c.addTrace(ctx, "exec-cas", stmt)
 
 	defer c.sendOperationStats(&QueryLog{Operation: "ExecCASWithCtx", Query: stmt, Keyspace: c.config.Keyspace}, time.Now(), "exec-cas", span)
 
@@ -151,7 +151,7 @@ func (c *Client) ExecCASWithCtx(ctx context.Context, dest any, stmt string, valu
 	}
 
 	rv := rvo.Elem()
-	q := c.scylla.session.Query(stmt, values...)
+	q := c.scylla.session.Query(stmt, values...).withContext(ctx)
 
 	switch rv.Kind() {
 	case reflect.Struct:
@@ -178,7 +178,7 @@ func (c *Client) ExecCASWithCtx(ctx context.Context, dest any, stmt string, valu
 //
 //nolint:exhaustive // We just want to take care of slice and struct in this case
 func (c *Client) QueryWithCtx(ctx context.Context, dest any, stmt string, values ...any) (err error) {
-	span := c.addTrace(ctx, "query", stmt)
+	ctx, span := c.addTrace(ctx, "query", stmt)
 
 	defer c.sendOperationStats(&QueryLog{Operation: "QueryWithCtx", Query: stmt, Keyspace: c.config.Keyspace}, time.Now(), "query", span)
 
@@ -189,7 +189,7 @@ func (c *Client) QueryWithCtx(ctx context.Context, dest any, stmt string, values
 	}
 
 	rv := rvo.Elem()
-	iter := c.scylla.session.Query(stmt, values...).Iter()
+	iter := c.scylla.session.Query(stmt, values...).withContext(ctx).Iter()
 
 	// gocql only reports a failed query through Close, Scan/NumRows just look
 	// like an empty result set. Close on every path and keep the first error.
@@ -282,7 +282,7 @@ func (c *Client) BatchQuery(name, stmt string, values ...any) error {
 
 // BatchQueryWithCtx executes Query with  the provided context,batch name, statement and values.
 func (c *Client) BatchQueryWithCtx(ctx context.Context, name, stmt string, values ...any) error {
-	span := c.addTrace(ctx, "batch-query", stmt)
+	_, span := c.addTrace(ctx, "batch-query", stmt)
 
 	defer c.sendOperationStats(&QueryLog{
 		Operation: "BatchQueryWithCtx",
@@ -302,7 +302,7 @@ func (c *Client) BatchQueryWithCtx(ctx context.Context, name, stmt string, value
 
 // ExecuteBatchWithCtx executes batch with provided context, batch name and returns err.
 func (c *Client) ExecuteBatchWithCtx(ctx context.Context, name string) error {
-	span := c.addTrace(ctx, "execute-batch", "batch")
+	ctx, span := c.addTrace(ctx, "execute-batch", "batch")
 
 	defer c.sendOperationStats(&QueryLog{
 		Operation: "ExecuteBatchWithCtx",
@@ -315,7 +315,7 @@ func (c *Client) ExecuteBatchWithCtx(ctx context.Context, name string) error {
 		return errBatchNotInitialized
 	}
 
-	return c.scylla.session.executeBatch(b)
+	return c.scylla.session.executeBatch(b.withContext(ctx))
 }
 
 // ExecuteBatchCAS executes a Compare and set operation on ScyllaDB cluster using the provided batch name.
@@ -325,7 +325,7 @@ func (c *Client) ExecuteBatchCAS(name string, dest ...any) (bool, error) {
 
 // ExecuteBatchCASWithCtx takes default context, batch name and destination returns bool and error.
 func (c *Client) ExecuteBatchCASWithCtx(ctx context.Context, name string, dest ...any) (bool, error) {
-	span := c.addTrace(ctx, "execute-batch-cas", "batch")
+	ctx, span := c.addTrace(ctx, "execute-batch-cas", "batch")
 
 	defer c.sendOperationStats(&QueryLog{
 		Operation: "ExecuteBatchCASWithCtx",
@@ -338,7 +338,7 @@ func (c *Client) ExecuteBatchCASWithCtx(ctx context.Context, name string, dest .
 		return false, errBatchNotInitialized
 	}
 
-	return c.scylla.session.executeBatchCAS(b, dest...)
+	return c.scylla.session.executeBatchCAS(b.withContext(ctx), dest...)
 }
 
 // ExecuteBatch executes a previously initialized batch operation in a ScyllaDB cluster

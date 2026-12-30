@@ -18,7 +18,7 @@ func (c *Client) ExecuteBatchCAS(name string, dest ...any) (bool, error) {
 }
 
 func (c *Client) BatchQueryWithCtx(ctx context.Context, name, stmt string, values ...any) error {
-	span := c.addTrace(ctx, "batch-query", stmt)
+	_, span := c.addTrace(ctx, "batch-query", stmt)
 
 	defer c.sendOperationStats(&QueryLog{
 		Operation: "BatchQueryWithCtx",
@@ -37,7 +37,7 @@ func (c *Client) BatchQueryWithCtx(ctx context.Context, name, stmt string, value
 }
 
 func (c *Client) ExecuteBatchWithCtx(ctx context.Context, name string) error {
-	span := c.addTrace(ctx, "execute-batch", "batch")
+	ctx, span := c.addTrace(ctx, "execute-batch", "batch")
 
 	defer c.sendOperationStats(&QueryLog{
 		Operation: "ExecuteBatchWithCtx",
@@ -50,11 +50,11 @@ func (c *Client) ExecuteBatchWithCtx(ctx context.Context, name string) error {
 		return errBatchNotInitialized
 	}
 
-	return c.cassandra.session.executeBatch(b)
+	return c.cassandra.session.executeBatch(b.withContext(ctx))
 }
 
 func (c *Client) ExecuteBatchCASWithCtx(ctx context.Context, name string, dest ...any) (bool, error) {
-	span := c.addTrace(ctx, "execute-batch-cas", "batch")
+	ctx, span := c.addTrace(ctx, "execute-batch-cas", "batch")
 
 	defer c.sendOperationStats(&QueryLog{
 		Operation: "ExecuteBatchCASWithCtx",
@@ -67,5 +67,5 @@ func (c *Client) ExecuteBatchCASWithCtx(ctx context.Context, name string, dest .
 		return false, errBatchNotInitialized
 	}
 
-	return c.cassandra.session.executeBatchCAS(b, dest...)
+	return c.cassandra.session.executeBatchCAS(b.withContext(ctx), dest...)
 }

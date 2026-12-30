@@ -199,13 +199,15 @@ func generateMongoURI(config *Config) (uri, host string, err error) {
 	q.Set("authSource", "admin")
 	u.RawQuery = q.Encode()
 
-	return u.String(), u.Hostname(), nil
+	// Keep the host used for logs, metrics and health independent of the credentials in u.
+	return u.String(), config.Host, nil
 }
 
 func getDBHost(uri string) (host string, err error) {
 	parsedURL, err := url.ParseRequestURI(uri)
 	if err != nil {
-		return "", err
+		// The parser error quotes the input URI, which may contain credentials.
+		return "", errParseHost
 	}
 
 	if parsedURL.Scheme != schemeMongoDB && parsedURL.Scheme != schemeMongoDBSRV {
@@ -493,7 +495,13 @@ func (c *Client) HealthCheck(ctx context.Context) (any, error) {
 }
 
 func (c *Client) StartSession() (any, error) {
-	_, done := c.instrumentQuery(context.Background(), "", "startSession", nil, nil, nil)
+	return c.StartSessionContext(context.Background())
+}
+
+// StartSessionContext attaches session creation to the caller's trace. The driver
+// creates the session locally. Pass a context separately to each operation.
+func (c *Client) StartSessionContext(ctx context.Context) (any, error) {
+	_, done := c.instrumentQuery(ctx, "", "startSession", nil, nil, nil)
 	defer done()
 
 	db, err := c.db()

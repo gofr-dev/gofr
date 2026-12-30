@@ -14,6 +14,8 @@ import (
 	"go.mongodb.org/mongo-driver/mongo/integration/mtest"
 	"go.mongodb.org/mongo-driver/mongo/options"
 	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.uber.org/mock/gomock"
 )
 
@@ -36,11 +38,22 @@ func TestClient_Connect(t *testing.T) {
 			expDatabase: "test",
 		},
 		{
-			desc:   "server unreachable registers metrics and keeps the client",
-			config: Config{URI: "mongodb://127.0.0.1:1/test", Database: "test", ConnectionTimeout: 200 * time.Millisecond},
+			desc:   "malformed URI is omitted from the error log",
+			config: Config{URI: "mongodb://user:uri-secret@localhost:bad/test", Database: "test"},
 			setupMocks: func(l *MockLogger, m *MockMetrics) {
 				m.EXPECT().NewHistogram("app_mongo_stats", gomock.Any(), gomock.Any())
-				l.EXPECT().Debugf(gomock.Any(), gomock.Any(), gomock.Any())
+				l.EXPECT().Errorf("error generating MongoDB URI: %v", errParseHost)
+			},
+			expDatabase: "test",
+		},
+		{
+			desc: "server unreachable registers metrics and keeps the client",
+			config: Config{
+				URI: "mongodb://user:uri-secret@127.0.0.1:1/test", Database: "test", ConnectionTimeout: 200 * time.Millisecond,
+			},
+			setupMocks: func(l *MockLogger, m *MockMetrics) {
+				m.EXPECT().NewHistogram("app_mongo_stats", gomock.Any(), gomock.Any())
+				l.EXPECT().Debugf("connecting to MongoDB at %v to database %v", "127.0.0.1", "test")
 				l.EXPECT().Errorf(gomock.Any(), "127.0.0.1", gomock.Any())
 			},
 			expURI:      "127.0.0.1",
@@ -61,6 +74,10 @@ func TestClient_Connect(t *testing.T) {
 			client.UseLogger(logger)
 			client.UseMetrics(metrics)
 			client.Connect()
+
+			if client.Database != nil {
+				t.Cleanup(func() { _ = client.Client().Disconnect(context.Background()) })
+			}
 
 			require.Equal(t, tc.expURI, client.uri)
 			require.Equal(t, tc.expDatabase, client.database)
@@ -201,7 +218,7 @@ func TestGetDBHost(t *testing.T) {
 			name:        "Empty URI",
 			uri:         "",
 			expected:    "",
-			expectedErr: "parse \"\": empty url",
+			expectedErr: "failed to parse host from MongoDB URI",
 		},
 		{
 			name:        "Malformed URI",
@@ -725,6 +742,36 @@ func Test_Drop(t *testing.T) {
 	})
 }
 
+func TestStartSessionContextParent(t *testing.T) {
+	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt.Run("child of caller", func(mt *mtest.T) {
+		recorder := tracetest.NewSpanRecorder()
+
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+		defer func() { require.NoError(mt, tp.Shutdown(mt.Context())) }()
+
+		ctrl := gomock.NewController(mt)
+		logger, metrics := NewMockLogger(ctrl), NewMockMetrics(ctrl)
+		logger.EXPECT().Debug(gomock.Any())
+		metrics.EXPECT().RecordHistogram(gomock.Any(), "app_mongo_stats", gomock.Any(),
+			"hostname", gomock.Any(), "database", gomock.Any(), "type", "startSession")
+
+		client := Client{Database: mt.DB, logger: logger, metrics: metrics, tracer: tp.Tracer("mongo")}
+
+		ctx, caller := tp.Tracer("test").Start(mt.Context(), "request")
+		defer caller.End()
+
+		sess, err := client.StartSessionContext(ctx)
+		require.NoError(mt, err)
+		sess.(Transaction).EndSession(ctx)
+
+		spans := recorder.Ended()
+		require.Len(mt, spans, 1)
+		assert.Equal(mt, "mongodb-startSession", spans[0].Name())
+		assert.Equal(mt, caller.SpanContext(), spans[0].Parent())
+	})
+}
+
 func TestClient_StartSession(t *testing.T) {
 	// Create a connected client using the mock database
 	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
@@ -917,11 +964,14 @@ func TestClient_ServerUnreachable(t *testing.T) {
 	metrics.EXPECT().NewHistogram("app_mongo_stats", gomock.Any(), gomock.Any())
 	metrics.EXPECT().RecordHistogram(gomock.Any(), "app_mongo_stats", gomock.Any(),
 		"hostname", "127.0.0.1", "database", "test", "type", gomock.Any()).AnyTimes()
-	logger.EXPECT().Debugf(gomock.Any(), gomock.Any(), gomock.Any())
-	logger.EXPECT().Errorf(gomock.Any(), gomock.Any(), gomock.Any())
+	logger.EXPECT().Debugf("connecting to MongoDB at %v to database %v", "127.0.0.1", "test")
+	logger.EXPECT().Errorf(gomock.Any(), "127.0.0.1", gomock.Any())
 	logger.EXPECT().Debug(gomock.Any()).AnyTimes()
 
-	client := New(Config{URI: "mongodb://127.0.0.1:1/test", Database: "test", ConnectionTimeout: 100 * time.Millisecond})
+	client := New(Config{
+		Host: "127.0.0.1", Port: 1, Database: "test", User: "user", Password: "config-secret",
+		ConnectionTimeout: 100 * time.Millisecond,
+	})
 	client.UseLogger(logger)
 	client.UseMetrics(metrics)
 	client.Connect()
