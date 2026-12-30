@@ -66,6 +66,7 @@ func createEmployeeTable() migration.Migrate {
 `migration.Datasource` contains the supported datasources, i.e., Redis and SQL (MySQL and PostgreSQL).
 All migrations run within a transaction.
 If that transaction cannot be opened, for example because the database connection was reset, the migration is not run, any transaction already opened for another datasource is rolled back, and the application exits with a fatal error, the same as when a migration returns an error.
+A migration that panics is handled the same way: its transaction is rolled back, the panic and its stack trace are logged, and the application exits with a fatal error. The migration is not recorded, so it runs again on the next start.
 
 For MySQL, use `IF EXISTS` and `IF NOT EXISTS` in DDL commands because MySQL implicitly commits these statements.
 
