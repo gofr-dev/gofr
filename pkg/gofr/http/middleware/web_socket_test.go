@@ -72,10 +72,9 @@ func TestWSConnectionCreate_Error(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, req)
 
-	// No response expected, status code should be 400 (Bad Request)
-	if status := recorder.Code; status != http.StatusBadRequest {
-		t.Errorf("Unexpected status code: %d", status)
-	}
+	// The upgrader wrote nothing, so the middleware answers 400 rather than an implicit 200.
+	assert.Equal(t, http.StatusBadRequest, recorder.Code)
+	assert.Contains(t, recorder.Body.String(), "Bad Request")
 }
 
 func Test_WSConnectionCreate_Success(t *testing.T) {
@@ -202,13 +201,62 @@ func TestWSHandlerUpgrade_Char_UpgradeFailure(t *testing.T) {
 	WSHandlerUpgrade(mockContainer, wsManager)(inner).ServeHTTP(rec, withWebSocketRoute(req))
 
 	assert.False(t, called, "inner handler must not run after a failed upgrade")
+	// The mock upgrader writes nothing, so the middleware falls back to a 400 response.
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
-	// http.Error's exact wire shape: plain text, sniffing disabled, trailing \n.
-	assert.Equal(t, "text/plain; charset=utf-8", rec.Header().Get("Content-Type"))
-	assert.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
-	assert.Equal(t, "Could not open WebSocket connection\n", rec.Body.String())
+	assert.Equal(t, "Bad Request\n", rec.Body.String())
 
 	assert.Empty(t, wsManager.ListConnections())
+}
+
+// TestWSHandlerUpgrade_UpgraderWroteResponseNoSecondWrite: an upgrader that already answered
+// (here 401) must not get a fallback body appended.
+func TestWSHandlerUpgrade_UpgraderWroteResponseNoSecondWrite(t *testing.T) {
+	mockUpgrader, wsManager := initializeWebSocketMocks(t)
+	mockContainer, _ := container.NewMockContainer(t)
+
+	mockUpgrader.EXPECT().Upgrade(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(w http.ResponseWriter, _ *http.Request, _ http.Header) (*websocket.Conn, error) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+
+			return nil, errConnection
+		}).Times(1)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/ws", http.NoBody)
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+
+	rec := httptest.NewRecorder()
+
+	WSHandlerUpgrade(mockContainer, wsManager)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
+		ServeHTTP(rec, withWebSocketRoute(req))
+
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	assert.Equal(t, "unauthorized\n", rec.Body.String())
+}
+
+// TestWSHandlerUpgrade_BadOriginWritesOnlyUpgraderResponse uses the real gorilla upgrader, which
+// writes its own error response for a failed handshake; GoFr must not append a second body.
+func TestWSHandlerUpgrade_BadOriginWritesOnlyUpgraderResponse(t *testing.T) {
+	mockContainer, _ := container.NewMockContainer(t)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/ws", http.NoBody)
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Sec-WebSocket-Version", "13")
+	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	req.Header.Set("Origin", "https://other.example.com")
+
+	var called bool
+
+	inner := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true })
+
+	rec := httptest.NewRecorder()
+
+	WSHandlerUpgrade(mockContainer, gofrWebSocket.New())(inner).ServeHTTP(rec, withWebSocketRoute(req))
+
+	assert.False(t, called)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, "Forbidden\n", rec.Body.String())
 }
 
 // TestWSHandlerUpgrade_Char_UpgradeSuccess pins the success branch: the connection is
