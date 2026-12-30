@@ -105,7 +105,6 @@ func (s scyllaMigrator) commitMigration(c *container.Container, data *transactio
 
 func (s scyllaMigrator) rollback(c *container.Container, data *transactionData) {
 	s.migrator.rollback(c, data)
-	c.Fatalf("Migration %v failed.", data.MigrationNumber)
 }
 
 func (s scyllaMigrator) lock(ctx context.Context, cancel context.CancelFunc, c *container.Container, ownerID string) error {

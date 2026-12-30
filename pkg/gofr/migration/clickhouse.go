@@ -103,8 +103,6 @@ func (ch clickHouseMigrator) commitMigration(c *container.Container, data *trans
 
 func (ch clickHouseMigrator) rollback(c *container.Container, data *transactionData) {
 	ch.migrator.rollback(c, data)
-
-	c.Fatalf("migration %v failed and rolled back", data.MigrationNumber)
 }
 
 func (ch clickHouseMigrator) lock(ctx context.Context, cancel context.CancelFunc, c *container.Container, ownerID string) error {

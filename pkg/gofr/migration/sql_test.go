@@ -17,12 +17,15 @@ import (
 )
 
 var (
-	errCreateTable  = errors.New("create table error")
-	errDuplicateKey = errors.New("duplicate key")
-	errDB           = errors.New("db error")
-	errUpdateFailed = errors.New("update failed")
-	errSQLExec      = errors.New("exec error")
-	errSQLCommit    = errors.New("commit error")
+	errCreateTable    = errors.New("create table error")
+	errDuplicateKey   = errors.New("duplicate key")
+	errDB             = errors.New("db error")
+	errDuplicate      = errors.New(`pq: duplicate key value violates unique constraint "pg_type_typname_nsp_index"`)
+	errRelationExists = errors.New(`pq: relation "gofr_migrations" already exists (42P07)`)
+	errTypeExists     = errors.New(`pq: type "gofr_migrations" already exists (42710)`)
+	errUpdateFailed   = errors.New("update failed")
+	errSQLExec        = errors.New("exec error")
+	errSQLCommit      = errors.New("commit error")
 )
 
 func TestQuery(t *testing.T) {
@@ -373,10 +376,13 @@ func TestSQLBeginTransaction_InnerErrorRollsBackSQLTx(t *testing.T) {
 
 func TestRollbackNoTransaction(t *testing.T) {
 	mockContainer, _ := container.NewMockContainer(t)
+	mockMigrator := NewMockmigrator(gomock.NewController(t))
+	data := transactionData{}
 
-	migrator := sqlMigrator{}
+	// The other datasources must still be rolled back.
+	mockMigrator.EXPECT().rollback(mockContainer, &data)
 
-	migrator.rollback(mockContainer, &transactionData{})
+	sqlMigrator{migrator: mockMigrator}.rollback(mockContainer, &data)
 }
 
 func TestApply(t *testing.T) {
@@ -887,7 +893,7 @@ func TestSQLMigrator_RollbackSuccess(t *testing.T) {
 	mockMigrator := NewMockmigrator(ctrl)
 	m := sqlMigrator{SQL: mockContainer.SQL, migrator: mockMigrator}
 
-	// Set mock logger to avoid os.Exit(1)
+	// Any call to Fatalf fails the test: rollback must not exit the process.
 	mockLogger := container.NewMockLogger(ctrl)
 	mockContainer.Logger = mockLogger
 
@@ -901,12 +907,66 @@ func TestSQLMigrator_RollbackSuccess(t *testing.T) {
 	mocks.SQL.ExpectRollback()
 	mockMigrator.EXPECT().rollback(mockContainer, &data)
 
-	// Fatalf is expected on rollback
-	mockLogger.EXPECT().Fatalf(gomock.Any(), gomock.Any())
+	m.rollback(mockContainer, &data)
 
-	assert.NotPanics(t, func() {
-		m.rollback(mockContainer, &data)
-	})
+	require.NoError(t, mocks.SQL.ExpectationsWereMet())
+}
+
+func TestSQLMigrator_CheckAndCreateMigrationTable_RetriesDuplicateKey(t *testing.T) {
+	testCases := []struct {
+		desc string
+		// failIdx is the index of the create statement whose first attempt fails with err.
+		failIdx int
+		err     error
+	}{
+		{desc: "migrations table, duplicate key", failIdx: 0, err: errDuplicate},
+		{desc: "locks table, duplicate key", failIdx: 1, err: errDuplicate},
+		{desc: "migrations table, relation already exists", failIdx: 0, err: errRelationExists},
+		{desc: "locks table, relation already exists", failIdx: 1, err: errRelationExists},
+		{desc: "migrations table, type already exists", failIdx: 0, err: errTypeExists},
+		{desc: "locks table, type already exists", failIdx: 1, err: errTypeExists},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			t.Cleanup(ctrl.Finish)
+
+			mockContainer, mocks := container.NewMockContainer(t)
+			mockMigrator := NewMockmigrator(ctrl)
+			m := sqlMigrator{SQL: mockContainer.SQL, migrator: mockMigrator}
+
+			for i, q := range []string{createSQLGoFrMigrationsTable, createSQLGoFrMigrationLocksTable} {
+				if i == tc.failIdx {
+					mocks.SQL.ExpectExec(q).WillReturnError(tc.err)
+				}
+
+				mocks.SQL.ExpectExec(q).WillReturnResult(sqlmock.NewResult(0, 0))
+			}
+
+			mockMigrator.EXPECT().checkAndCreateMigrationTable(mockContainer).Return(nil)
+
+			require.NoError(t, m.checkAndCreateMigrationTable(mockContainer))
+			require.NoError(t, mocks.SQL.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestSQLMigrator_CheckAndCreateMigrationTable_DuplicateKeyTwice(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	t.Cleanup(ctrl.Finish)
+
+	mockContainer, mocks := container.NewMockContainer(t)
+	m := sqlMigrator{SQL: mockContainer.SQL, migrator: NewMockmigrator(ctrl)}
+
+	// Exactly two attempts: the original and one retry, then the error is returned.
+	mocks.SQL.ExpectExec(createSQLGoFrMigrationsTable).WillReturnError(errDuplicate)
+	mocks.SQL.ExpectExec(createSQLGoFrMigrationsTable).WillReturnError(errDuplicate)
+
+	err := m.checkAndCreateMigrationTable(mockContainer)
+
+	require.ErrorIs(t, err, errDuplicate)
+	require.NoError(t, mocks.SQL.ExpectationsWereMet())
 }
 
 func TestSQLMigrator_UnlockError(t *testing.T) {
@@ -928,9 +988,45 @@ func TestSQLMigrator_UnlockError(t *testing.T) {
 		WithArgs("gofr_migrations_lock", "owner-1").WillReturnError(testErr)
 
 	mockLogger.EXPECT().Errorf(gomock.Any(), gomock.Any()).Times(1)
+	mockMigrator.EXPECT().unlock(mockContainer, "owner-1").Return(nil)
 
 	err := m.unlock(mockContainer, "owner-1")
 	assert.Equal(t, errLockReleaseFailed, err)
+}
+
+func TestSQLMigrator_Unlock_FailureStillReleasesNext(t *testing.T) {
+	testCases := []struct {
+		desc    string
+		nextErr error
+	}{
+		{desc: "next unlock succeeds", nextErr: nil},
+		{desc: "next unlock fails too", nextErr: errDB},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			t.Cleanup(ctrl.Finish)
+
+			mockContainer, mocks := container.NewMockContainer(t)
+			mockMigrator := NewMockmigrator(ctrl)
+			m := sqlMigrator{SQL: mockContainer.SQL, migrator: mockMigrator}
+
+			mocks.SQL.ExpectDialect().WillReturnString("mysql")
+			mocks.SQL.ExpectExec(deleteLockMySQL).WithArgs(lockKey, "owner-1").WillReturnError(errDB)
+
+			// The old early return skipped this call, so the next datasource's lock was left to expire.
+			mockMigrator.EXPECT().unlock(mockContainer, "owner-1").Return(tc.nextErr).Times(1)
+
+			err := m.unlock(mockContainer, "owner-1")
+
+			require.ErrorIs(t, err, errLockReleaseFailed)
+
+			if tc.nextErr != nil {
+				require.ErrorIs(t, err, tc.nextErr)
+			}
+		})
+	}
 }
 
 func TestSQLMigrator_CheckAndCreateMigrationTable_Error(t *testing.T) {
@@ -1136,11 +1232,13 @@ func TestSQLMigrator_Unlock_Errors(t *testing.T) {
 			mockLogger := container.NewMockLogger(ctrl)
 			mockContainer.Logger = mockLogger
 
-			m := sqlMigrator{SQL: mockContainer.SQL, migrator: NewMockmigrator(ctrl)}
+			mockMigrator := NewMockmigrator(ctrl)
+			m := sqlMigrator{SQL: mockContainer.SQL, migrator: mockMigrator}
 
 			mocks.SQL.ExpectDialect().WillReturnString(tc.dialect)
 			mocks.SQL.ExpectExec(tc.deleteQuery).WithArgs(lockKey, "owner-1").WillReturnResult(tc.result)
 			mockLogger.EXPECT().Errorf(tc.expLog, tc.expLogArgs...)
+			mockMigrator.EXPECT().unlock(mockContainer, "owner-1").Return(nil)
 
 			err := m.unlock(mockContainer, "owner-1")
 

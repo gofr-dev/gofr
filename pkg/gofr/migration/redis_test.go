@@ -430,49 +430,24 @@ func TestRedisMigrator_CommitMigration_ExecError(t *testing.T) {
 }
 
 func TestRedisMigrator_Rollback(t *testing.T) {
-	tests := []struct {
-		desc   string
-		result *goRedis.Cmd
-	}{
-		{desc: "lock owned by this process is released", result: goRedis.NewCmdResult(int64(1), nil)},
-		{desc: "lock held by another process is left alone", result: goRedis.NewCmdResult(int64(0), nil)},
-		{desc: "release error does not stop the exit", result: goRedis.NewCmdResult(nil, errEval)},
-	}
+	ctrl := gomock.NewController(t)
 
-	for _, tc := range tests {
-		t.Run(tc.desc, func(t *testing.T) {
-			ctrl := gomock.NewController(t)
+	c, _ := container.NewMockContainer(t)
+	mockMigrator := NewMockmigrator(ctrl)
+	// Any call to Fatalf fails the test: rollback must not exit the process.
+	c.Logger = container.NewMockLogger(ctrl)
 
-			c, mocks := container.NewMockContainer(t)
-			mockMigrator := NewMockmigrator(ctrl)
-			mockLogger := container.NewMockLogger(ctrl)
-			c.Logger = mockLogger
+	client := goRedis.NewClient(&goRedis.Options{Addr: miniredis.RunT(t).Addr()})
+	m := redisMigrator{Redis: client, migrator: mockMigrator}
 
-			s, _ := miniredis.Run()
-			defer s.Close()
+	data := transactionData{MigrationNumber: 1, RedisTx: client.TxPipeline()}
+	data.RedisTx.Set(t.Context(), "key", "value", 0)
 
-			client := goRedis.NewClient(&goRedis.Options{Addr: s.Addr()})
-			m := redisMigrator{Redis: client, migrator: mockMigrator}
+	mockMigrator.EXPECT().rollback(c, &data)
 
-			data := transactionData{
-				MigrationNumber: 1,
-				OwnerID:         "owner-1",
-				RedisTx:         client.TxPipeline(),
-			}
+	m.rollback(c, &data)
 
-			// The lock is released before Fatalf, because Fatalf exits the process and skips any defer.
-			gomock.InOrder(
-				mocks.Redis.EXPECT().Eval(gomock.Any(), gomock.Any(), []string{lockKey}, "owner-1").Return(tc.result),
-				mockMigrator.EXPECT().rollback(c, &data),
-				mockLogger.EXPECT().Fatalf(gomock.Any(), gomock.Any()),
-			)
-			mockLogger.EXPECT().Debug(gomock.Any()).AnyTimes()
-			mockLogger.EXPECT().Errorf(gomock.Any()).AnyTimes()
-			mockLogger.EXPECT().Errorf(gomock.Any(), gomock.Any()).AnyTimes()
-
-			m.rollback(c, &data)
-		})
-	}
+	assert.Zero(t, data.RedisTx.Len(), "the queued commands must be discarded")
 }
 
 func TestRedisMigrator_UnlockError(t *testing.T) {
@@ -489,9 +464,27 @@ func TestRedisMigrator_UnlockError(t *testing.T) {
 	testErr := errEval
 	mocks.Redis.EXPECT().Eval(gomock.Any(), gomock.Any(), []string{lockKey}, "owner-1").Return(goRedis.NewCmdResult(nil, testErr))
 	mockLogger.EXPECT().Errorf(gomock.Any(), gomock.Any()).AnyTimes()
+	mockMigrator.EXPECT().unlock(c, "owner-1").Return(nil).Times(1)
 
 	err := m.unlock(c, "owner-1")
 	assert.Equal(t, errLockReleaseFailed, err)
+}
+
+func TestRedisMigrator_Unlock_FailureStillReleasesNext(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	t.Cleanup(ctrl.Finish)
+
+	c, mocks := container.NewMockContainer(t)
+	mockMigrator := NewMockmigrator(ctrl)
+	m := redisMigrator{Redis: mocks.Redis, migrator: mockMigrator}
+
+	mocks.Redis.EXPECT().Eval(gomock.Any(), gomock.Any(), []string{lockKey}, "owner-1").Return(goRedis.NewCmdResult(nil, errEval))
+	// The old early return skipped this call, so the next datasource's lock was left to expire.
+	mockMigrator.EXPECT().unlock(c, "owner-1").Return(nil).Times(1)
+
+	err := m.unlock(c, "owner-1")
+
+	require.ErrorIs(t, err, errLockReleaseFailed)
 }
 
 func TestRedisMigrator_Name(t *testing.T) {
@@ -567,11 +560,13 @@ func TestRedisMigrator_Unlock_NotOwned(t *testing.T) {
 			c, mocks := container.NewMockContainer(t)
 			mockLogger := container.NewMockLogger(ctrl)
 			c.Logger = mockLogger
-			m := redisMigrator{Redis: mocks.Redis, migrator: NewMockmigrator(ctrl)}
+			mockMigrator := NewMockmigrator(ctrl)
+			m := redisMigrator{Redis: mocks.Redis, migrator: mockMigrator}
 
 			mocks.Redis.EXPECT().Eval(gomock.Any(), gomock.Any(), []string{lockKey}, "owner-1").
 				Return(goRedis.NewCmdResult(tc.result, nil))
 			mockLogger.EXPECT().Errorf("failed to release Redis lock: lock was already released or stolen")
+			mockMigrator.EXPECT().unlock(c, "owner-1").Return(nil)
 
 			err := m.unlock(c, "owner-1")
 

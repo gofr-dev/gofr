@@ -91,8 +91,6 @@ func (cs cassandraMigrator) commitMigration(c *container.Container, data *transa
 
 func (cs cassandraMigrator) rollback(c *container.Container, data *transactionData) {
 	cs.migrator.rollback(c, data)
-
-	c.Fatalf("migration %v failed and rolled back", data.MigrationNumber)
 }
 
 func (cs cassandraMigrator) lock(ctx context.Context, cancel context.CancelFunc, c *container.Container, ownerID string) error {

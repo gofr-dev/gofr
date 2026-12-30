@@ -575,7 +575,6 @@ func TestElasticsearchMigrator_Delegation(t *testing.T) {
 	data := transactionData{MigrationNumber: 4}
 
 	mockMigrator.EXPECT().rollback(mockContainer, &data)
-	mockLogger.EXPECT().Fatalf("Migration %v failed.", int64(4))
 	mockMigrator.EXPECT().lock(gomock.Any(), gomock.Any(), mockContainer, "owner-1").Return(assert.AnError)
 	mockMigrator.EXPECT().unlock(mockContainer, "owner-1").Return(assert.AnError)
 

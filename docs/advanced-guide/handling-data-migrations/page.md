@@ -214,6 +214,7 @@ When running multiple instances of your application (e.g., in Kubernetes or Dock
 1. **Automatic Coordination:** When multiple instances start simultaneously, they coordinate using distributed locks
 2. **One Runs, Others Wait:** The first instance to acquire the lock runs migrations, while others wait
 3. **Fast Path:** If migrations are already complete, instances return immediately without acquiring locks
+4. **Table Creation:** Each instance creates the migration tables before it takes the lock. If another instance creates them at the same moment and the database reports a duplicate key or that the table already exists, GoFr retries the create once for the SQL database. Creation in other datasources is not retried
 
 ### Lock Mechanism
 
@@ -226,7 +227,13 @@ When running multiple instances of your application (e.g., in Kubernetes or Dock
 - Uses `SETNX` with TTL
 - Lock TTL: 15 seconds  
 - Heartbeat: Refreshes every 5 seconds for long migrations
-- When a migration fails, the lock is released before the application exits, so the next start does not wait for it to expire. Only a lock this instance owns is released.
+
+**Oracle and MongoDB:**
+- Use a `gofr_migration_locks` table (Oracle) or collection (MongoDB)
+- Lock TTL: 15 seconds
+- Heartbeat: Refreshes every 5 seconds for long migrations
+
+**When a migration fails:** GoFr rolls back the open transactions, releases every lock this instance owns, and then exits with a fatal error, so the next start does not wait for a lock to expire. If Pub/Sub is the only datasource, the error is logged and the application keeps running.
 
 **Retry Behavior:**
 - Max retries: Indefinite (pods wait until migration is complete)
@@ -241,6 +248,8 @@ When running multiple instances of your application (e.g., in Kubernetes or Dock
 **✅ Long migrations supported** - Locks are automatically extended via heartbeat
 
 **✅ Crash recovery** - Locks auto-expire after 15 seconds if a pod crashes
+
+**✅ Reliable release** - GoFr releases every datasource's lock even when releasing one of them fails; a lock it could not release expires after 15 seconds
 
 ### Example Deployment
 

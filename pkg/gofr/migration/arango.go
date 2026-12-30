@@ -134,8 +134,6 @@ func (am arangoMigrator) commitMigration(c *container.Container, data *transacti
 
 func (am arangoMigrator) rollback(c *container.Container, data *transactionData) {
 	am.migrator.rollback(c, data)
-
-	c.Fatalf("Migration %v failed and rolled back", data.MigrationNumber)
 }
 
 func (am arangoMigrator) lock(ctx context.Context, cancel context.CancelFunc, c *container.Container, ownerID string) error {

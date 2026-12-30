@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -962,35 +963,178 @@ func Test_acquireLockAndRun_GetAppliedMigrationsErrorUnderLock(t *testing.T) {
 	assert.False(t, ran, "migration must not run")
 }
 
-// A failed migration hands rollback the owner of the lock, so a datasource that exits there can release it.
-func Test_acquireLockAndRun_RollbackGetsLockOwner(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	mockMigrator := NewMockmigrator(ctrl)
-	mockContainer, _ := container.NewMockContainer(t)
-	mockContainer.Logger = logging.NewMockLogger(logging.DEBUG)
+// Fatalf exits the process and skips deferred calls, so the locks must be released before it runs.
+func Test_acquireLockAndRun_FailureReleasesLocksBeforeExit(t *testing.T) {
+	noop := func(Datasource) error { return nil }
 
-	var lockOwner, rollbackOwner string
-
-	migrationMap := map[int64]Migrate{
-		1: {UP: func(Datasource) error { return errRandomDB }},
+	tests := []struct {
+		name string
+		// setup returns the calls expected between taking and releasing the locks, in order.
+		setup  func(m *Mockmigrator, cancelLock *context.CancelFunc) ([]any, MigrateFunc)
+		expErr string
+	}{
+		{
+			name: "applied migrations cannot be read",
+			setup: func(m *Mockmigrator, _ *context.CancelFunc) ([]any, MigrateFunc) {
+				return []any{m.EXPECT().getAppliedMigrations(gomock.Any()).Return(nil, errRandomDB)}, noop
+			},
+			expErr: "could not verify migration state under lock, err: " + errRandomDB.Error(),
+		},
+		{
+			name: "transaction cannot be begun",
+			setup: func(m *Mockmigrator, _ *context.CancelFunc) ([]any, MigrateFunc) {
+				return []any{
+					m.EXPECT().getAppliedMigrations(gomock.Any()).Return(map[int64]struct{}{}, nil),
+					m.EXPECT().beginTransaction(gomock.Any()).Return(transactionData{}, errRandomDB),
+				}, noop
+			},
+			expErr: "migration 1 aborted: could not begin transaction: " + errRandomDB.Error(),
+		},
+		{
+			name: "migration returns an error",
+			setup: func(m *Mockmigrator, _ *context.CancelFunc) ([]any, MigrateFunc) {
+				return []any{
+					m.EXPECT().getAppliedMigrations(gomock.Any()).Return(map[int64]struct{}{}, nil),
+					m.EXPECT().beginTransaction(gomock.Any()).Return(transactionData{}, nil),
+					m.EXPECT().rollback(gomock.Any(), gomock.Any()),
+				}, func(Datasource) error { return errRandomDB }
+			},
+			expErr: "migration 1 failed and rolled back: " + errRandomDB.Error(),
+		},
+		{
+			name: "commit fails",
+			setup: func(m *Mockmigrator, _ *context.CancelFunc) ([]any, MigrateFunc) {
+				return []any{
+					m.EXPECT().getAppliedMigrations(gomock.Any()).Return(map[int64]struct{}{}, nil),
+					m.EXPECT().beginTransaction(gomock.Any()).Return(transactionData{}, nil),
+					m.EXPECT().commitMigration(gomock.Any(), gomock.Any()).Return(errGenericCommit),
+					m.EXPECT().rollback(gomock.Any(), gomock.Any()),
+				}, noop
+			},
+			expErr: "migration 1 failed and rolled back: " + errGenericCommit.Error(),
+		},
+		{
+			name: "lock is lost during execution",
+			setup: func(m *Mockmigrator, cancelLock *context.CancelFunc) ([]any, MigrateFunc) {
+				return []any{
+					m.EXPECT().getAppliedMigrations(gomock.Any()).Return(map[int64]struct{}{}, nil),
+					m.EXPECT().beginTransaction(gomock.Any()).Return(transactionData{}, nil),
+					m.EXPECT().rollback(gomock.Any(), gomock.Any()),
+				}, func(Datasource) error { (*cancelLock)(); return nil }
+			},
+			expErr: "migration 1 aborted: lock refresh failed during execution",
+		},
 	}
 
-	mockMigrator.EXPECT().lock(gomock.Any(), gomock.Any(), mockContainer, gomock.Any()).
-		DoAndReturn(func(_ context.Context, _ context.CancelFunc, _ *container.Container, ownerID string) error {
-			lockOwner = ownerID
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			mockMigrator := NewMockmigrator(ctrl)
+			mockLogger := container.NewMockLogger(ctrl)
+			mockContainer, _ := container.NewMockContainer(t)
+			mockContainer.Logger = mockLogger
+
+			mockLogger.EXPECT().Infof(gomock.Any(), gomock.Any()).AnyTimes()
+			mockLogger.EXPECT().Errorf(gomock.Any(), gomock.Any()).AnyTimes()
+
+			var (
+				cancelLock context.CancelFunc
+				fatal      string
+			)
+
+			calls, up := tc.setup(mockMigrator, &cancelLock)
+			calls = expectLockAround(t, mockMigrator, &cancelLock, calls)
+			calls = append(calls,
+				mockLogger.EXPECT().Fatalf(gomock.Any(), gomock.Any()).
+					Do(func(format string, args ...any) { fatal = fmt.Sprintf(format, args...) }),
+			)
+
+			gomock.InOrder(calls...)
+
+			acquireLockAndRun(mockContainer, mockMigrator, &Datasource{}, map[int64]Migrate{1: {UP: up}}, []int64{1})
+
+			assert.Contains(t, fatal, tc.expErr)
+		})
+	}
+}
+
+// expectLockAround puts a lock call before calls and an unlock call by the same owner after them.
+func expectLockAround(t *testing.T, m *Mockmigrator, cancelLock *context.CancelFunc, calls []any) []any {
+	t.Helper()
+
+	var lockOwner string
+
+	lock := m.EXPECT().lock(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, cancel context.CancelFunc, _ *container.Container, ownerID string) error {
+			lockOwner, *cancelLock = ownerID, cancel
 
 			return nil
 		})
-	mockMigrator.EXPECT().getAppliedMigrations(mockContainer).Return(map[int64]struct{}{}, nil)
-	mockMigrator.EXPECT().beginTransaction(mockContainer).Return(transactionData{}, nil)
-	mockMigrator.EXPECT().rollback(mockContainer, gomock.Any()).
-		Do(func(_ *container.Container, data *transactionData) { rollbackOwner = data.OwnerID })
-	mockMigrator.EXPECT().unlock(mockContainer, gomock.Any()).Return(nil)
+	unlock := m.EXPECT().unlock(gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ *container.Container, ownerID string) error {
+			assert.Equal(t, lockOwner, ownerID)
 
-	acquireLockAndRun(mockContainer, mockMigrator, &Datasource{}, migrationMap, []int64{1})
+			return nil
+		})
 
-	assert.NotEmpty(t, lockOwner)
-	assert.Equal(t, lockOwner, rollbackOwner)
+	return append(append([]any{lock}, calls...), unlock)
+}
+
+// A failed migration must free the lock of every configured datasource, not only the first one.
+func Test_acquireLockAndRun_FailureReleasesEveryDatasourceLock(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockContainer, mocks := container.NewMockContainer(t)
+	mockLogger := container.NewMockLogger(ctrl)
+	mockOracle := container.NewMockOracleDB(ctrl)
+	mockTx := container.NewMockOracleTx(ctrl)
+	mockContainer.Logger = mockLogger
+
+	mg := mongoMigrator{
+		Mongo: mockContainer.Mongo,
+		migrator: oracleMigrator{
+			Oracle:   mockOracle,
+			migrator: sqlMigrator{SQL: mockContainer.SQL, migrator: &Datasource{}},
+		},
+	}
+
+	mockLogger.EXPECT().Debug(gomock.Any()).AnyTimes()
+	mockLogger.EXPECT().Debugf(gomock.Any(), gomock.Any()).AnyTimes()
+	mockLogger.EXPECT().Infof(gomock.Any(), gomock.Any()).AnyTimes()
+	mockLogger.EXPECT().Errorf(gomock.Any(), gomock.Any()).AnyTimes()
+
+	// Taking the locks and reading the applied migrations.
+	mocks.Mongo.EXPECT().InsertOne(gomock.Any(), mongoLockCollection, gomock.Any()).Return(nil, nil)
+	mocks.Mongo.EXPECT().Find(gomock.Any(), mongoMigrationCollection, gomock.Any(), gomock.Any()).Return(nil)
+	mockOracle.EXPECT().Exec(gomock.Any(), deleteExpiredOracleLocks, gomock.Any()).Return(nil)
+	mockOracle.EXPECT().Exec(gomock.Any(), insertOracleLock, lockKey, gomock.Any(), gomock.Any()).Return(nil)
+	mockOracle.EXPECT().Select(gomock.Any(), gomock.Any(), getOracleGoFrMigrationVersions).Return(nil)
+	mockOracle.EXPECT().Begin().Return(mockTx, nil)
+	mocks.SQL.ExpectExec("DELETE FROM gofr_migration_locks WHERE expires_at < ?").
+		WithArgs(sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 0))
+	mocks.SQL.ExpectExec("INSERT INTO gofr_migration_locks (lock_key, owner_id, expires_at) VALUES (?, ?, ?)").
+		WithArgs(lockKey, sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
+	mocks.SQL.ExpectQuery(getSQLGoFrMigrationVersions).WillReturnRows(sqlmock.NewRows([]string{"version"}))
+	mocks.SQL.ExpectBegin()
+
+	// sqlmock checks the order: the SQL transaction is rolled back before its lock is deleted.
+	mocks.SQL.ExpectRollback()
+	mocks.SQL.ExpectExec("DELETE FROM gofr_migration_locks WHERE lock_key = ? AND owner_id = ?").
+		WithArgs(lockKey, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
+
+	gomock.InOrder(
+		// Removes a stale lock before taking a new one.
+		mocks.Mongo.EXPECT().DeleteOne(gomock.Any(), mongoLockCollection, gomock.Any()).Return(int64(0), nil),
+		mockTx.EXPECT().Rollback().Return(nil),
+		mocks.Mongo.EXPECT().DeleteOne(gomock.Any(), mongoLockCollection, gomock.Any()).Return(int64(1), nil),
+		mockOracle.EXPECT().Exec(gomock.Any(), deleteOracleLock, lockKey, gomock.Any()).Return(nil),
+		mockLogger.EXPECT().Fatalf(gomock.Any(), gomock.Any()).Do(func(string, ...any) {
+			assert.NoError(t, mocks.SQL.ExpectationsWereMet(), "the SQL lock must be released before the process exits")
+		}),
+	)
+
+	migrationMap := map[int64]Migrate{1: {UP: func(Datasource) error { return errRandomDB }}}
+
+	acquireLockAndRun(mockContainer, mg, &Datasource{}, migrationMap, []int64{1})
 }
 
 // A panic inside a migration unwinds through the deferred unlock, so the lock is released.
@@ -1018,7 +1162,7 @@ func Test_runMigrations_LockRefreshFailure(t *testing.T) {
 	tests := []struct {
 		name   string
 		setup  func(m *Mockmigrator, cancel context.CancelFunc, ran *int) map[int64]Migrate
-		expLog string
+		expErr string
 		expRan int
 	}{
 		{
@@ -1028,7 +1172,7 @@ func Test_runMigrations_LockRefreshFailure(t *testing.T) {
 
 				return map[int64]Migrate{1: {UP: func(Datasource) error { *ran++; return nil }}}
 			},
-			expLog: "migration 1 aborted: lock refresh failed\n",
+			expErr: "migration 1 aborted: lock refresh failed",
 		},
 		{
 			name: "lock lost after the transaction begins rolls back without running",
@@ -1042,7 +1186,7 @@ func Test_runMigrations_LockRefreshFailure(t *testing.T) {
 
 				return map[int64]Migrate{1: {UP: func(Datasource) error { *ran++; return nil }}}
 			},
-			expLog: "migration 1 aborted: lock refresh failed\n",
+			expErr: "migration 1 aborted: lock refresh failed",
 		},
 		{
 			name: "lock lost during execution rolls back and does not commit",
@@ -1052,7 +1196,7 @@ func Test_runMigrations_LockRefreshFailure(t *testing.T) {
 
 				return map[int64]Migrate{1: {UP: func(Datasource) error { *ran++; cancel(); return nil }}}
 			},
-			expLog: "migration 1 aborted: lock refresh failed during execution",
+			expErr: "migration 1 aborted: lock refresh failed during execution",
 			expRan: 1,
 		},
 	}
@@ -1070,13 +1214,10 @@ func Test_runMigrations_LockRefreshFailure(t *testing.T) {
 
 			migrationMap := tc.setup(mockMigrator, cancel, &ran)
 
-			logs := testutil.StdoutOutputForFunc(func() {
-				mockContainer.Logger = logging.NewMockLogger(logging.DEBUG)
+			err := runMigrations(ctx, mockContainer, mockMigrator, &Datasource{}, migrationMap, []int64{1}, 0)
 
-				runMigrations(ctx, mockContainer, mockMigrator, &Datasource{}, migrationMap, []int64{1}, 0, "owner-1")
-			})
-
-			assert.Contains(t, logs, tc.expLog)
+			require.ErrorIs(t, err, errLockRefreshFailed)
+			require.EqualError(t, err, tc.expErr)
 			assert.Equal(t, tc.expRan, ran)
 		})
 	}
@@ -1175,19 +1316,10 @@ func Test_runMigrations_OracleWrapsSQL_SQLBeginErrorRollsBackOracle(t *testing.T
 		1: {UP: func(Datasource) error { ran++; return nil }},
 	}
 
-	var panicked any
+	err := runMigrations(t.Context(), mockContainer, mg, &Datasource{}, migrationMap, []int64{1}, 0)
 
-	logs := testutil.StdoutOutputForFunc(func() {
-		mockContainer.Logger = logging.NewMockLogger(logging.DEBUG)
-
-		panicked = runRecovering(func() {
-			runMigrations(t.Context(), mockContainer, mg, &Datasource{}, migrationMap, []int64{1}, 0, "owner")
-		})
-	})
-
-	assert.Nil(t, panicked, "runMigrations must not panic when the transaction cannot be begun")
+	require.ErrorContains(t, err, "migration 1 aborted: could not begin transaction")
 	assert.Zero(t, ran, "UP must not run when the transaction cannot be begun")
-	assert.Contains(t, logs, "migration 1 aborted: could not begin transaction")
 }
 
 func Test_runMigrations_BeginError(t *testing.T) {
@@ -1201,14 +1333,11 @@ func Test_runMigrations_BeginError(t *testing.T) {
 
 	migrationMap := map[int64]Migrate{1: {UP: func(Datasource) error { ran++; return nil }}}
 
-	logs := testutil.StdoutOutputForFunc(func() {
-		mockContainer.Logger = logging.NewMockLogger(logging.DEBUG)
+	err := runMigrations(t.Context(), mockContainer, mockMigrator, &Datasource{}, migrationMap, []int64{1}, 0)
 
-		runMigrations(t.Context(), mockContainer, mockMigrator, &Datasource{}, migrationMap, []int64{1}, 0, "owner")
-	})
-
+	require.ErrorIs(t, err, errRandomDB)
+	require.EqualError(t, err, "migration 1 aborted: could not begin transaction: "+errRandomDB.Error())
 	assert.Zero(t, ran)
-	assert.Contains(t, logs, "migration 1 aborted: could not begin transaction: "+errRandomDB.Error())
 }
 
 func Test_beginTransaction_PropagatesInnerError(t *testing.T) {
@@ -1246,6 +1375,38 @@ func Test_beginTransaction_PropagatesInnerError(t *testing.T) {
 			require.ErrorIs(t, err, errRandomDB)
 			assert.Equal(t, transactionData{}, data)
 		})
+	}
+}
+
+func TestRunMigrations_WrapsTrackersOncePerMigration(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockMigrator := NewMockmigrator(ctrl)
+	mockContainer, _ := container.NewMockContainer(t)
+
+	mockMigrator.EXPECT().beginTransaction(gomock.Any()).Return(transactionData{}, nil).Times(3)
+	mockMigrator.EXPECT().commitMigration(gomock.Any(), gomock.Any()).Return(nil).Times(3)
+
+	var seen []Mongo
+
+	record := func(d Datasource) error {
+		seen = append(seen, d.Mongo)
+
+		return nil
+	}
+
+	migrationMap := map[int64]Migrate{1: {UP: record}, 2: {UP: record}, 3: {UP: record}}
+	ds := &Datasource{Mongo: NewMockMongo(ctrl)}
+
+	require.NoError(t, runMigrations(t.Context(), mockContainer, mockMigrator, ds, migrationMap, []int64{1, 2, 3}, 0))
+
+	require.Len(t, seen, 3)
+
+	for i, m := range seen {
+		tracked, ok := m.(*trackedMongo)
+		require.Truef(t, ok, "migration %d should see a tracked Mongo", i+1)
+
+		_, nested := tracked.inner.(*trackedMongo)
+		assert.Falsef(t, nested, "migration %d Mongo is wrapped more than once", i+1)
 	}
 }
 

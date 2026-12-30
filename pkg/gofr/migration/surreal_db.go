@@ -153,8 +153,6 @@ func (s surrealMigrator) commitMigration(c *container.Container, data *transacti
 
 func (s surrealMigrator) rollback(c *container.Container, data *transactionData) {
 	s.migrator.rollback(c, data)
-
-	c.Fatalf("migration %v failed and rolled back", data.MigrationNumber)
 }
 
 func (s surrealMigrator) lock(ctx context.Context, cancel context.CancelFunc, c *container.Container, ownerID string) error {

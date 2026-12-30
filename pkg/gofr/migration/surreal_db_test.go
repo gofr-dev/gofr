@@ -316,7 +316,6 @@ func Test_SurrealMigratorDelegation(t *testing.T) {
 	data := transactionData{MigrationNumber: 4}
 
 	mockMigrator.EXPECT().rollback(mockContainer, &data)
-	mockLogger.EXPECT().Fatalf("migration %v failed and rolled back", int64(4))
 	mockMigrator.EXPECT().lock(gomock.Any(), gomock.Any(), mockContainer, "owner-1").Return(context.Canceled)
 	mockMigrator.EXPECT().unlock(mockContainer, "owner-1").Return(context.Canceled)
 

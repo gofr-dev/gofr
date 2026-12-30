@@ -198,7 +198,6 @@ func Test_CassandraMigratorDelegation(t *testing.T) {
 	data := transactionData{MigrationNumber: 4}
 
 	mockMigrator.EXPECT().rollback(mockContainer, &data)
-	mockLogger.EXPECT().Fatalf("migration %v failed and rolled back", int64(4))
 	mockMigrator.EXPECT().lock(gomock.Any(), gomock.Any(), mockContainer, "owner-1").Return(sql.ErrConnDone)
 	mockMigrator.EXPECT().unlock(mockContainer, "owner-1").Return(sql.ErrConnDone)
 

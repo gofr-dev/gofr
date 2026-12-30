@@ -242,6 +242,23 @@ func Test_MongoUnlock(t *testing.T) {
 	})
 }
 
+func TestMongoMigrator_Unlock_FailureStillReleasesNext(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	t.Cleanup(ctrl.Finish)
+
+	mockContainer, mocks := container.NewMockContainer(t)
+	mockMigrator := NewMockmigrator(ctrl)
+	m := mongoMigrator{Mongo: mocks.Mongo, migrator: mockMigrator}
+
+	mocks.Mongo.EXPECT().DeleteOne(gomock.Any(), mongoLockCollection, gomock.Any()).Return(int64(0), errMongoConn)
+	// The old early return skipped this call, so the next datasource's lock was left to expire.
+	mockMigrator.EXPECT().unlock(mockContainer, "owner-1").Return(nil).Times(1)
+
+	err := m.unlock(mockContainer, "owner-1")
+
+	require.ErrorIs(t, err, errLockReleaseFailed)
+}
+
 func Test_MongoStartRefresh(t *testing.T) {
 	_, mockMongo, mockContainer := mongoSetup(t)
 
@@ -388,7 +405,7 @@ func Test_MongoBeginTransaction_DelegatesToInnerMigrator(t *testing.T) {
 	assert.Equal(t, expected, got)
 }
 
-func Test_MongoRollback_RollsBackInnerMigratorAndLogsFailure(t *testing.T) {
+func Test_MongoRollback_RollsBackInnerMigratorWithoutExiting(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	mockMigrator := NewMockmigrator(ctrl)
 	mockContainer, _ := container.NewMockContainer(t)
@@ -398,10 +415,7 @@ func Test_MongoRollback_RollsBackInnerMigratorAndLogsFailure(t *testing.T) {
 
 	data := transactionData{MigrationNumber: 7}
 
-	gomock.InOrder(
-		mockMigrator.EXPECT().rollback(mockContainer, &data),
-		mockLogger.EXPECT().Fatalf("Migration %v failed.", int64(7)),
-	)
+	mockMigrator.EXPECT().rollback(mockContainer, &data)
 
 	m.rollback(mockContainer, &data)
 }

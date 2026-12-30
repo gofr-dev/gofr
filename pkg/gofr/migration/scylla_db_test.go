@@ -223,13 +223,7 @@ func TestScyllaMigrator_Rollback(t *testing.T) {
 
 	mockMigrator.EXPECT().rollback(mockContainer, &data).Times(1)
 
-	defer func() {
-		if r := recover(); r == nil {
-			t.Errorf("Expected panic from Fatalf, but none occurred")
-		}
-	}()
-
-	s.rollback(mockContainer, &data)
+	assert.NotPanics(t, func() { s.rollback(mockContainer, &data) }, "rollback must not exit the process")
 }
 
 func TestScyllaCommitMigration_SkipsWhenNotUsed(t *testing.T) {
