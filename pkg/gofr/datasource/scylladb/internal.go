@@ -246,7 +246,11 @@ func (c *Client) sendOperationStats(ql *QueryLog, startTime time.Time, method st
 	c.metrics.RecordHistogram(context.Background(), "app_scylla_stats", float64(duration), "hostname",
 		c.config.Host, "keyspace", c.config.Keyspace)
 
-	c.scylla.query = nil
+	// nothing in production ever sets query, so this write is skipped; an unconditional write here
+	// would be a data race between concurrent requests that share the client.
+	if c.scylla.query != nil {
+		c.scylla.query = nil
+	}
 }
 
 // rowsToStructCAS Scans a CAS query result into a struct, setting fields based on column names and types,

@@ -60,7 +60,7 @@ func initTest(t *testing.T) (*Client, *mockDependencies) {
 	client.UseLogger(mockLogger)
 	client.UseMetrics(mockMetrics)
 	client.scylla.session = mockSession
-	client.scylla.batches = map[string]batch{mockBatchName: mockBatch}
+	client.scylla.batches = map[string]*namedBatch{mockBatchName: {b: mockBatch}}
 
 	mockMetrics.EXPECT().RecordHistogram(gomock.AssignableToTypeOf(context.Background()), "app_scylla_stats",
 		gomock.AssignableToTypeOf(float64(0)), "hostname", client.config.Host, "keyspace", client.config.Keyspace).
