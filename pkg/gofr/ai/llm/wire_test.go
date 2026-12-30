@@ -222,7 +222,7 @@ func TestToWireMessages(t *testing.T) {
 				{ID: "call-1", Name: "get_user", Args: json.RawMessage(`{"id":1}`)},
 				{ID: "call-2", Name: "list_users"},
 			}}},
-			exp: []wireMessage{{Role: "assistant", Content: "", ToolCalls: []wireRequestTool{
+			exp: []wireMessage{{Role: "assistant", ToolCalls: []wireRequestTool{
 				{ID: "call-1", Type: functionType, Function: wireRequestFunc{Name: "get_user", Arguments: `{"id":1}`}},
 				{ID: "call-2", Type: functionType, Function: wireRequestFunc{Name: "list_users"}},
 			}}},
@@ -236,62 +236,75 @@ func TestToWireMessages(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.desc, func(t *testing.T) {
-			got, err := toWireMessages(tc.messages)
-			require.NoError(t, err)
-			assert.Equal(t, tc.exp, got)
+			assert.Equal(t, tc.exp, toWireMessages(tc.messages))
 		})
 	}
 }
 
-func TestToWireMessages_JSON(t *testing.T) {
+func TestClient_BuildRequest_Messages(t *testing.T) {
 	tests := []struct {
-		desc string
-		msg  ai.Message
-		exp  string
+		desc     string
+		messages []ai.Message
+		exp      string
 	}{
 		{
-			desc: "no parts keeps content a string",
-			msg:  ai.Message{Role: ai.RoleUser, Content: "hi"},
-			exp:  `[{"role":"user","content":"hi"}]`,
+			desc:     "no parts keeps content a string",
+			messages: []ai.Message{{Role: ai.RoleUser, Content: "hi"}},
+			exp:      `[{"role":"user","content":"hi"}]`,
 		},
 		{
-			desc: "no parts and no content keeps an empty string",
-			msg:  ai.Message{Role: ai.RoleAssistant, Parts: []ai.Part{}},
-			exp:  `[{"role":"assistant","content":""}]`,
+			desc:     "no parts and no content keeps an empty string",
+			messages: []ai.Message{{Role: ai.RoleAssistant, Parts: []ai.Part{}}},
+			exp:      `[{"role":"assistant","content":""}]`,
 		},
 		{
 			desc: "text comes before an image by URL",
-			msg: ai.Message{Role: ai.RoleUser, Content: "what is this?", Parts: []ai.Part{
+			messages: []ai.Message{{Role: ai.RoleUser, Content: "what is this?", Parts: []ai.Part{
 				{MediaType: "image/png", URL: "https://example.com/a.png?x=1&y=2"},
-			}},
+			}}},
 			exp: `[{"role":"user","content":[{"type":"text","text":"what is this?"},` +
 				`{"type":"image_url","image_url":{"url":"https://example.com/a.png?x=1&y=2"}}]}]`,
 		},
 		{
 			desc: "image by bytes without text, media type normalized",
-			msg:  ai.Message{Role: ai.RoleUser, Parts: []ai.Part{{MediaType: "Image/JPEG; q=1", Data: []byte("img")}}},
-			exp:  `[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,aW1n"}}]}]`,
+			messages: []ai.Message{{Role: ai.RoleUser, Parts: []ai.Part{
+				{MediaType: "Image/JPEG; q=1", Data: []byte("img")},
+			}}},
+			exp: `[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,aW1n"}}]}]`,
 		},
 		{
-			desc: "PDFs by bytes, with and without a name",
-			msg: ai.Message{Role: ai.RoleUser, Parts: []ai.Part{
+			desc: "PDFs by bytes, with a name and with the default name",
+			messages: []ai.Message{{Role: ai.RoleUser, Parts: []ai.Part{
 				{MediaType: "application/pdf", Data: []byte("pdf"), Name: "invoice.pdf"},
 				{MediaType: "application/pdf", Data: []byte("pdf")},
-			}},
+			}}},
 			exp: `[{"role":"user","content":[` +
 				`{"type":"file","file":{"file_data":"data:application/pdf;base64,cGRm","filename":"invoice.pdf"}},` +
-				`{"type":"file","file":{"file_data":"data:application/pdf;base64,cGRm"}}]}]`,
+				`{"type":"file","file":{"file_data":"data:application/pdf;base64,cGRm","filename":"document.pdf"}}]}]`,
+		},
+		{
+			desc: "messages without parts are unchanged beside one with parts",
+			messages: []ai.Message{
+				{Role: ai.RoleSystem, Content: "be brief"},
+				{Role: ai.RoleUser, Parts: []ai.Part{{MediaType: "image/png", URL: "https://example.com/a.png"}}},
+				{Role: ai.RoleAssistant, ToolCalls: []ai.ToolCall{{ID: "call-1", Name: "find", Args: json.RawMessage(`{}`)}}},
+				{Role: ai.RoleTool, Content: "found", ToolCallID: "call-1"},
+			},
+			exp: `[{"role":"system","content":"be brief"},` +
+				`{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]},` +
+				`{"role":"assistant","content":"","tool_calls":[` +
+				`{"id":"call-1","type":"function","function":{"name":"find","arguments":"{}"}}]},` +
+				`{"role":"tool","content":"found","tool_call_id":"call-1"}]`,
 		},
 	}
 
+	c := &Client{Model: "m"}
+
 	for _, tc := range tests {
 		t.Run(tc.desc, func(t *testing.T) {
-			wire, err := toWireMessages([]ai.Message{tc.msg})
+			got, err := c.buildRequest(tc.messages, nil, false)
 			require.NoError(t, err)
-
-			got, err := json.Marshal(wire)
-			require.NoError(t, err)
-			assert.JSONEq(t, tc.exp, string(got))
+			assert.JSONEq(t, `{"model":"m","messages":`+tc.exp+`}`, string(got))
 		})
 	}
 }

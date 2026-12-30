@@ -20,6 +20,8 @@ const (
 
 	mediaTypePDF     = "application/pdf"
 	mediaPrefixImage = "image/"
+
+	defaultPDFName = "document.pdf"
 )
 
 // emptyJSONObject is the normalized value for empty or invalid tool-call arguments.
@@ -46,9 +48,24 @@ type streamOptions struct {
 
 type wireMessage struct {
 	Role       string            `json:"role"`
-	Content    any               `json:"content"` // a string, or []wirePart when the message has parts
+	Content    string            `json:"content"`
 	ToolCallID string            `json:"tool_call_id,omitempty"`
 	ToolCalls  []wireRequestTool `json:"tool_calls,omitempty"`
+}
+
+// partsRequest is a chatRequest in which at least one message has parts. Its Messages replaces the
+// embedded one in the JSON and holds wireMessage and wirePartsMessage values.
+type partsRequest struct {
+	chatRequest
+
+	Messages []any `json:"messages"`
+}
+
+// wirePartsMessage is a user message with parts. Other messages stay a wireMessage, because some
+// OpenAI-compatible servers accept only a string as content.
+type wirePartsMessage struct {
+	Role    string     `json:"role"`
+	Content []wirePart `json:"content"`
 }
 
 type wirePart struct {
@@ -64,7 +81,7 @@ type wireImageURL struct {
 
 type wireFile struct {
 	FileData string `json:"file_data"`
-	Filename string `json:"filename,omitempty"`
+	Filename string `json:"filename"`
 }
 
 type wireRequestTool struct {
@@ -310,33 +327,59 @@ type streamToolCallDelta struct {
 	} `json:"function"`
 }
 
-func toWireMessages(messages []ai.Message) ([]wireMessage, error) {
+func hasParts(messages []ai.Message) bool {
+	for i := range messages {
+		if len(messages[i].Parts) > 0 {
+			return true
+		}
+	}
+
+	return false
+}
+
+func toWireMessages(messages []ai.Message) []wireMessage {
 	out := make([]wireMessage, len(messages))
 
 	for i := range messages {
-		content, err := toWireContent(&messages[i])
+		out[i] = toWireMessage(&messages[i])
+	}
+
+	return out
+}
+
+func toWireMessage(msg *ai.Message) wireMessage {
+	return wireMessage{
+		Role:       msg.Role,
+		Content:    msg.Content,
+		ToolCallID: msg.ToolCallID,
+		ToolCalls:  toWireRequestTools(msg.ToolCalls),
+	}
+}
+
+// toMixedMessages converts messages of which at least one has parts.
+func toMixedMessages(messages []ai.Message) ([]any, error) {
+	out := make([]any, len(messages))
+
+	for i := range messages {
+		if len(messages[i].Parts) == 0 {
+			out[i] = toWireMessage(&messages[i])
+
+			continue
+		}
+
+		parts, err := toWireParts(&messages[i])
 		if err != nil {
 			return nil, fmt.Errorf("%w: message %d", err, i)
 		}
 
-		out[i] = wireMessage{
-			Role:       messages[i].Role,
-			Content:    content,
-			ToolCallID: messages[i].ToolCallID,
-			ToolCalls:  toWireRequestTools(messages[i].ToolCalls),
-		}
+		out[i] = wirePartsMessage{Role: messages[i].Role, Content: parts}
 	}
 
 	return out, nil
 }
 
-// toWireContent returns a plain string for a message without parts, because some OpenAI-compatible
-// servers accept only a string.
-func toWireContent(msg *ai.Message) (any, error) {
-	if len(msg.Parts) == 0 {
-		return msg.Content, nil
-	}
-
+// toWireParts returns the text of the message, if any, followed by its parts.
+func toWireParts(msg *ai.Message) ([]wirePart, error) {
 	if msg.Role != ai.RoleUser {
 		return nil, errPartRole
 	}
@@ -379,14 +422,29 @@ func toWirePart(p *ai.Part) (wirePart, error) {
 
 	url := p.URL
 	if url == "" {
-		url = "data:" + mediaType + ";base64," + base64.StdEncoding.EncodeToString(p.Data)
+		url = dataURL(mediaType, p.Data)
 	}
 
 	if isImage {
 		return wirePart{Type: partTypeImage, ImageURL: &wireImageURL{URL: url}}, nil
 	}
 
-	return wirePart{Type: partTypeFile, File: &wireFile{FileData: url, Filename: p.Name}}, nil
+	name := p.Name
+	if name == "" {
+		name = defaultPDFName
+	}
+
+	return wirePart{Type: partTypeFile, File: &wireFile{FileData: url, Filename: name}}, nil
+}
+
+// dataURL encodes into one buffer of the final size, because data can be many megabytes.
+func dataURL(mediaType string, data []byte) string {
+	prefix := "data:" + mediaType + ";base64,"
+
+	buf := make([]byte, 0, len(prefix)+base64.StdEncoding.EncodedLen(len(data)))
+	buf = append(buf, prefix...)
+
+	return string(base64.StdEncoding.AppendEncode(buf, data))
 }
 
 func toWireRequestTools(calls []ai.ToolCall) []wireRequestTool {

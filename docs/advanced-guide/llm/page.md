@@ -136,7 +136,7 @@ resp, err := c.LLM().Chat(c, []ai.Message{{
 - **Images** (`image/...`) can be sent as bytes or by URL. The provider downloads the URL, so it must be able
   to reach it.
 - **PDFs** (`application/pdf`) can be sent as bytes only, because the Chat Completions API takes no file URL.
-  Set `Name` to the file name.
+  Set `Name` to the file name; without it, the file is sent as `document.pdf`.
 - `Content` is sent first, then the parts in order. `Content` may be empty.
 - A part that cannot be sent is an error, and no request is made: another media type, both or neither of
   `Data` and `URL`, a PDF by URL, or parts on a message that is not from the user.

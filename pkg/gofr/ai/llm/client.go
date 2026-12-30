@@ -407,14 +407,8 @@ func (c *Client) probe(ctx context.Context) datasource.Health {
 func (c *Client) buildRequest(messages []ai.Message, opts []ai.Option, stream bool) ([]byte, error) {
 	co := ai.ApplyOptions(opts...)
 
-	wireMessages, err := toWireMessages(messages)
-	if err != nil {
-		return nil, err
-	}
-
 	req := chatRequest{
 		Model:       c.Model,
-		Messages:    wireMessages,
 		Temperature: co.Temperature,
 		MaxTokens:   co.MaxTokens,
 		Tools:       toWireTools(co.Tools),
@@ -426,7 +420,21 @@ func (c *Client) buildRequest(messages []ai.Message, opts []ai.Option, stream bo
 		req.StreamOptions = &streamOptions{IncludeUsage: true}
 	}
 
-	body, err := json.Marshal(req)
+	var payload any
+
+	if hasParts(messages) {
+		mixed, err := toMixedMessages(messages)
+		if err != nil {
+			return nil, err
+		}
+
+		payload = partsRequest{chatRequest: req, Messages: mixed}
+	} else {
+		req.Messages = toWireMessages(messages)
+		payload = req
+	}
+
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errEncodeRequest, err)
 	}
