@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -237,6 +238,48 @@ func TestApp_AddSQLDB_LogsWhenNoConnectionAtAll(t *testing.T) {
 
 	assert.True(t, isNilDatasource(app.container.SQL), "no connection was opened")
 	assert.Contains(t, logs, "the SQL connector supplied no connection and none was opened from the DB_* config")
+	assert.Contains(t, logs, "set DB_AUTH=iam, and update the module")
+}
+
+// TestApp_AddSQLDB_LogLevels verifies the level of AddSQLDB's line when no connection is supplied.
+// A DB_AUTH typo is one ERROR line, the container's, so "supplied no connection" is then a warning,
+// which goes to stdout. Without DB_DIALECT the container does not check DB_AUTH, and with
+// DB_IAM_AUTH=true the connector should have connected, so there it stays an error. A connector
+// error is always an error.
+func TestApp_AddSQLDB_LogLevels(t *testing.T) {
+	testCases := []struct {
+		desc          string
+		dialect       string
+		auth          string
+		legacyIAM     string
+		connector     fakeSQLConnector
+		containerErrs int
+		connectorErrs int
+	}{
+		{"typo, connector defers", "postgres", "ima", "", fakeSQLConnector{}, 1, 0},
+		{"typo, connector fails", "postgres", "ima", "", fakeSQLConnector{err: errNoTestConn}, 1, 1},
+		{"typo with legacy IAM, connector defers", "postgres", "ima", "true", fakeSQLConnector{}, 1, 1},
+		{"typo with legacy IAM, connector fails", "postgres", "ima", "true", fakeSQLConnector{err: errNoTestConn}, 1, 1},
+		{"typo without dialect, connector defers", "", "ima", "", fakeSQLConnector{}, 0, 1},
+		{"conflict, connector defers", "postgres", "password", "true", fakeSQLConnector{}, 0, 1},
+		{"iam, connector fails", "postgres", " IAM ", "", fakeSQLConnector{err: errNoTestConn}, 0, 1},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.desc, func(t *testing.T) {
+			logs := testutil.StderrOutputForFunc(func() {
+				testutil.NewServerConfigs(t)
+				t.Setenv("DB_DIALECT", tc.dialect)
+				t.Setenv("DB_AUTH", tc.auth)
+				t.Setenv("DB_IAM_AUTH", tc.legacyIAM)
+
+				New().AddSQLDB(tc.connector)
+			})
+
+			assert.Equal(t, tc.containerErrs, strings.Count(logs, "unsupported DB_AUTH"), logs)
+			assert.Equal(t, tc.connectorErrs, strings.Count(logs, "SQL connector"), logs)
+		})
+	}
 }
 
 // TestApp_AddSQLDB_DefersQuietlyWithEnvConnection verifies that the error above is not

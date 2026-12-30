@@ -20,6 +20,10 @@ const (
 	// Accepted input aliases that normalize to dialectPostgres.
 	aliasPostgreSQL = "postgresql"
 	aliasPgx        = "pgx"
+
+	// DB_AUTH values, the same as GoFr core's.
+	dbAuthPassword = "password"
+	dbAuthIAM      = "iam"
 )
 
 // settings holds the Cloud SQL connector parameters parsed from configuration.
@@ -45,16 +49,34 @@ func parseSettings(conf Config) settings {
 	}
 }
 
-// iamRequested reports whether IAM database authentication was asked for. It is
-// the single switch that decides between the Cloud SQL connector (IAM) and the
-// standard SQL datasource (username/password) — so the same code and the same
-// AddSQLDB call work locally and on GCP, with only configuration changing.
-func iamRequested(conf Config) bool {
-	// ParseBool accepts the conventional spellings (1/t/T/true/TRUE), matching how
-	// the rest of GoFr reads boolean config; TrimSpace tolerates padded values and
-	// an unset/invalid value parses as false.
-	enabled, _ := strconv.ParseBool(strings.TrimSpace(conf.Get("DB_IAM_AUTH")))
-	return enabled
+// authMode reports whether IAM database authentication was asked for, plus a warning
+// to log when the configuration is conflicting. It is the single switch that decides
+// between the Cloud SQL connector (IAM) and the standard SQL datasource
+// (username/password), so the same code and the same AddSQLDB call work locally and
+// on GCP, with only configuration changing.
+//
+// The rule is GoFr core's dbAuth (pkg/gofr/container/sql_auth.go), copied because this
+// module does not import gofr.dev, with one deliberate difference: cloudsql keeps
+// DB_IAM_AUTH=true winning, for backward compatibility, so setups that connect today
+// do not lose SQL. DB_AUTH is trimmed and case-insensitive, and unset means password.
+// DB_IAM_AUTH, the older switch, is parsed with ParseBool (1/t/T/true/TRUE, padding
+// tolerated, invalid read as false) and also selects IAM. When it is true alongside
+// DB_AUTH=password or an unsupported DB_AUTH value, IAM is selected and a warning is
+// returned that says to set DB_AUTH=iam; core opens no connection there. An unsupported
+// DB_AUTH value without DB_IAM_AUTH=true does not select IAM and is not reported here:
+// core already logged it as an error and opened no connection.
+func authMode(conf Config) (iam bool, warning string) {
+	raw := strings.TrimSpace(conf.Get("DB_AUTH"))
+	auth := strings.ToLower(raw)
+	legacyIAM, _ := strconv.ParseBool(strings.TrimSpace(conf.Get("DB_IAM_AUTH")))
+	unsupported := auth != "" && auth != dbAuthPassword && auth != dbAuthIAM
+
+	if legacyIAM && (unsupported || auth == dbAuthPassword) {
+		return true, fmt.Sprintf("cloudsql: DB_AUTH=%s conflicts with DB_IAM_AUTH=true; using IAM auth because "+
+			"DB_IAM_AUTH=true. Set DB_AUTH=%s and remove DB_IAM_AUTH, which is deprecated", raw, dbAuthIAM)
+	}
+
+	return legacyIAM || auth == dbAuthIAM, ""
 }
 
 // connectorOptions assembles the Cloud SQL connector options: IAM auth plus the
