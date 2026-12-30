@@ -16,16 +16,17 @@ const (
 
 // Health checks the health of the NATS connection.
 func (c *Client) Health() datasource.Health {
-	if c.connManager == nil {
+	connManager, _, _ := c.managers()
+	if connManager == nil {
 		return datasource.Health{
 			Status: datasource.StatusDown,
 		}
 	}
 
-	health := c.connManager.Health()
+	health := connManager.Health()
 	health.Details["backend"] = natsBackend
 
-	js, err := c.connManager.jetStream()
+	js, err := connManager.jetStream()
 	if err != nil {
 		health.Details["jetstream_enabled"] = false
 		health.Details["jetstream_status"] = jetStreamStatusError + ": " + err.Error()

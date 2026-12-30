@@ -49,7 +49,7 @@ func (w *PubSubWrapper) Health() datasource.Health {
 
 // Connect establishes a connection to NATS.
 func (w *PubSubWrapper) Connect() {
-	if w.Client.connManager != nil && w.Client.connManager.Health().Status == datasource.StatusUp {
+	if connManager, _, _ := w.Client.managers(); connManager != nil && connManager.Health().Status == datasource.StatusUp {
 		w.Client.logger.Log("NATS connection already established")
 
 		return

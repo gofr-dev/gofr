@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1580,4 +1581,97 @@ func TestClient_Query_WithoutMaxWait_ReturnsMessages(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Contains(t, string(got), "x")
+}
+
+// reconnectClient builds a Client whose subManager was created before the (re)connect,
+// the way New does, and whose connector succeeds.
+func reconnectClient(t *testing.T, existing SubscriptionManagerInterface) *Client {
+	t.Helper()
+
+	ctrl := gomock.NewController(t)
+
+	connector := NewMockNATSConnector(ctrl)
+	jsCreator := NewMockJetStreamCreator(ctrl)
+	conn := NewMockConnInterface(ctrl)
+	js := NewMockJetStream(ctrl)
+
+	connector.EXPECT().Connect(gomock.Any(), gomock.Any()).Return(conn, nil).AnyTimes()
+	jsCreator.EXPECT().New(conn).Return(js, nil).AnyTimes()
+	conn.EXPECT().Status().Return(nats.CONNECTED).AnyTimes()
+	conn.EXPECT().Close().AnyTimes()
+
+	// Readers racing the connect may reach JetStream once the managers are published.
+	js.EXPECT().AccountInfo(gomock.Any()).Return(&jetstream.AccountInfo{}, nil).AnyTimes()
+	js.EXPECT().CreateStream(gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+
+	return &Client{
+		Config:           createTestConfig(),
+		logger:           logging.NewMockLogger(logging.DEBUG),
+		natsConnector:    connector,
+		jetStreamCreator: jsCreator,
+		subManager:       existing,
+	}
+}
+
+func TestClient_establishConnection_KeepsSubManager(t *testing.T) {
+	existing := NewMockSubscriptionManagerInterface(gomock.NewController(t))
+	client := reconnectClient(t, existing)
+
+	require.NoError(t, client.establishConnection())
+
+	// Fails on the old code: establishConnection replaced subManager with a new one
+	// (client_helper.go:28), so a Subscribe that ran before the connect was orphaned.
+	assert.Same(t, existing, client.subManager)
+	assert.NotNil(t, client.connManager)
+	assert.NotNil(t, client.streamManager)
+}
+
+func TestClient_Close_ClosesSubManagerUsedBeforeReconnect(t *testing.T) {
+	existing := NewMockSubscriptionManagerInterface(gomock.NewController(t))
+	client := reconnectClient(t, existing)
+
+	// Fails on the old code: Close reached the replacement subManager, so the
+	// original never got its Close call and gomock reports the missing call.
+	existing.EXPECT().Close().Times(1)
+
+	require.NoError(t, client.establishConnection())
+	require.NoError(t, client.Close(t.Context()))
+}
+
+// TestClient_ReconnectRace only detects the race when the suite runs with -race.
+func TestClient_ReconnectRace(t *testing.T) {
+	client := reconnectClient(t, NewMockSubscriptionManagerInterface(gomock.NewController(t)))
+
+	const readers = 8
+
+	start := make(chan struct{})
+
+	var wg sync.WaitGroup
+
+	wg.Add(1)
+
+	go func() {
+		defer wg.Done()
+
+		<-start
+
+		assert.NoError(t, client.establishConnection())
+	}()
+
+	for range readers {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			<-start
+
+			_ = client.Health()
+			_, _ = client.Query(t.Context(), "")
+			_ = client.CreateStream(t.Context(), &StreamConfig{Stream: "s"})
+		}()
+	}
+
+	close(start)
+	wg.Wait()
 }

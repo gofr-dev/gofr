@@ -17,15 +17,25 @@ func (c *Client) establishConnection() error {
 		return err
 	}
 
-	c.connManager = connManager
-
-	js, err := c.connManager.jetStream()
+	js, err := connManager.jetStream()
 	if err != nil {
 		return err
 	}
 
-	c.streamManager = newStreamManager(js, c.logger)
-	c.subManager = newSubscriptionManager(batchSize)
+	streamManager := newStreamManager(js, c.logger)
+
+	// Publish all managers in one critical section so a reader never sees a connected
+	// connManager next to a nil streamManager.
+	c.mgrMu.Lock()
+	c.connManager = connManager
+	c.streamManager = streamManager
+
+	// Keep the subscription manager that New created: a Subscribe that ran before this
+	// connect registered on it, and Close must still reach it.
+	if c.subManager == nil {
+		c.subManager = newSubscriptionManager(batchSize)
+	}
+	c.mgrMu.Unlock()
 
 	c.logger.Logf("connected to NATS server '%s'", redactServerURL(c.Config.Server))
 
@@ -257,19 +267,31 @@ func minInt(a, b int) int {
 }
 
 func checkClient(c *Client) error {
+	_, err := c.connected()
+
+	return err
+}
+
+// managers returns a consistent snapshot of the managers that establishConnection publishes.
+func (c *Client) managers() (ConnectionManagerInterface, StreamManagerInterface, SubscriptionManagerInterface) {
+	c.mgrMu.RLock()
+	defer c.mgrMu.RUnlock()
+
+	return c.connManager, c.streamManager, c.subManager
+}
+
+// connected returns the connection manager snapshot when it is connected.
+func (c *Client) connected() (ConnectionManagerInterface, error) {
 	if c == nil {
-		return errClientNotConnected
+		return nil, errClientNotConnected
 	}
 
-	if c.connManager == nil {
-		return errClientNotConnected
+	connManager, _, _ := c.managers()
+	if connManager == nil || !connManager.isConnected() {
+		return nil, errClientNotConnected
 	}
 
-	if !c.connManager.isConnected() {
-		return errClientNotConnected
-	}
-
-	return nil
+	return connManager, nil
 }
 
 func createQueryContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
