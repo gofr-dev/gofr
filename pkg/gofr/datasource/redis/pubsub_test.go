@@ -14,6 +14,9 @@ import (
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/mock/gomock"
 
 	"gofr.dev/pkg/gofr/config"
@@ -85,6 +88,34 @@ func TestNewPubSub_UsesRedisPubSubDB(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPubSub_SubscribeReturnsConsumerSpan(t *testing.T) {
+	client, server := setupTest(t, nil)
+	defer server.Close()
+	defer client.Close()
+
+	recorder := tracetest.NewSpanRecorder()
+
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	defer func() { require.NoError(t, tp.Shutdown(t.Context())) }()
+
+	const topic = "orders"
+
+	ps := client.PubSub
+	ps.tracer = tp.Tracer("test")
+	ps.subStarted[topic] = struct{}{}
+	ps.receiveChan[topic] = make(chan *pubsub.Message, 1)
+	ps.handleMessage(t.Context(), topic, &redis.Message{Channel: topic, Payload: "value"})
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+
+	msg, err := ps.Subscribe(ctx, topic)
+	require.NoError(t, err)
+	require.NotNil(t, msg)
+	require.Len(t, recorder.Ended(), 1)
+	require.Equal(t, recorder.Ended()[0].SpanContext(), trace.SpanContextFromContext(msg.Context()))
 }
 
 func TestPubSub_Query_Channel(t *testing.T) {

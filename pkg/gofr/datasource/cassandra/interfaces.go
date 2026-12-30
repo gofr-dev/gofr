@@ -26,6 +26,7 @@ type session interface {
 
 // query defines methods for interacting with a Cassandra query.
 type query interface {
+	withContext(ctx context.Context) query
 	exec() error
 	execWithCtx(ctx context.Context) error
 	iter() iterator
@@ -35,6 +36,7 @@ type query interface {
 
 // batch defines methods for interacting with a Cassandra batch.
 type batch interface {
+	withContext(ctx context.Context) batch
 	Query(stmt string, args ...any)
 	getBatch() *gocql.Batch
 }

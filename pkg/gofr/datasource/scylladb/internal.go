@@ -43,6 +43,10 @@ type scylladbQuery struct {
 	query *gocql.Query
 }
 
+func (s *scylladbQuery) withContext(ctx context.Context) query {
+	return &scylladbQuery{query: s.query.WithContext(ctx)}
+}
+
 // Exec performs a ScyllaDB Query Exec.
 func (s *scylladbQuery) Exec() error {
 	return s.query.Exec()
@@ -137,6 +141,11 @@ type scyllaBatch struct {
 	batch *gocql.Batch
 }
 
+// Bind only this execution. The stored batch may outlive the request.
+func (s *scyllaBatch) withContext(ctx context.Context) batch {
+	return &scyllaBatch{batch: s.batch.WithContext(ctx)}
+}
+
 // Query adds the query to the batch operation.
 func (s *scyllaBatch) Query(stmt string, args ...any) {
 	s.batch.Query(stmt, args...)
@@ -163,19 +172,19 @@ func (Client) getFields(columns []string, fieldNameIndex map[string]int, v refle
 }
 
 // addTrace starts a new trace span for the specified method and query.
-func (c *Client) addTrace(ctx context.Context, method, query string) trace.Span {
+func (c *Client) addTrace(ctx context.Context, method, query string) (context.Context, trace.Span) {
 	if c.tracer == nil {
-		return nil
+		return ctx, nil
 	}
 
-	_, span := c.tracer.Start(ctx, fmt.Sprintf("scylladb-%v", method))
+	ctx, span := c.tracer.Start(ctx, fmt.Sprintf("scylladb-%v", method))
 
 	span.SetAttributes(
 		attribute.String("scylladb.query", query),
 		attribute.String("scylladb.keyspace", c.config.Keyspace),
 	)
 
-	return span
+	return ctx, span
 }
 
 // getColumnsFromColumnsInfo Extracts and returns a slice of column names from the provided gocql.ColumnInfo slice.

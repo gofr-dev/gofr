@@ -209,7 +209,7 @@ func (g *googleClient) Subscribe(ctx context.Context, topic string) (*pubsub.Mes
 			Time:          end.Microseconds(),
 		})
 
-		return m, nil
+		return m.WithSpan(span), nil
 	case <-ctx.Done():
 		return nil, nil
 	}

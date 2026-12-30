@@ -14,6 +14,10 @@ import (
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/mock/gomock"
 
 	"gofr.dev/pkg/gofr/datasource"
@@ -231,6 +235,14 @@ func TestMQTT_PublishFailure(t *testing.T) {
 }
 
 func TestMQTT_SubscribeSuccess(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	defer func() { require.NoError(t, tp.Shutdown(t.Context())) }()
+	defer otel.SetTracerProvider(otel.GetTracerProvider())
+
+	otel.SetTracerProvider(tp)
+
 	ctrl, client, mockClient, mockMetrics, mockToken := getMockMQTT(t, mockConfigs)
 	defer ctrl.Finish()
 
@@ -271,8 +283,11 @@ func TestMQTT_SubscribeSuccess(t *testing.T) {
 
 	m, err := client.Subscribe(ctx, "test/topic")
 
-	assert.Equal(t, msg, m.Value)
 	require.NoError(t, err)
+	require.NotNil(t, m)
+	assert.Equal(t, msg, m.Value)
+	require.Len(t, recorder.Ended(), 1)
+	require.Equal(t, recorder.Ended()[0].SpanContext(), trace.SpanContextFromContext(m.Context()))
 }
 
 func TestMQTT_SubscribeFailure(t *testing.T) {
@@ -888,11 +903,12 @@ func TestMQTT_Query_SuccessCases(t *testing.T) {
 
 			mockClient.EXPECT().IsConnected().Return(true)
 
-			var capturedHandler mqtt.MessageHandler
-
 			mockClient.EXPECT().Subscribe(topic, mockConfigs.QoS, gomock.Any()).
 				DoAndReturn(func(_ string, _ byte, h mqtt.MessageHandler) mqtt.Token {
-					capturedHandler = h
+					for _, msg := range tc.messages {
+						h(nil, &mockMessage{topic: topic, payload: msg, qos: mockConfigs.QoS})
+					}
+
 					return mockSubToken
 				})
 
@@ -902,15 +918,6 @@ func TestMQTT_Query_SuccessCases(t *testing.T) {
 			mockUnsubToken := NewMockToken(ctrl)
 			mockClient.EXPECT().Unsubscribe(topic).Return(mockUnsubToken)
 			mockUnsubToken.EXPECT().WaitTimeout(unsubscribeOpTimeout).Return(true)
-
-			// Simulate message publishing
-			go func() {
-				time.Sleep(10 * time.Millisecond)
-
-				for _, msg := range tc.messages {
-					capturedHandler(nil, &mockMessage{topic: topic, payload: msg, qos: mockConfigs.QoS})
-				}
-			}()
 
 			result, err := mq.Query(t.Context(), topic, tc.timeout, tc.messageLimit)
 			require.NoError(t, err)
