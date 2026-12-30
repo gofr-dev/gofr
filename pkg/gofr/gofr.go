@@ -451,6 +451,9 @@ func (a *App) Logger() logging.Logger {
 
 // SubCommand adds a sub-command to the CLI application.
 // Can be used to create commands like "kubectl get" or "kubectl get ingress".
+// The pattern is matched by whole words, and the longest matching pattern runs, whatever the order of registration.
+// If no pattern matches by whole words, the first one the command starts with runs and a warning is logged.
+// Do not rely on that: partial matches will stop working in a future release.
 func (a *App) SubCommand(pattern string, handler Handler, options ...Options) {
 	a.cmd.addRoute(pattern, handler, options...)
 }
