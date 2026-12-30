@@ -1,6 +1,7 @@
 package gofr
 
 import (
+	"errors"
 	"regexp"
 	"strconv"
 	"strings"
@@ -112,13 +113,23 @@ func parseSteps(s, match1, match2 string, minValue, maxValue int, r map[int]stru
 		}
 	}
 
-	n, _ := strconv.Atoi(match2)
+	n, err := strconv.Atoi(match2)
+	// strconv.Atoi returns math.MaxInt on positive overflow; ignore ErrRange so existing
+	// schedules keep running at the first value of the range instead of failing at startup.
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
+		return errParsing{invalidPart: match2, base: s}
+	}
+
 	if n <= 0 {
 		return errInvalidStep{s}
 	}
 
 	for i := localMin; i <= localMax; i += n {
 		r[i] = struct{}{}
+
+		if n > localMax-i {
+			break
+		}
 	}
 
 	return nil
