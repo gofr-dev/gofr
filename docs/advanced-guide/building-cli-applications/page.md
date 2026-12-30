@@ -12,7 +12,21 @@ GoFr provides a simple way to build command-line applications using `gofr.NewCMD
 
 ## Configuration
 To configure logging for CLI applications, set the following environment variable:
-- `CMD_LOGS_FILE`: The file path where CLI logs will be written. If not set, logs are discarded.
+- `CMD_LOGS_FILE`: The file path where CLI logs will be written.
+
+Where a log line goes depends on its level and on this setting. The output of your commands on stdout is the same in every case.
+
+| `CMD_LOGS_FILE` | `DEBUG` to `ERROR` | `FATAL` |
+|---|---|---|
+| not set, or the file cannot be opened | discarded | stderr |
+| set | the file | the file and stderr |
+
+On stderr, a `FATAL` log is the plain message. A config file that cannot be parsed, such as a typo in
+`configs/.env`, is reported only there, because GoFr reads it before it opens the log file. The message gives
+the file and the kind of error, never the file's content. The application then exits with `1`.
+
+Without `CMD_LOGS_FILE`, errors that GoFr logs while it starts are not shown, for example when a configured Redis
+or SQL server cannot be reached. Set it to see them.
 
 
 ## Getting Started

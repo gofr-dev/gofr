@@ -15,6 +15,13 @@ const (
 	defaultOverrideFileName = "/.local.env"
 )
 
+// The kinds of parse error that are logged, without the quoted part of the file (see loadError).
+var (
+	errUnterminatedValue = errors.New("unterminated quoted value")
+	errVariableName      = errors.New("unexpected character in variable name")
+	errInvalidFile       = errors.New("invalid file format")
+)
+
 type EnvLoader struct {
 	logger logger
 }
@@ -46,10 +53,10 @@ func (e *EnvLoader) read(folder string) {
 	err := godotenv.Load(defaultFile)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
-			e.logger.Fatalf("Failed to load config from file: %v, Err: %v", defaultFile, err)
+			e.logger.Fatalf("Failed to load config from file: %v, Err: %v", defaultFile, loadError(err))
 		}
 
-		e.logger.Warnf("Failed to load config from file: %v, Err: %v", defaultFile, err)
+		e.logger.Warnf("Failed to load config from file: %v, Err: %v", defaultFile, loadError(err))
 	} else {
 		e.logger.Infof("Loaded config from file: %v", defaultFile)
 	}
@@ -63,7 +70,7 @@ func (e *EnvLoader) read(folder string) {
 	err = godotenv.Overload(overrideFile)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
-			e.logger.Fatalf("Failed to load config from file: %v, Err: %v", overrideFile, err)
+			e.logger.Fatalf("Failed to load config from file: %v, Err: %v", overrideFile, loadError(err))
 		}
 	} else {
 		e.logger.Infof("Loaded config from file: %v", overrideFile)
@@ -73,6 +80,26 @@ func (e *EnvLoader) read(folder string) {
 	// This is required because Overload replaces the original system variables, which we need to restore.
 	for key, envVar := range initialEnv {
 		os.Setenv(key, envVar)
+	}
+}
+
+// loadError returns err without the text of the config file. A parse error of godotenv quotes the part
+// it could not read, up to the rest of the file, and that part can hold a password.
+func loadError(err error) error {
+	var pathErr *fs.PathError
+
+	// The file could not be opened or read, so the error holds only its path and the reason.
+	if errors.As(err, &pathErr) {
+		return err
+	}
+
+	switch msg := err.Error(); {
+	case strings.HasPrefix(msg, "unterminated quoted value"):
+		return errUnterminatedValue
+	case strings.HasPrefix(msg, "unexpected character"):
+		return errVariableName
+	default:
+		return errInvalidFile
 	}
 }
 

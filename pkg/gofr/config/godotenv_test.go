@@ -1,12 +1,14 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"gofr.dev/pkg/gofr/logging"
 )
@@ -140,6 +142,53 @@ func Test_EnvFailureWithHyphen(t *testing.T) {
 		assert.Equal(t, "test", env.GetOrDefault("KEY-WITH-HYPHEN", "test"), "TEST Failed.\n godotenv failure with hyphen")
 		assert.Empty(t, env.Get("UNABLE_TO_LOAD"), "TEST Failed.\n godotenv failure with hyphen")
 	}
+}
+
+// fatalRecorder keeps the FATAL messages and, unlike the real logger, does not exit.
+type fatalRecorder struct {
+	logging.Logger
+	fatals []string
+}
+
+func (r *fatalRecorder) Fatalf(format string, args ...any) {
+	r.fatals = append(r.fatals, fmt.Sprintf(format, args...))
+}
+
+func Test_EnvFailureDoesNotLogFileContent(t *testing.T) {
+	testCases := []struct {
+		desc    string
+		content string
+		want    string
+	}{
+		{"unterminated value", "DB_PASSWORD=\"pwsecret\n", "unterminated quoted value"},
+		{"bad variable name", "DB-HOST=localhost\nDB_PASSWORD=pwsecret\n", "unexpected character in variable name"},
+	}
+
+	for _, tc := range testCases {
+		for _, fileName := range []string{".env", ".local.env"} {
+			t.Run(tc.desc+" in "+fileName, func(t *testing.T) {
+				clearAllEnv()
+
+				dir := t.TempDir()
+				require.NoError(t, os.WriteFile(dir+"/"+fileName, []byte(tc.content), 0o600))
+
+				logger := &fatalRecorder{Logger: logging.NewMockLogger(logging.FATAL)}
+
+				NewEnvFile(dir, logger)
+
+				assert.Equal(t, []string{
+					fmt.Sprintf("Failed to load config from file: %s/%s, Err: %s", dir, fileName, tc.want),
+				}, logger.fatals)
+			})
+		}
+	}
+}
+
+func Test_loadError(t *testing.T) {
+	_, notFound := os.Open(t.TempDir() + "/.env")
+
+	assert.Equal(t, notFound, loadError(notFound), "an error from the file system is kept")
+	assert.Equal(t, errInvalidFile, loadError(errors.New("near \"pwsecret\"")), "an unknown error is not shown") //nolint:err113 // test error
 }
 
 func createEnvFile(t *testing.T, dir, fileName string, envData map[string]string) {

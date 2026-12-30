@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -91,6 +92,150 @@ func TestNewCMD_FileLoggerClosedAfterRun(t *testing.T) {
 
 	err = closer.Close()
 	assert.ErrorIs(t, err, os.ErrClosed)
+}
+
+// TestNewCMD_LogsStayOffTheTerminal checks that a command that logs an error and still succeeds prints
+// only its own output, whatever CMD_LOGS_FILE is.
+func TestNewCMD_LogsStayOffTheTerminal(t *testing.T) {
+	dir := t.TempDir()
+
+	tests := []struct {
+		desc      string
+		logsFile  string
+		expInFile bool
+	}{
+		{desc: "no log file"},
+		{desc: "log file", logsFile: filepath.Join(dir, "cmd.log"), expInFile: true},
+		{desc: "log file cannot be opened", logsFile: filepath.Join(dir, "missing", "cmd.log")},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			t.Setenv("CMD_LOGS_FILE", tc.logsFile)
+
+			stdout, stderr := runLoggingCMD(t)
+
+			assert.Equal(t, "done\n", stdout)
+			assert.Empty(t, stderr)
+
+			if !tc.expInFile {
+				return
+			}
+
+			logs, err := os.ReadFile(tc.logsFile)
+			require.NoError(t, err)
+
+			for _, exp := range []string{"info line", "warn line", "error line"} {
+				assert.Contains(t, string(logs), exp)
+			}
+		})
+	}
+}
+
+// runLoggingCMD runs a CMD app whose command logs at INFO, WARN and ERROR and then succeeds.
+func runLoggingCMD(t *testing.T) (stdout, stderr string) {
+	t.Helper()
+
+	originalArgs := os.Args
+	os.Args = []string{"", "report"}
+
+	t.Cleanup(func() { os.Args = originalArgs })
+
+	stderr = testutil.StderrOutputForFunc(func() {
+		stdout = testutil.StdoutOutputForFunc(func() {
+			a := NewCMD()
+
+			a.SubCommand("report", func(c *Context) (any, error) {
+				c.Logger.Info("info line")
+				c.Logger.Warn("warn line")
+				c.Logger.Errorf("error %s", "line")
+
+				return "done", nil
+			})
+
+			a.Run()
+		})
+	})
+
+	return stdout, stderr
+}
+
+// runExitingTest runs the named test again in a subprocess, in dir and with GOFR_EXITER=1, because the
+// logger exits the process. It checks that the exit code is 1 and returns what was written to stderr.
+func runExitingTest(t *testing.T, name, dir string, env ...string) string {
+	t.Helper()
+
+	binary, err := os.Executable()
+	require.NoError(t, err)
+
+	var stderr strings.Builder
+
+	cmd := exec.CommandContext(t.Context(), binary, "-test.run=^"+name+"$")
+	cmd.Dir = dir
+	cmd.Stderr = &stderr
+
+	cmd.Env = append(append(os.Environ(), "GOFR_EXITER=1"), env...)
+
+	var exitErr *exec.ExitError
+
+	require.ErrorAs(t, cmd.Run(), &exitErr)
+	assert.Equal(t, 1, exitErr.ExitCode())
+
+	return stderr.String()
+}
+
+func TestNewCMD_FatalIsAlsoOnStderr(t *testing.T) {
+	if os.Getenv("GOFR_EXITER") == "1" {
+		logger := NewCMD().Logger()
+		logger.Error("error line")
+
+		if os.Getenv("TEST_FATAL_METHOD") == "Fatalf" {
+			logger.Fatalf("fatal %s", "line")
+		}
+
+		logger.Fatal("fatal line")
+
+		return
+	}
+
+	for _, method := range []string{"Fatal", "Fatalf"} {
+		for _, logsFile := range []string{"", "app.log"} {
+			t.Run(fmt.Sprintf("%s with log file %q", method, logsFile), func(t *testing.T) {
+				dir := t.TempDir()
+
+				stderr := runExitingTest(t, "TestNewCMD_FatalIsAlsoOnStderr", dir,
+					"TEST_FATAL_METHOD="+method, "CMD_LOGS_FILE="+logsFile)
+
+				assert.Equal(t, "fatal line\n", stderr)
+
+				if logsFile == "" {
+					return
+				}
+
+				logs, err := os.ReadFile(filepath.Join(dir, logsFile))
+				require.NoError(t, err)
+
+				assert.Contains(t, string(logs), "error line")
+				assert.Equal(t, 1, strings.Count(string(logs), "fatal line"))
+			})
+		}
+	}
+}
+
+func TestNewCMD_BrokenEnvFileIsReported(t *testing.T) {
+	if os.Getenv("GOFR_EXITER") == "1" {
+		NewCMD()
+
+		return
+	}
+
+	dir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "configs"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "configs", ".env"), []byte("DB_PASSWORD=\"pwsecret\n"), 0o600))
+
+	stderr := runExitingTest(t, "TestNewCMD_BrokenEnvFileIsReported", dir)
+
+	assert.Equal(t, "Failed to load config from file: ./configs/.env, Err: unterminated quoted value\n", stderr)
 }
 
 // TestNewCMD_ShutdownMetricsCalledAfterRun pins the CMD flush path in

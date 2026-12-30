@@ -1,6 +1,8 @@
 package gofr
 
 import (
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -78,7 +80,7 @@ func NewCMD() *App {
 	app := &App{}
 	app.readConfig(true)
 	app.container = container.NewContainer(nil)
-	app.container.Logger = logging.NewFileLogger(app.Config.Get("CMD_LOGS_FILE"))
+	app.container.Logger = newCMDLogger(app.Config.Get("CMD_LOGS_FILE"))
 
 	app.cmd = &cmd{
 		out: terminal.New(),
@@ -88,6 +90,38 @@ func NewCMD() *App {
 	app.initTracer()
 
 	return app
+}
+
+// cmdLogger is the logger of a CMD app. Its log lines go to CMD_LOGS_FILE, or nowhere if that is not
+// set, so the reason for a FATAL exit is also written to stderr, where the user of the command sees it.
+type cmdLogger struct {
+	logging.Logger
+}
+
+// newCMDLogger returns a cmdLogger that writes to the file at path, or discards the logs if path is
+// empty or cannot be opened.
+func newCMDLogger(path string) *cmdLogger {
+	return &cmdLogger{Logger: logging.NewFileLogger(path)}
+}
+
+func (l *cmdLogger) Fatal(args ...any) {
+	fmt.Fprintln(os.Stderr, args...)
+	l.Logger.Fatal(args...)
+}
+
+func (l *cmdLogger) Fatalf(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, format+"\n", args...)
+	l.Logger.Fatalf(format, args...)
+}
+
+// Close closes the log file. App closes the logger through io.Closer, which the embedded interface
+// does not include.
+func (l *cmdLogger) Close() error {
+	if closer, ok := l.Logger.(io.Closer); ok {
+		return closer.Close()
+	}
+
+	return nil
 }
 
 // initLLM registers an OpenAI-compatible LLM from configuration when LLM_PROVIDER is set, mirroring
