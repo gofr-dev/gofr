@@ -22,6 +22,7 @@ import (
 	"gofr.dev/pkg/gofr/ai"
 	"gofr.dev/pkg/gofr/config"
 	"gofr.dev/pkg/gofr/datasource"
+	"gofr.dev/pkg/gofr/internal/redact"
 	"gofr.dev/pkg/gofr/service"
 )
 
@@ -380,7 +381,7 @@ func (c *Client) probe(ctx context.Context) datasource.Health {
 		Details: map[string]any{
 			"provider": string(c.Provider),
 			"model":    c.Model,
-			"base_url": c.baseURL,
+			"base_url": redact.URL(c.baseURL),
 		},
 	}
 

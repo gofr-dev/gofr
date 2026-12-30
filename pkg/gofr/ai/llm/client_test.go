@@ -306,6 +306,20 @@ func TestClient_HealthCheck(t *testing.T) {
 	assert.Equal(t, int32(1), atomic.LoadInt32(&count))
 }
 
+func TestProbeRedactsBaseURL(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://user:secret@llm.internal/v1":      "https://REDACTED@llm.internal/v1",
+		"https://llm.internal/v1?api_key=token123": "https://llm.internal/v1?REDACTED",
+		"https://api.openai.com/v1":                "https://api.openai.com/v1",
+		"":                                         "",
+		"http://user:s3 cret@host/v1":              "REDACTED@host/v1",
+		"host/v1?key=s3cret":                       "host/v1?REDACTED",
+	} {
+		c := &Client{baseURL: raw}
+		assert.Equal(t, want, c.probe(t.Context()).Details["base_url"], raw)
+	}
+}
+
 func TestClient_HealthCheck_Down(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
