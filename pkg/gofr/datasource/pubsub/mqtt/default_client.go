@@ -70,8 +70,18 @@ func getMQTTClientOptions(config *Config) *mqtt.ClientOptions {
 	options := mqtt.NewClientOptions()
 	options.AddBroker(fmt.Sprintf("%s://%s:%d", config.Protocol, config.Hostname, config.Port))
 
-	clientID := getClientID(config.ClientID)
+	clientID := config.FixedClientID
+	if clientID == "" {
+		clientID = getClientID(config.ClientID)
+	}
+
 	options.SetClientID(clientID)
+
+	// Manual ack only makes sense with a session the broker keeps under a stable client ID.
+	if config.PersistentSession && config.FixedClientID != "" {
+		options.SetCleanSession(false)
+		options.SetAutoAckDisabled(true)
+	}
 
 	if config.Username != "" {
 		options.SetUsername(config.Username)

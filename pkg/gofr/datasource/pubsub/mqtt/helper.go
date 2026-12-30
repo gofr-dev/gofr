@@ -59,6 +59,10 @@ func (m *MQTT) createQueryMessageHandler(ctx context.Context, msgChan chan<- *pu
 		default:
 			m.logger.Debugf("Query: msgChan full for topic %s, message dropped during collection", topicForLogging)
 		}
+
+		// Query collects messages and never commits them, so ack here to keep nothing in flight
+		// when auto-ack is off.
+		msg.Ack()
 	}
 }
 
@@ -176,7 +180,10 @@ func getHandler(subscribeFunc SubscribeFunc) func(client mqtt.Client, msg mqtt.M
 		}
 
 		// call the user defined function
-		_ = subscribeFunc(pubsubMsg)
+		if err := subscribeFunc(pubsubMsg); err == nil {
+			// ack only on success, as the pub/sub contract says; Ack is a no-op once paho has acked
+			msg.Ack()
+		}
 	}
 }
 
@@ -212,6 +219,13 @@ func (m *MQTT) Close() error {
 }
 
 func (m *MQTT) Disconnect(waitTime uint) error {
+	// A persistent session keeps its subscriptions on the broker, so it keeps queuing while the app is down.
+	if m.pending != nil {
+		m.Client.Disconnect(waitTime)
+
+		return nil
+	}
+
 	// Unsubscribe takes the write lock, so collect the topics instead of holding the read lock across it.
 	m.mu.RLock()
 	topics := slices.Collect(maps.Keys(m.subscriptions))
@@ -282,7 +296,13 @@ func createConnectionLostHandler(logger Logger) func(_ mqtt.Client, err error) {
 }
 
 func createReconnectingHandler(logger Logger, config *Config) func(mqtt.Client, *mqtt.ClientOptions) {
-	return func(_ mqtt.Client, _ *mqtt.ClientOptions) {
-		logger.Infof("reconnecting to MQTT at '%v:%v' with clientID '%v'", config.Hostname, config.Port, config.ClientID)
+	return func(_ mqtt.Client, opts *mqtt.ClientOptions) {
+		// the options hold the ID actually used, which a fixed client ID makes differ from the config's
+		clientID := config.ClientID
+		if opts.ClientID != "" {
+			clientID = opts.ClientID
+		}
+
+		logger.Infof("reconnecting to MQTT at '%v:%v' with clientID '%v'", config.Hostname, config.Port, clientID)
 	}
 }
