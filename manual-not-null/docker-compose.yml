@@ -1,0 +1,29 @@
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: gofr-not-null-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: root123
+      MYSQL_DATABASE: not_null_test
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql-not-null-data:/var/lib/mysql
+      - ./mysql-init:/docker-entrypoint-initdb.d:ro
+
+  postgres:
+    image: postgres:16
+    container_name: gofr-not-null-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: not_null_test
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-not-null-data:/var/lib/postgresql/data
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
+
+volumes:
+  mysql-not-null-data:
+  postgres-not-null-data:

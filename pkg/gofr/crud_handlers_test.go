@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/gorilla/mux"
@@ -1066,4 +1067,56 @@ func Test_UpdateHandler_NotNull_FormBodyIsNotChecked(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, "formUserEntity successfully updated with id: 1", resp)
+}
+
+type scalarNotNullEntity struct {
+	ID        int       `json:"id"`
+	Active    bool      `json:"active"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+func Test_UpdateHandler_NotNull_DistinguishesOmittedFromZeroValues(t *testing.T) {
+	e := entity{
+		name:       "scalarNotNullEntity",
+		entityType: reflect.TypeOf(scalarNotNullEntity{}),
+		primaryKey: "id",
+		tableName:  "scalar_not_null_entity",
+		constraints: map[string]gofrSql.FieldConstraints{
+			"active":     {NotNull: true},
+			"created_at": {NotNull: true},
+		},
+	}
+
+	t.Run("omitted bool is rejected even though its zero value is false", func(t *testing.T) {
+		c, _ := container.NewMockContainer(t)
+
+		resp, err := e.Update(createTestContext(http.MethodPut, "/entities", "1", []byte(`{"createdAt":"2026-01-01T00:00:00Z"}`), c))
+
+		require.ErrorIs(t, err, errFieldCannotBeNull)
+		assert.ErrorContains(t, err, "active")
+		assert.Nil(t, resp)
+	})
+
+	t.Run("omitted time is rejected even though its zero value is valid Go data", func(t *testing.T) {
+		c, _ := container.NewMockContainer(t)
+
+		resp, err := e.Update(createTestContext(http.MethodPut, "/entities", "1", []byte(`{"active":false}`), c))
+
+		require.ErrorIs(t, err, errFieldCannotBeNull)
+		assert.ErrorContains(t, err, "created_at")
+		assert.Nil(t, resp)
+	})
+
+	t.Run("sent zero values are accepted", func(t *testing.T) {
+		c, mocks := container.NewMockContainer(t)
+
+		mocks.SQL.ExpectDialect().WillReturnString("mysql")
+		mocks.SQL.ExpectExec("UPDATE `scalar_not_null_entity` SET `active`=?, `created_at`=? WHERE `id`=?").
+			WithArgs(false, time.Time{}, "1").WillReturnResult(mocks.SQL.NewResult(0, 1))
+
+		resp, err := e.Update(createTestContext(http.MethodPut, "/entities", "1", []byte(`{"active":false,"createdAt":"0001-01-01T00:00:00Z"}`), c))
+
+		require.NoError(t, err)
+		assert.Equal(t, "scalarNotNullEntity successfully updated with id: 1", resp)
+	})
 }
