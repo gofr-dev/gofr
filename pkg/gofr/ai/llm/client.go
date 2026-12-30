@@ -249,8 +249,8 @@ func (c *Client) Chat(ctx context.Context, messages []ai.Message, opts ...ai.Opt
 //
 // Options are accepted for signature parity with Chat and Stream but none currently apply, so they
 // are deliberately ignored rather than silently half-honored: the options GoFr defines today
-// (WithTemperature, WithMaxTokens, WithTools) are all completion parameters with no meaning for an
-// embeddings request. The request body is therefore fixed at {model, input}.
+// (WithTemperature, WithMaxTokens, WithTools, WithResponseSchema) are all completion parameters with
+// no meaning for an embeddings request. The request body is therefore fixed at {model, input}.
 //
 // The ceiling that implies: the provider-side embedding parameters — notably `dimensions`, which
 // drives Matryoshka truncation on text-embedding-3-*, and `encoding_format` — cannot be set through
@@ -407,6 +407,11 @@ func (c *Client) probe(ctx context.Context) datasource.Health {
 func (c *Client) buildRequest(messages []ai.Message, opts []ai.Option, stream bool) ([]byte, error) {
 	co := ai.ApplyOptions(opts...)
 
+	format, err := toResponseFormat(co.ResponseSchema)
+	if err != nil {
+		return nil, err
+	}
+
 	req := chatRequest{
 		Model:       c.Model,
 		Messages:    toWireMessages(messages),
@@ -414,6 +419,8 @@ func (c *Client) buildRequest(messages []ai.Message, opts []ai.Option, stream bo
 		MaxTokens:   co.MaxTokens,
 		Tools:       toWireTools(co.Tools),
 		Stream:      stream,
+
+		ResponseFormat: format,
 	}
 
 	// Ask for the final usage chunk; many providers omit it from streams unless requested.

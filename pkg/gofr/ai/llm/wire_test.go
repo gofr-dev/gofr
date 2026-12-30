@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"gofr.dev/pkg/gofr/ai"
 )
@@ -262,6 +263,44 @@ func TestToWireTools(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.desc, func(t *testing.T) {
 			assert.Equal(t, tc.exp, toWireTools(tc.tools))
+		})
+	}
+}
+
+func TestToResponse_FinishReasonAndRefusal(t *testing.T) {
+	tests := []struct {
+		desc string
+		body string
+		exp  ai.Response
+	}{
+		{
+			desc: "complete reply",
+			body: `{"choices":[{"finish_reason":"stop","message":{"content":"{}","refusal":null}}]}`,
+			exp:  ai.Response{Content: "{}", FinishReason: "stop"},
+		},
+		{
+			desc: "reply cut off by the token limit",
+			body: `{"choices":[{"finish_reason":"length","message":{"content":"{\"number\":"}}]}`,
+			exp:  ai.Response{Content: `{"number":`, FinishReason: "length"},
+		},
+		{
+			desc: "refusal",
+			body: `{"choices":[{"finish_reason":"stop","message":{"content":null,"refusal":"I cannot help"}}]}`,
+			exp:  ai.Response{FinishReason: "stop", Refusal: "I cannot help"},
+		},
+		{
+			desc: "provider sends neither",
+			body: `{"choices":[{"finish_reason":null,"message":{"content":"hi"}}]}`,
+			exp:  ai.Response{Content: "hi"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			var cr chatResponse
+
+			require.NoError(t, json.Unmarshal([]byte(tc.body), &cr))
+			assert.Equal(t, &tc.exp, toResponse(&cr))
 		})
 	}
 }

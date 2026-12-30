@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -300,6 +301,31 @@ func TestInstrument_CancelledContextPassedToCall(t *testing.T) {
 	})
 
 	require.ErrorIs(t, seen, context.Canceled)
+}
+
+// Refusal is model output, so like Content it must not reach logs or spans.
+func TestInstrument_RefusalNotRecorded(t *testing.T) {
+	const refusal = "refusal-text-must-not-leak"
+
+	deps, _, l, sr := testDeps()
+	info := &CallInfo{Deps: deps, Provider: "openai", Model: "m", Op: "chat"}
+
+	resp, err := Instrument(t.Context(), info, func(context.Context) (*Response, error) {
+		return &Response{Refusal: refusal, FinishReason: "stop"}, nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, refusal, resp.Refusal)
+
+	require.NotEmpty(t, l.debug)
+	assert.NotContains(t, fmt.Sprintf("%+v", l.debug), refusal)
+
+	spans := sr.Ended()
+	require.Len(t, spans, 1)
+	require.NotEmpty(t, spans[0].Attributes())
+
+	for _, attr := range spans[0].Attributes() {
+		assert.NotContains(t, attr.Value.String(), refusal)
+	}
 }
 
 func TestInstrument_NilDepsNoPanic(t *testing.T) {

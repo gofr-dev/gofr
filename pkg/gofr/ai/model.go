@@ -105,6 +105,11 @@ type Response struct {
 	ToolCalls []ToolCall
 	Usage     Usage
 	Model     string
+	// FinishReason is why the model stopped, exactly as the provider sent it. OpenAI uses "stop",
+	// "length", "tool_calls" and "content_filter". Empty if not reported.
+	FinishReason string `json:",omitempty"`
+	// Refusal is the model's text when it declines to answer. It is model output, so do not log it.
+	Refusal string `json:",omitempty"`
 }
 
 // Usage reports token consumption for a call. PromptTokens and CompletionTokens are the input and
