@@ -70,6 +70,9 @@ type SurrealDBProvider interface {
 - NaN and Infinity come back as `float64` too. They cannot be encoded as JSON, so filter them out before returning such a record from a handler.
 - Nested values (maps and arrays inside a field) keep the types returned by the driver, where a float can be a `float32` or a `float64`.
 
+A query that returns a list of plain values instead of records, such as `SELECT VALUE name FROM person`, gives one element
+per value, in the same order. The rules above apply to each value.
+
 Import the gofr's external driver for SurrealDB:
 ```shell
   go get gofr.dev/pkg/gofr/datasource/surrealdb

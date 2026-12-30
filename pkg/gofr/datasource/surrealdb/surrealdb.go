@@ -353,7 +353,8 @@ func (c *Client) handleResultRecord(result any, resp *[]any) {
 		for _, record := range res {
 			extracted, err := c.extractRecord(record)
 			if err != nil {
-				c.logger.Errorf("failed to extract record: %v", err)
+				// Not a record but a plain value, as in the result of SELECT VALUE.
+				*resp = append(*resp, c.convertValue(record))
 				continue
 			}
 
