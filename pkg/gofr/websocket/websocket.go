@@ -100,12 +100,49 @@ func (w *Connection) Bind(v any) error {
 
 // WriteMessage writes the data on the underlying ws connection.
 //
-// This method is thread-safe and be called concurrently with WriteJSON.
+// gorilla/websocket allows one concurrent writer: WriteMessage, WriteJSON, WritePreparedMessage,
+// SetWriteDeadline, EnableWriteCompression and SetCompressionLevel are all serialized by this
+// wrapper through the same mutex, so they may be called concurrently.
+//
+// NextWriter is not: it comes from gorilla as is, and its writer is used after the call returns.
+// Do not use it while another goroutine can write, which includes GoFr writing a handler's response.
 func (w *Connection) WriteMessage(messageType int, data []byte) error {
 	w.writeMutex.Lock()
 	defer w.writeMutex.Unlock()
 
 	return w.Conn.WriteMessage(messageType, data)
+}
+
+// WriteJSON writes the JSON encoding of v as a message, serialized with the other write methods.
+func (w *Connection) WriteJSON(v any) error {
+	w.writeMutex.Lock()
+	defer w.writeMutex.Unlock()
+
+	return w.Conn.WriteJSON(v)
+}
+
+// WritePreparedMessage writes a prepared message, serialized with the other write methods.
+func (w *Connection) WritePreparedMessage(pm *websocket.PreparedMessage) error {
+	w.writeMutex.Lock()
+	defer w.writeMutex.Unlock()
+
+	return w.Conn.WritePreparedMessage(pm)
+}
+
+// EnableWriteCompression enables or disables write compression, serialized with the other write methods.
+func (w *Connection) EnableWriteCompression(enable bool) {
+	w.writeMutex.Lock()
+	defer w.writeMutex.Unlock()
+
+	w.Conn.EnableWriteCompression(enable)
+}
+
+// SetCompressionLevel sets the flate compression level, serialized with the other write methods.
+func (w *Connection) SetCompressionLevel(level int) error {
+	w.writeMutex.Lock()
+	defer w.writeMutex.Unlock()
+
+	return w.Conn.SetCompressionLevel(level)
 }
 
 // ReadMessage reads the next message from the websocket connection.
@@ -122,6 +159,9 @@ func (w *Connection) SetReadDeadline(t time.Time) error {
 
 // SetWriteDeadline sets the write deadline for the websocket connection.
 func (w *Connection) SetWriteDeadline(t time.Time) error {
+	w.writeMutex.Lock()
+	defer w.writeMutex.Unlock()
+
 	return w.Conn.SetWriteDeadline(t)
 }
 

@@ -208,9 +208,20 @@ func TestDeleteLines(t *testing.T) {
 	validate(t, o, "\x1b[2M")
 }
 
+// Old code wrote "\x1b]2;test title" with no BEL/ST terminator (output.go setWindowTitleSeq).
 func TestSetWindowTitle(t *testing.T) {
+	var b bytes.Buffer
+
+	o := &Out{terminal{isTerminal: true}, &b}
+	o.SetWindowTitle("test title")
+
+	validate(t, o, "\x1b]2;test title\a")
+}
+
+// Old code wrote the sequence even when the output was not a terminal.
+func TestSetWindowTitle_NotTerminal(t *testing.T) {
 	o := tempOutput(t)
 	o.SetWindowTitle("test title")
 
-	validate(t, o, "\x1b]2;test title")
+	validate(t, o, "")
 }

@@ -3,6 +3,7 @@ package websocket
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -1468,4 +1469,113 @@ func createLargeJSON() []byte {
 	jsonData, _ := json.Marshal(data)
 
 	return jsonData
+}
+
+// TestConnection_ConcurrentWriteJSONAndWriteMessage checks WriteJSON and WriteMessage are serialized.
+// On the old code the promoted gorilla WriteJSON bypassed writeMutex (race / "concurrent write" panic).
+func TestConnection_ConcurrentWriteJSONAndWriteMessage(t *testing.T) {
+	const n = 20
+
+	server := setupWebSocketServer(t, func(wsConn *Connection) {
+		var wg sync.WaitGroup
+
+		for i := 0; i < n; i++ {
+			wg.Add(2)
+
+			go func() {
+				defer wg.Done()
+
+				assert.NoError(t, wsConn.WriteJSON(map[string]int{"a": 1}))
+			}()
+
+			go func() {
+				defer wg.Done()
+
+				assert.NoError(t, wsConn.WriteMessage(websocket.TextMessage, []byte("x")))
+			}()
+		}
+
+		wg.Wait()
+	})
+	defer server.Close()
+
+	conn, resp := connectToWebSocket(t, server.URL)
+	defer conn.Close()
+
+	if resp != nil {
+		resp.Body.Close()
+	}
+
+	for i := 0; i < 2*n; i++ {
+		_, _, err := conn.ReadMessage()
+		require.NoError(t, err)
+	}
+}
+
+// TestConnection_OpenNextWriterDoesNotBlockWrites checks that a writer left open by the handler does not
+// block later writes: gorilla closes it when the next write starts.
+func TestConnection_OpenNextWriterDoesNotBlockWrites(t *testing.T) {
+	server := setupWebSocketServer(t, func(wsConn *Connection) {
+		w, err := wsConn.NextWriter(websocket.TextMessage)
+		if err != nil {
+			t.Errorf("NextWriter: %v", err)
+			return
+		}
+
+		_, err = w.Write([]byte("first"))
+		assert.NoError(t, err)
+
+		assert.NoError(t, wsConn.SetWriteDeadline(time.Now().Add(5*time.Second)))
+		assert.NoError(t, wsConn.WriteMessage(websocket.TextMessage, []byte("second")))
+	})
+	defer server.Close()
+
+	conn, resp := connectToWebSocket(t, server.URL)
+	defer conn.Close()
+
+	if resp != nil {
+		resp.Body.Close()
+	}
+
+	// A blocked write fails the test here instead of hanging it.
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+
+	for _, want := range []string{"first", "second"} {
+		_, msg, err := conn.ReadMessage()
+		require.NoError(t, err)
+		assert.Equal(t, want, string(msg))
+	}
+}
+
+// TestConnection_PreparedMessageAndCompression calls the remaining serialized write methods on a real connection.
+func TestConnection_PreparedMessageAndCompression(t *testing.T) {
+	server := setupWebSocketServer(t, func(wsConn *Connection) {
+		pm, err := websocket.NewPreparedMessage(websocket.TextMessage, []byte("prepared"))
+		if err != nil {
+			t.Errorf("NewPreparedMessage: %v", err)
+			return
+		}
+
+		wsConn.EnableWriteCompression(true)
+
+		if wsConn.SetCompressionLevel(100) == nil {
+			t.Error("an invalid compression level must be reported")
+		}
+
+		assert.NoError(t, errors.Join(wsConn.SetCompressionLevel(1), wsConn.WritePreparedMessage(pm)))
+	})
+	defer server.Close()
+
+	conn, resp := connectToWebSocket(t, server.URL)
+	defer conn.Close()
+
+	if resp != nil {
+		resp.Body.Close()
+	}
+
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+
+	_, msg, err := conn.ReadMessage()
+	require.NoError(t, err)
+	assert.Equal(t, "prepared", string(msg))
 }

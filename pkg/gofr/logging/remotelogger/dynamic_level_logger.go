@@ -3,12 +3,15 @@ package remotelogger
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	"gofr.dev/pkg/gofr/internal/redact"
 	"gofr.dev/pkg/gofr/logging"
 	"gofr.dev/pkg/gofr/service"
 )
@@ -20,6 +23,9 @@ const (
 	colorYellow = 220 // For client errors (4xx)
 	colorRed    = 202 // For server errors (5xx)
 )
+
+// errUnknownLogLevel is returned when the remote endpoint sends a non-empty logLevel that is not a known level name.
+var errUnknownLogLevel = errors.New("unknown remote log level")
 
 // httpDebugMsg represents a structured HTTP debug log entry.
 // It implements PrettyPrint for colored output and json.Marshaler for JSON logs.
@@ -160,7 +166,15 @@ func New(level logging.Level, remoteConfigURL string, loggerFetchInterval time.D
 	}
 
 	if remoteConfigURL != "" {
-		go l.UpdateLogLevel()
+		l.ctx, l.cancel = context.WithCancel(context.Background())
+
+		l.wg.Add(1)
+
+		go func() {
+			defer l.wg.Done()
+
+			l.UpdateLogLevel()
+		}()
 	}
 
 	return l
@@ -186,6 +200,15 @@ type remoteLogger struct {
 	levelFetchInterval time.Duration
 	mu                 sync.RWMutex
 	currentLevel       logging.Level
+	// lastUnknownLevel is the last unknown-level error already warned about, so a persistent
+	// bad value is reported once rather than on every poll. Guarded by mu.
+	lastUnknownLevel string
+	// ctx and cancel stop the polling goroutine started by New; wg lets Close wait for it.
+	// ctx is nil for a remoteLogger built without New, which then polls until the process exits.
+	ctx       context.Context
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+	closeOnce sync.Once
 	// enabler is the embedded logger's LogEnabled, resolved once in New. nil
 	// when the embedded logger does not implement it.
 	enabler logEnabler
@@ -252,6 +275,27 @@ func (r *remoteLogger) LogEnabled() bool {
 	return r.enabler.LogEnabled()
 }
 
+// Close stops the polling goroutine, aborting an in-flight fetch, waits for it to exit and then
+// closes the embedded logger if it is an io.Closer. The application shutdown reaches it through
+// the io.Closer check on the container logger. Close is safe to call more than once.
+func (r *remoteLogger) Close() error {
+	var err error
+
+	r.closeOnce.Do(func() {
+		if r.cancel != nil {
+			r.cancel()
+		}
+
+		r.wg.Wait()
+
+		if c, ok := r.Logger.(io.Closer); ok {
+			err = c.Close()
+		}
+	})
+
+	return err
+}
+
 // UpdateLogLevel continuously fetches the log level from the remote configuration URL at the specified interval
 // and updates the underlying log level if it has changed.
 func (r *remoteLogger) UpdateLogLevel() {
@@ -262,23 +306,40 @@ func (r *remoteLogger) UpdateLogLevel() {
 		initLogged:         false,
 	}
 
+	ctx := r.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
 	remoteService := service.NewHTTPService(r.remoteURL, filteredLogger, nil)
 
 	r.Infof("Remote logger monitoring initialized with URL: %s, interval: %s",
-		r.remoteURL, r.levelFetchInterval)
+		redact.URL(r.remoteURL), r.levelFetchInterval)
 
 	checkAndUpdateLevel := func() {
 		r.mu.RLock()
 		currentLevel := r.currentLevel
 		r.mu.RUnlock()
 
-		newLevel, err := fetchAndUpdateLogLevel(remoteService, currentLevel)
+		newLevel, err := fetchAndUpdateLogLevel(ctx, remoteService, currentLevel)
+		if errors.Is(err, errUnknownLogLevel) {
+			r.warnUnknownLevelOnce(err)
+
+			return
+		}
+
 		if err != nil {
+			if ctx.Err() != nil {
+				return // shutting down: the aborted fetch is not a failure worth reporting
+			}
+
 			r.Warnf("Failed to fetch log level: %v", err)
+
 			return
 		}
 
 		r.mu.Lock()
+		r.lastUnknownLevel = ""
 
 		if r.currentLevel != newLevel {
 			oldLevel := r.currentLevel
@@ -316,8 +377,27 @@ func (r *remoteLogger) UpdateLogLevel() {
 	ticker := time.NewTicker(r.levelFetchInterval)
 	defer ticker.Stop()
 
-	for range ticker.C {
-		checkAndUpdateLevel()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			checkAndUpdateLevel()
+		}
+	}
+}
+
+// warnUnknownLevelOnce warns about an unknown remote level once per distinct value.
+func (r *remoteLogger) warnUnknownLevelOnce(err error) {
+	msg := err.Error()
+
+	r.mu.Lock()
+	seen := r.lastUnknownLevel == msg
+	r.lastUnknownLevel = msg
+	r.mu.Unlock()
+
+	if !seen {
+		r.Warnf("Ignoring remote log level: %v", err)
 	}
 }
 
@@ -347,8 +427,8 @@ func logLevelChange(r *remoteLogger, oldLevel, newLevel, announceLevel logging.L
 	}
 }
 
-func fetchAndUpdateLogLevel(remoteService service.HTTP, currentLevel logging.Level) (logging.Level, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout) // Set timeout for 5 seconds
+func fetchAndUpdateLogLevel(parent context.Context, remoteService service.HTTP, currentLevel logging.Level) (logging.Level, error) {
+	ctx, cancel := context.WithTimeout(parent, requestTimeout) // Set timeout for 5 seconds
 	defer cancel()
 
 	resp, err := remoteService.Get(ctx, "", nil)
@@ -376,9 +456,15 @@ func fetchAndUpdateLogLevel(remoteService service.HTTP, currentLevel logging.Lev
 
 	logLevels := []string{"DEBUG", "INFO", "NOTICE", "WARN", "ERROR", "FATAL"}
 
-	if slices.Contains(logLevels, response.Data.Level) && response.Data.ServiceName != "" {
-		newLevel := logging.GetLevelFromString(response.Data.Level)
-		return newLevel, nil
+	lvl := strings.ToUpper(strings.TrimSpace(response.Data.Level))
+
+	switch {
+	case lvl == "":
+		return currentLevel, nil
+	case !slices.Contains(logLevels, lvl):
+		return currentLevel, fmt.Errorf("%w: %q", errUnknownLogLevel, response.Data.Level)
+	case response.Data.ServiceName != "":
+		return logging.GetLevelFromString(lvl), nil
 	}
 
 	return currentLevel, nil
