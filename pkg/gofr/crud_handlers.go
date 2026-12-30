@@ -10,6 +10,9 @@ import (
 	gofrHTTP "gofr.dev/pkg/gofr/http"
 )
 
+// dialectPostgres is the DB_DIALECT value of the Postgres driver, which does not support LastInsertId.
+const dialectPostgres = "postgres"
+
 var (
 	errInvalidObject     = errors.New("unexpected object given for AddRESTHandlers")
 	errObjectIsNil       = errors.New("object given for AddRESTHandlers is nil")
@@ -157,9 +160,38 @@ func (e *entity) Create(c *Context) (any, error) {
 
 	fieldNames, fieldValues := e.extractFields(newEntity)
 
-	stmt, err := sql.InsertQuery(c.SQL.Dialect(), e.tableName, fieldNames, fieldValues, e.constraints)
+	dialect := c.SQL.Dialect()
+
+	stmt, err := sql.InsertQuery(dialect, e.tableName, fieldNames, fieldValues, e.constraints)
 	if err != nil {
 		return nil, err
+	}
+
+	if !hasAutoIncrementID(e.constraints) {
+		if _, err = c.SQL.ExecContext(c, stmt, fieldValues...); err != nil {
+			return nil, err
+		}
+
+		return fmt.Sprintf("%s successfully created with id: %v", e.name, fieldValues[0]), nil
+	}
+
+	lastID, err := insertAutoIncrement(c, dialect, stmt, fieldValues)
+	if err != nil {
+		return nil, err
+	}
+
+	return fmt.Sprintf("%s successfully created with id: %v", e.name, lastID), nil
+}
+
+// insertAutoIncrement runs the insert and returns the generated id. On Postgres the statement ends with
+// RETURNING, because the driver does not support LastInsertId.
+func insertAutoIncrement(c *Context, dialect, stmt string, fieldValues []any) (any, error) {
+	if dialect == dialectPostgres {
+		var id any
+
+		err := c.SQL.QueryRowContext(c, stmt, fieldValues...).Scan(&id)
+
+		return id, err
 	}
 
 	result, err := c.SQL.ExecContext(c, stmt, fieldValues...)
@@ -167,18 +199,7 @@ func (e *entity) Create(c *Context) (any, error) {
 		return nil, err
 	}
 
-	var lastID any
-
-	if hasAutoIncrementID(e.constraints) { // Check for auto-increment ID
-		lastID, err = result.LastInsertId()
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		lastID = fieldValues[0]
-	}
-
-	return fmt.Sprintf("%s successfully created with id: %v", e.name, lastID), nil
+	return result.LastInsertId()
 }
 
 func (e *entity) bindAndValidateEntity(c *Context) (any, error) {
