@@ -171,10 +171,12 @@ func (Client) getFields(columns []string, fieldNameIndex map[string]int, v refle
 	return fields
 }
 
-// addTrace starts a new trace span for the specified method and query.
+// addTrace starts a span and returns the context for the driver call. That context keeps
+// the span but not the caller's cancellation or deadline, so a write that is still running
+// when the request ends is not lost.
 func (c *Client) addTrace(ctx context.Context, method, query string) (context.Context, trace.Span) {
 	if c.tracer == nil {
-		return ctx, nil
+		return context.WithoutCancel(ctx), nil
 	}
 
 	ctx, span := c.tracer.Start(ctx, fmt.Sprintf("scylladb-%v", method))
@@ -184,7 +186,7 @@ func (c *Client) addTrace(ctx context.Context, method, query string) (context.Co
 		attribute.String("scylladb.keyspace", c.config.Keyspace),
 	)
 
-	return ctx, span
+	return context.WithoutCancel(ctx), span
 }
 
 // getColumnsFromColumnsInfo Extracts and returns a slice of column names from the provided gocql.ColumnInfo slice.

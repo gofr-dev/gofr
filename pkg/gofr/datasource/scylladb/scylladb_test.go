@@ -10,6 +10,8 @@ import (
 	"github.com/gocql/gocql"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/mock/gomock"
 )
 
@@ -215,52 +217,83 @@ func Test_Query(t *testing.T) {
 	}
 }
 
-func TestExecWithCtxForwardsCancellation(t *testing.T) {
-	client, mocks := initTest(t)
-	ctx, cancel := context.WithCancel(t.Context())
+func TestDriverCallsOutliveCaller(t *testing.T) {
+	traceID := trace.TraceID{1}
+	parent := trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, SpanID: trace.SpanID{1}})
+
+	ctx, cancel := context.WithTimeout(trace.ContextWithSpanContext(t.Context(), parent), time.Minute)
 	cancel()
 
-	mocks.mockLogger.EXPECT().Debug(gomock.Any())
-	mocks.mockSession.EXPECT().Query("INSERT").Return(mocks.mockQuery)
-	mocks.mockQuery.EXPECT().ExecWithCtx(gomock.Any()).DoAndReturn(func(driverCtx context.Context) error {
-		return driverCtx.Err()
+	// The driver gets the caller's trace, but not its cancellation or deadline.
+	detached := gomock.Cond(func(driverCtx context.Context) bool {
+		_, hasDeadline := driverCtx.Deadline()
+
+		return driverCtx.Err() == nil && !hasDeadline && trace.SpanContextFromContext(driverCtx).TraceID() == traceID
 	})
 
-	require.ErrorIs(t, client.ExecWithCtx(ctx, "INSERT"), context.Canceled)
-}
+	var (
+		rows []int
+		id   int
+	)
 
-func TestQueryAndBatchForwardDeadline(t *testing.T) {
-	client, mocks := initTest(t)
-	deadline := time.Now().Add(time.Minute)
+	tests := []struct {
+		name string
+		call func(c *Client, m *mockDependencies, q *Mockquery, b *Mockbatch) error
+	}{
+		{"exec", func(c *Client, _ *mockDependencies, q *Mockquery, _ *Mockbatch) error {
+			q.EXPECT().ExecWithCtx(detached).Return(nil)
 
-	ctx, cancel := context.WithDeadline(t.Context(), deadline)
-	defer cancel()
+			return c.ExecWithCtx(ctx, "stmt")
+		}},
+		{"query", func(c *Client, m *mockDependencies, q *Mockquery, _ *Mockbatch) error {
+			q.EXPECT().withContext(detached).Return(m.mockQuery)
+			m.mockQuery.EXPECT().Iter().Return(m.mockIter)
+			m.mockIter.EXPECT().NumRows().Return(0)
+			m.mockIter.EXPECT().Close().Return(nil)
 
-	hasDeadline := gomock.Cond(func(driverCtx context.Context) bool {
-		got, ok := driverCtx.Deadline()
+			return c.QueryWithCtx(ctx, &rows, "stmt")
+		}},
+		{"exec CAS", func(c *Client, m *mockDependencies, q *Mockquery, _ *Mockbatch) error {
+			q.EXPECT().withContext(detached).Return(m.mockQuery)
+			m.mockQuery.EXPECT().ScanCAS(&id).Return(true, nil)
 
-		return ok && got.Equal(deadline)
-	})
+			_, err := c.ExecCASWithCtx(ctx, &id, "stmt")
 
-	mocks.mockLogger.EXPECT().Debug(gomock.Any()).Times(2)
+			return err
+		}},
+		{"batch", func(c *Client, m *mockDependencies, _ *Mockquery, b *Mockbatch) error {
+			b.EXPECT().withContext(detached).Return(m.mockBatch)
+			m.mockSession.EXPECT().executeBatch(m.mockBatch).Return(nil)
 
-	q := NewMockquery(mocks.ctrl)
-	mocks.mockSession.EXPECT().Query("SELECT").Return(q)
-	q.EXPECT().withContext(hasDeadline).Return(mocks.mockQuery)
-	mocks.mockQuery.EXPECT().Iter().Return(mocks.mockIter)
-	mocks.mockIter.EXPECT().NumRows().Return(0)
-	mocks.mockIter.EXPECT().Close().Return(nil)
+			return c.ExecuteBatchWithCtx(ctx, mockBatchName)
+		}},
+		{"batch CAS", func(c *Client, m *mockDependencies, _ *Mockquery, b *Mockbatch) error {
+			b.EXPECT().withContext(detached).Return(m.mockBatch)
+			m.mockSession.EXPECT().executeBatchCAS(m.mockBatch, &id).Return(true, nil)
 
-	var rows []int
+			_, err := c.ExecuteBatchCASWithCtx(ctx, mockBatchName, &id)
 
-	require.NoError(t, client.QueryWithCtx(ctx, &rows, "SELECT"))
+			return err
+		}},
+	}
 
-	b := NewMockbatch(mocks.ctrl)
-	client.scylla.batches[mockBatchName] = b
-	b.EXPECT().withContext(hasDeadline).Return(mocks.mockBatch)
-	mocks.mockSession.EXPECT().executeBatch(mocks.mockBatch).Return(nil)
+	for _, tc := range tests {
+		for name, tracer := range map[string]trace.Tracer{"traced": noop.NewTracerProvider().Tracer(""), "no tracer": nil} {
+			t.Run(tc.name+" "+name, func(t *testing.T) {
+				client, mocks := initTest(t)
+				client.tracer = tracer
 
-	require.NoError(t, client.ExecuteBatchWithCtx(ctx, mockBatchName))
+				q := NewMockquery(mocks.ctrl)
+				b := NewMockbatch(mocks.ctrl)
+				client.scylla.batches[mockBatchName] = b
+
+				mocks.mockSession.EXPECT().Query("stmt").Return(q).MaxTimes(1)
+				mocks.mockLogger.EXPECT().Debug(gomock.Any())
+
+				require.NoError(t, tc.call(client, mocks, q, b))
+			})
+		}
+	}
 }
 
 func TestQueryAndBatchContexts(t *testing.T) {

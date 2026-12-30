@@ -419,6 +419,9 @@ func (c *Client) HealthCheck(ctx context.Context) (any, error) {
 	return &h, nil
 }
 
+// addTrace starts a span and returns the context for the driver call. That context keeps
+// the span but not the caller's cancellation or deadline, so a write that is still running
+// when the request ends is not lost.
 func (c *Client) addTrace(ctx context.Context, method, query string) (context.Context, trace.Span) {
 	if c.tracer != nil {
 		traceCtx, span := c.tracer.Start(ctx, fmt.Sprintf("cassandra-%v", method))
@@ -428,8 +431,8 @@ func (c *Client) addTrace(ctx context.Context, method, query string) (context.Co
 			attribute.String("cassandra.keyspace", c.config.Keyspace),
 		)
 
-		return traceCtx, span
+		return context.WithoutCancel(traceCtx), span
 	}
 
-	return ctx, nil
+	return context.WithoutCancel(ctx), nil
 }
