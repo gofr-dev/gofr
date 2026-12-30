@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"gofr.dev/pkg/gofr/internal/untraced"
 	"gofr.dev/pkg/gofr/logging"
 )
 
@@ -143,7 +144,12 @@ func (a *App) healthHandler(c *Context) (any, error) {
 	// Default behavior, unchanged: with no application check registered the endpoint reports the
 	// aggregate dependency status with a 200 — DEGRADED is informational, not a readiness verdict.
 	if len(checks) == 0 {
-		return healthResponse{Name: c.GetAppName(), Status: aggregateStatus(c)}, nil
+		status := aggregateStatus(c)
+		if status != statusUp {
+			untraced.Degraded(c)
+		}
+
+		return healthResponse{Name: c.GetAppName(), Status: status}, nil
 	}
 
 	if err := runReadinessChecks(c, checks); err != nil {

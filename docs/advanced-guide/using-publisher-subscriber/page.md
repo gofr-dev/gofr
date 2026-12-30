@@ -383,6 +383,10 @@ docker run -d \
 | `NATS_CONSUMER` | Name of the NATS consumer | No | - | `my-consumer` |
 | `NATS_CREDS_FILE` | Path to the credentials file for authentication | No | - | `/path/to/creds.json` |
 
+`PUBSUB_BROKER` may carry credentials in the URL (for example `nats://user:password@host:4222`). In logs and in the
+health check details GoFr shows the URL with the password replaced by `REDACTED` (`nats://user:REDACTED@host:4222`).
+A token (`nats://token@host:4222`) is hidden whole (`nats://REDACTED@host:4222`), and so is any query string.
+
 #### Usage
 
 When subscribing or publishing using NATS JetStream, make sure to use the appropriate subject name that matches your stream configuration.
@@ -709,6 +713,8 @@ func main() {
 {% /table %}
 
 > **Note**: SQS queues must be created before publishing or subscribing. Use AWS CLI, AWS Console, or the `CreateTopic` method in migrations to create queues programmatically. GoFr supports Standard Queues by default—FIFO queues are not currently supported. Advanced features like Dead Letter Queues (DLQ) and Broadcast (SNS) can be configured at the infrastructure level.
+
+> **Note**: `Query` on SQS receives messages without deleting them. They become visible to subscribers again after about one second, but each message `Query` returns counts as one receive: on a queue with a dead-letter redrive policy, repeated `Query` calls can move a message to the dead-letter queue before any subscriber handles it.
 
 #### LocalStack setup (local development)
 

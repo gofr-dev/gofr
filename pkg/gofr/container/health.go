@@ -7,7 +7,10 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"gofr.dev/pkg/gofr/datasource"
+	"gofr.dev/pkg/gofr/internal/untraced"
 )
 
 // Keys under which each backend reports into the health map. They are the field names of the
@@ -103,6 +106,16 @@ func (c *Container) Health(ctx context.Context) any {
 // guard exists to prevent. The one other caller, Health's no-probe path, has a nil probe, so the
 // release is a no-op there rather than a claim it never took.
 func (c *Container) runHealthChecks(ctx context.Context, timeout time.Duration) (healthMap map[string]any, complete bool) {
+	// A direct Health call has no HTTP probe to own its dependency spans.
+	// Keep the checks together and report one failure for the whole round.
+	// A request or job with an existing trace keeps its sampling decision.
+	var standaloneStart time.Time
+
+	if !trace.SpanContextFromContext(ctx).IsValid() && !untraced.Skipped(ctx) {
+		standaloneStart = time.Now()
+		ctx = untraced.Skip(ctx)
+	}
+
 	if timeout > 0 {
 		var cancel context.CancelFunc
 
@@ -145,6 +158,10 @@ func (c *Container) runHealthChecks(ctx context.Context, timeout time.Duration) 
 	}
 
 	c.appHealth(healthMap, downCount)
+
+	if downCount > 0 && !standaloneStart.IsZero() {
+		untraced.CheckFailed("gofr.health", standaloneStart)
+	}
 
 	return healthMap, complete
 }

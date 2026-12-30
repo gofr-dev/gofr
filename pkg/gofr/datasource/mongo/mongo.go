@@ -199,13 +199,15 @@ func generateMongoURI(config *Config) (uri, host string, err error) {
 	q.Set("authSource", "admin")
 	u.RawQuery = q.Encode()
 
-	return u.String(), u.Hostname(), nil
+	// Keep the host used for logs, metrics and health independent of the credentials in u.
+	return u.String(), config.Host, nil
 }
 
 func getDBHost(uri string) (host string, err error) {
 	parsedURL, err := url.ParseRequestURI(uri)
 	if err != nil {
-		return "", err
+		// The parser error quotes the input URI, which may contain credentials.
+		return "", errParseHost
 	}
 
 	if parsedURL.Scheme != schemeMongoDB && parsedURL.Scheme != schemeMongoDBSRV {

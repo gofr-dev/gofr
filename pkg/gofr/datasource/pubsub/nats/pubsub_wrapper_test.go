@@ -1,8 +1,14 @@
 package nats
 
 import (
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/trace/noop"
@@ -267,4 +273,126 @@ func TestPubSubWrapper_Connect(t *testing.T) {
 			assert.Equal(t, tt.expReconnected, reconnected)
 		})
 	}
+}
+
+// nats.Connect returns url.Parse's error, which quotes the raw URL, password included.
+func TestPubSubWrapper_Connect_RedactsParseError(t *testing.T) {
+	tests := []struct {
+		desc   string
+		server string
+		leaks  []string
+	}{
+		{"slash", "nats://app:pa/ss@nats:4222", []string{"pa/ss", ":pa\""}},
+		{"percent", "nats://app:pa%zz@nats:4222", []string{"pa%zz", "%zz"}},
+		{"hash", "nats://app:pa#ss@nats:4222", []string{"pa#ss", ":pa\""}},
+		{"list", "nats://ok:4222,nats://app:pa/ss@nats:4222", []string{"pa/ss", ":pa\""}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			var perr error
+
+			for _, s := range strings.Split(tc.server, ",") {
+				if _, err := url.Parse(s); err != nil {
+					perr = err
+				}
+			}
+
+			require.Error(t, perr)
+
+			ctrl := gomock.NewController(t)
+			connector := NewMockNATSConnector(ctrl)
+			creator := NewMockJetStreamCreator(ctrl)
+			conn := NewMockConnInterface(ctrl)
+			done := make(chan struct{})
+
+			gomock.InOrder(
+				connector.EXPECT().Connect(tc.server, gomock.Any()).Return(nil, fmt.Errorf("nats: %w", perr)),
+				connector.EXPECT().Connect(tc.server, gomock.Any()).Return(conn, nil),
+				creator.EXPECT().New(conn).DoAndReturn(func(ConnInterface) (jetstream.JetStream, error) {
+					close(done)
+
+					return NewMockJetStream(ctrl), nil
+				}),
+			)
+
+			var out string
+
+			stderr := testutil.StderrOutputForFunc(func() {
+				out = testutil.StdoutOutputForFunc(func() {
+					w := New(&Config{
+						Server:   tc.server,
+						Stream:   StreamConfig{Stream: "test-stream", Subjects: []string{"test-subject"}},
+						Consumer: "test-consumer",
+					}, logging.NewMockLogger(logging.DEBUG))
+					w.Client.natsConnector = connector
+					w.Client.jetStreamCreator = creator
+
+					w.Connect()
+
+					select {
+					case <-done:
+					case <-time.After(5 * time.Second):
+						t.Error("background retry did not reconnect")
+					}
+				})
+			})
+
+			assert.Contains(t, stderr, "PubSubWrapper: Error connecting to NATS: ")
+			assert.Contains(t, stderr, "app:REDACTED")
+
+			for _, leak := range tc.leaks {
+				assert.NotContains(t, out+stderr, leak)
+			}
+		})
+	}
+}
+
+// The text url.Parse gives for a password with an unencoded slash; it echoes a slice of the password.
+var errInvalidPort = errors.New(`invalid port ":pa" after host`)
+
+func TestClient_Connect_ReturnsRedactedError(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	connector := NewMockNATSConnector(ctrl)
+	creator := NewMockJetStreamCreator(ctrl)
+	conn := NewMockConnInterface(ctrl)
+	done := make(chan struct{})
+	server := "nats://app:pa/ss@nats:4222"
+
+	perr := &url.Error{Op: "parse", URL: server, Err: errInvalidPort}
+
+	gomock.InOrder(
+		connector.EXPECT().Connect(server, gomock.Any()).Return(nil, perr),
+		connector.EXPECT().Connect(server, gomock.Any()).Return(conn, nil),
+		creator.EXPECT().New(conn).DoAndReturn(func(ConnInterface) (jetstream.JetStream, error) {
+			close(done)
+
+			return NewMockJetStream(ctrl), nil
+		}),
+	)
+
+	client := &Client{
+		Config: &Config{
+			Server:   server,
+			Stream:   StreamConfig{Stream: "test-stream", Subjects: []string{"test-subject"}},
+			Consumer: "test-consumer",
+		},
+		logger:           logging.NewMockLogger(logging.ERROR),
+		natsConnector:    connector,
+		jetStreamCreator: creator,
+	}
+
+	var err error
+
+	_ = testutil.StderrOutputForFunc(func() {
+		err = client.Connect()
+
+		<-done
+	})
+
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "pa/ss")
+	assert.NotContains(t, err.Error(), ":pa\"")
+	assert.Contains(t, err.Error(), "app:REDACTED")
+	require.ErrorAs(t, err, new(*url.Error))
 }

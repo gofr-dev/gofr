@@ -66,7 +66,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  METRICS_URL
--  Endpoint of the OTLP metrics collector/backend. host:port for gRPC, full URL for HTTP. Required when METRICS_EXPORTER is otlp (gcp defaults to telemetry.googleapis.com:443).
+-  Endpoint of the OTLP metrics collector/backend. host:port for gRPC, full URL for HTTP. Required when METRICS_EXPORTER is otlp (gcp defaults to telemetry.googleapis.com:443). Credentials in the URL's userinfo or query are not sent to the collector and, with METRICS_EXPORTER=otlp, are redacted in logs (a schemeless host:port with userinfo, query or fragment is rejected when METRICS_PROTOCOL is http); use METRICS_HEADERS or METRICS_AUTH_KEY.
 
 ---
 
@@ -111,7 +111,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  METRICS_UNMATCHED_LIMIT
--  Most distinct (path, method, status) label sets that HTTP metrics record verbatim, per process, for requests that match no route, including a known path called with a method it does not serve (405), and for unknown methods before recording them as `__unmatched__` / `__other__`. It only ever lowers the budget: the effective value is the smallest of this, a quarter of METRICS_CARDINALITY_LIMIT, and 500. Set 0 to collapse from the first request, which suits short-lived or autoscaled instances (Cloud Run, serverless) where each instance would otherwise add its own scanner paths at the backend. A negative or non-integer value is treated as 0 and logged as a warning. At 0, requests for static files are also recorded as `__unmatched__`; a route registered at `/` keeps its own series.
+-  Most distinct (path, method, status) label sets that HTTP metrics record verbatim, per process, for requests whose path comes from the caller, such as static files, and for unknown methods before recording them as `__unmatched__` / `__other__`. It only ever lowers the budget: the effective value is the smallest of this, a quarter of METRICS_CARDINALITY_LIMIT, and 500. Set 0 to collapse from the first request, which suits short-lived or autoscaled instances (Cloud Run, serverless) where each instance would otherwise add its own scanner paths at the backend. A negative or non-integer value is treated as 0 and logged as a warning. Requests that match no route, including a 405, are always recorded as `__unmatched__`. A route registered at `/` keeps its own series. A request that matches a route registered with a path template, such as `/reports/{id}` serving `/reports/1.pdf`, is labeled with the template whatever its file extension; only static files served from a directory (a listed extension, or a path under `/static`) are labeled by URL path.
 -  500
 
 ---
@@ -269,6 +269,11 @@ This document lists all the configuration options supported by the GoFr framewor
 - KEY_FILE
 - Set the path to your PEM key file for the HTTPS server to establish a secure connection.
 
+---
+
+- WS_MAX_MESSAGE_BYTES
+- Set the largest incoming WebSocket message, in bytes. A larger message closes the connection with close code 1009. If unset or `0`, messages are not limited. A negative or non-numeric value logs a warning and applies no limit. See [Message Size Limit](/docs/advanced-guide/websocket#message-size-limit).
+
 {% /table %}
 
 ### CORS
@@ -393,7 +398,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  DB_SSL_MODE
--  TLS/SSL mode for database connections. Supported modes: **disable** (no TLS), **preferred** (attempts TLS, falls back to plain), **require** (enforces TLS, skips validation), **skip-verify** (enforces TLS, no certificate validation), **verify-ca** (enforces TLS, validates certificate against CA), **verify-full** (enforces TLS with full validation including hostname). Currently supported for MySQL/MariaDB and PostgreSQL.
+-  TLS/SSL mode for database connections. Supported modes: **disable** (no TLS), **preferred** (attempts TLS, falls back to plain), **require** (enforces TLS, skips validation), **skip-verify** (enforces TLS, no certificate validation), **verify-ca** (enforces TLS, validates certificate against CA), **verify-full** (enforces TLS with full validation including hostname). Currently supported for MySQL/MariaDB and PostgreSQL. For Supabase, modes weaker than `require` (and unknown or MySQL-only modes such as `preferred` and `skip-verify`) are raised to `require`; `verify-ca` and `verify-full` are kept when `DB_TLS_CA_CERT` is set, and otherwise become `require` with a warning.
 -  disable
 
 ---
@@ -405,7 +410,7 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 - DB_TLS_CA_CERT
-- Path to CA certificate file for TLS connections, used by the **verify-ca** and **verify-full** SSL modes. MySQL/MariaDB only, except that the [pgx](/docs/datasources/pgx) module also applies it to PostgreSQL, Supabase and CockroachDB; see that page for which SSL modes use it there.
+- Path to CA certificate file for TLS connections. Required for **verify-ca** and **verify-full** SSL modes. Applies to MySQL/MariaDB, PostgreSQL, Supabase and CockroachDB (passed to the last three as `sslrootcert`). On those three it is used only for **verify-ca** and **verify-full**; every other mode ignores it. The [pgx](/docs/datasources/pgx) module applies it in more modes; see that page.
 - None
 
 ---

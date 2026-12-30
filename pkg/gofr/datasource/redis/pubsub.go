@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
 	"gofr.dev/pkg/gofr/datasource/pubsub"
+	"gofr.dev/pkg/gofr/internal/untraced"
 )
 
 // Publish publishes a message to a Redis channel or stream.
@@ -27,6 +29,10 @@ func (ps *PubSub) Publish(ctx context.Context, topic string, message []byte) err
 	}
 
 	if !ps.isConnected() {
+		// The preflight ping is quiet. Report the failure on the publish
+		// operation, which otherwise returns before a Redis command is sent.
+		span.SetStatus(codes.Error, errClientNotConnected.Error())
+
 		return errClientNotConnected
 	}
 
@@ -1174,7 +1180,7 @@ func (ps *PubSub) parseQueryArgs(args ...any) (timeout time.Duration, limit int)
 
 // isConnected checks if the Redis client is connected.
 func (ps *PubSub) isConnected() bool {
-	ctx, cancel := context.WithTimeout(context.Background(), redisPingTimeout)
+	ctx, cancel := context.WithTimeout(untraced.Skip(context.Background()), redisPingTimeout)
 	defer cancel()
 
 	return ps.client.Ping(ctx).Err() == nil
@@ -1268,20 +1274,20 @@ func (ps *PubSub) waitForAllGoroutines(waitGroups map[string]*sync.WaitGroup) {
 }
 
 // monitorConnection periodically checks the connection status and triggers resubscription if connection is restored.
-func (ps *PubSub) monitorConnection(ctx context.Context) {
+func (ps *PubSub) monitorConnection(ctx context.Context, wasConnected bool) {
 	ticker := time.NewTicker(defaultRetryTimeout)
 	defer ticker.Stop()
-
-	wasConnected := ps.isConnected()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			start := time.Now()
 			connected := ps.isConnected()
 
 			if !connected && wasConnected {
+				untraced.CheckFailed("redis.pubsub.connection.check", start)
 				ps.logger.Errorf("Redis connection lost")
 
 				wasConnected = false
