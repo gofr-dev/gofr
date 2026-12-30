@@ -12,6 +12,8 @@ import (
 
 	gcPubSub "cloud.google.com/go/pubsub" //nolint:staticcheck // pubsub v1 is deprecated in favor of v2; the migration is a separate change
 	"google.golang.org/api/iterator"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"gofr.dev/pkg/gofr/datasource/pubsub"
 )
@@ -59,6 +61,13 @@ type googleClient struct {
 	receiveChan map[string]chan *pubsub.Message
 	subStarted  map[string]struct{}
 	mu          sync.RWMutex
+
+	// topics caches one publisher handle per topic name, so Publish needs no admin RPC and
+	// concurrent publishes to a topic share a bundler.
+	// closed is set by Close so a later Publish fails fast instead of caching a handle on a closed client.
+	topics   map[string]*gcPubSub.Topic
+	closed   bool
+	topicsMu sync.Mutex
 }
 
 const (
@@ -85,6 +94,7 @@ func New(conf Config, logger pubsub.Logger, metrics Metrics) *googleClient {
 	client.receiveChan = make(map[string]chan *pubsub.Message)
 	client.subStarted = make(map[string]struct{})
 	client.mu = sync.RWMutex{}
+	client.topics = make(map[string]*gcPubSub.Topic)
 
 	gClient, err := connect(conf, logger)
 	if err != nil {
@@ -133,22 +143,43 @@ func (g *googleClient) Publish(ctx context.Context, topic string, message []byte
 
 	g.metrics.IncrementCounter(ctx, "app_pubsub_publish_total_count", "topic", topic)
 
-	t, err := g.getTopic(ctx, topic)
+	if g.client == nil {
+		g.logger.Errorf("could not publish to topic '%s', error: %v", topic, errClientNotConnected)
+
+		return errClientNotConnected
+	}
+
+	// the SDK queues a message whatever the ctx state, so an already-canceled call must not publish.
+	if err := ctx.Err(); err != nil {
+		g.logger.Errorf("could not publish to topic '%s', error: %v", topic, err)
+
+		return err
+	}
+
+	t, err := g.publisherTopic(topic)
 	if err != nil {
-		g.logger.Errorf("could not create topic '%s', error: %v", topic, err)
+		g.logger.Errorf("could not publish to topic '%s', error: %v", topic, err)
 
 		return err
 	}
 
 	start := time.Now()
-	result := t.Publish(ctx, &gcPubSub.Message{
-		Data:        message,
-		Attributes:  traceAttrs,
-		PublishTime: time.Now(),
-	})
+	_, err = publishOnce(ctx, t, message, traceAttrs)
+
+	if status.Code(err) == codes.NotFound {
+		// the topic does not exist yet: create it once and publish again
+		if errCreate := g.createTopicIfMissing(ctx, topic); errCreate != nil {
+			g.logger.Errorf("could not create topic '%s', error: %v", topic, errCreate)
+
+			return errCreate
+		}
+
+		start = time.Now()
+		_, err = publishOnce(ctx, t, message, traceAttrs)
+	}
+
 	end := time.Since(start)
 
-	_, err = result.Get(ctx)
 	if err != nil {
 		g.logger.Errorf("error publishing to google topic '%s', error: %v", topic, err)
 
@@ -350,14 +381,61 @@ func (g *googleClient) getTopic(ctx context.Context, topic string) (*gcPubSub.To
 	t := g.client.Topic(topic)
 
 	// check if topic exists, if not create the topic
-	if ok, err := t.Exists(ctx); !ok || err != nil {
-		_, errTopicCreate := g.client.CreateTopic(ctx, topic)
-		if errTopicCreate != nil {
-			return nil, errTopicCreate
+	ok, err := t.Exists(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	if !ok {
+		if err := g.createTopicIfMissing(ctx, topic); err != nil {
+			return nil, err
 		}
 	}
 
 	return t, nil
+}
+
+// publisherTopic returns the cached publisher handle for the topic, creating it on first use.
+// Handles are never evicted, so a service with unbounded dynamic topic names grows the cache.
+func (g *googleClient) publisherTopic(name string) (*gcPubSub.Topic, error) {
+	g.topicsMu.Lock()
+	defer g.topicsMu.Unlock()
+
+	if g.closed {
+		return nil, errClientNotConnected
+	}
+
+	if t, ok := g.topics[name]; ok {
+		return t, nil
+	}
+
+	if g.topics == nil {
+		g.topics = make(map[string]*gcPubSub.Topic)
+	}
+
+	t := g.client.Topic(name)
+	g.topics[name] = t
+
+	return t, nil
+}
+
+// createTopicIfMissing creates the topic; a topic that already exists (for example created by a
+// concurrent caller) counts as success.
+func (g *googleClient) createTopicIfMissing(ctx context.Context, name string) error {
+	_, err := g.client.CreateTopic(ctx, name)
+	if err != nil && status.Code(err) != codes.AlreadyExists {
+		return err
+	}
+
+	return nil
+}
+
+func publishOnce(ctx context.Context, t *gcPubSub.Topic, message []byte, attrs map[string]string) (string, error) {
+	return t.Publish(ctx, &gcPubSub.Message{
+		Data:        message,
+		Attributes:  attrs,
+		PublishTime: time.Now(),
+	}).Get(ctx)
 }
 
 func (g *googleClient) getSubscription(ctx context.Context, topic *gcPubSub.Topic) (*gcPubSub.Subscription, error) {
@@ -432,6 +510,17 @@ func (g *googleClient) CreateTopic(ctx context.Context, name string) error {
 }
 
 func (g *googleClient) Close() error {
+	g.topicsMu.Lock()
+
+	g.closed = true
+
+	for name, t := range g.topics {
+		t.Stop()
+		delete(g.topics, name)
+	}
+
+	g.topicsMu.Unlock()
+
 	if g.client != nil {
 		return g.client.Close()
 	}
