@@ -188,8 +188,9 @@ func (rl *jsonRequestLog) AppendJSON(b []byte) ([]byte, bool) {
 }
 
 const (
-	// maxHandEncodedLen bounds the user agent and URI together: a longer line does not fit a pooled buffer.
-	maxHandEncodedLen = 48 << 10
+	// maxHandEncodedLen bounds the user agent and URI together. Escaping turns one byte into up to 6, so
+	// above this the line may not fit a pooled buffer (64 KiB).
+	maxHandEncodedLen = 10 << 10
 	// maxNonASCIILen is the length above which encoding/json is faster on a string that is not plain ASCII.
 	maxNonASCIILen = 512
 )

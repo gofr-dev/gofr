@@ -2214,9 +2214,9 @@ func TestRequestLog_AppendJSON_DeclinesInvalidUTF8(t *testing.T) {
 }
 
 // TestRequestLog_AppendJSON_LeavesLongValuesToEncodingJSON pins which long values are encoded by hand:
-// plain ASCII up to 48 KB, and anything else only up to 512 bytes.
+// plain ASCII up to 10 KB, and anything else only up to 512 bytes.
 func TestRequestLog_AppendJSON_LeavesLongValuesToEncodingJSON(t *testing.T) {
-	const limit = 48 << 10
+	const limit = 10 << 10
 
 	tests := []struct {
 		name string
