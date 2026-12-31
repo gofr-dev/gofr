@@ -1,6 +1,7 @@
 package elasticsearch
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -24,12 +25,22 @@ type QueryLog struct {
 	Indices    []string `json:"indices,omitempty"`     // target indices
 	DocumentID string   `json:"document_id,omitempty"` // document ID for doc operations
 	Target     string   `json:"target,omitempty"`      // custom context (e.g., index/alias)
+	Request    any      `json:"request,omitempty"`     // raw query or body payload
 	Duration   int64    `json:"duration"`              // duration in microseconds
 }
 
 // PrettyPrint formats the QueryLog and emits a colored, structured log line.
 func (ql *QueryLog) PrettyPrint(logger Logger) {
+	var payload string
+
+	if ql.Request != nil {
+		if data, err := json.Marshal(ql.Request); err == nil {
+			payload = string(data)
+		}
+	}
+
 	op := clean(ql.Operation)
+	pl := clean(payload)
 
 	var ctxParts []string
 	if len(ql.Indices) > 0 {
@@ -47,8 +58,8 @@ func (ql *QueryLog) PrettyPrint(logger Logger) {
 	contextStr := clean(strings.Join(ctxParts, " "))
 
 	formatted := fmt.Sprintf(
-		"\u001B[38;5;8m%-32s \u001B[38;5;208m%-7s\u001B[0m %8d\u001B[38;5;8mµs\u001B[0m %s",
-		op, "ELASTIC", ql.Duration, contextStr,
+		"\u001B[38;5;8m%-32s \u001B[38;5;208m%-7s\u001B[0m %8d\u001B[38;5;8mµs\u001B[0m %-20s %s",
+		op, "ELASTIC", ql.Duration, contextStr, pl,
 	)
 	logger.Debug(formatted)
 }

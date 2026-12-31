@@ -511,14 +511,38 @@ func requireHealthCheckErr(t *testing.T, err, expErr, expErrCause error) {
 	require.ErrorIs(t, err, expErrCause)
 }
 
+func Test_mutationToString(t *testing.T) {
+	tests := []struct {
+		desc     string
+		mutation *api.Mutation
+		expected string
+	}{
+		{desc: "valid json is compacted", mutation: &api.Mutation{SetJson: []byte("{\n  \"name\": \"gofr\"\n}")}, expected: `{"name":"gofr"}`},
+		{desc: "invalid json", mutation: &api.Mutation{SetJson: []byte("{bad")}, expected: ""},
+		{desc: "no set json", mutation: &api.Mutation{}, expected: ""},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			require.Equal(t, tc.expected, mutationToString(tc.mutation))
+		})
+	}
+}
+
 func Test_mutationSummary(t *testing.T) {
 	tests := []struct {
 		desc     string
 		mutation *api.Mutation
 		expected string
 	}{
-		{desc: "body is not included", mutation: &api.Mutation{SetJson: []byte(`{"name":"gofr"}`)}, expected: "mutation set_json_bytes=15"},
-		{desc: "no set json", mutation: &api.Mutation{}, expected: "mutation set_json_bytes=0"},
+		{desc: "set json body is not included", mutation: &api.Mutation{SetJson: []byte(`{"name":"gofr"}`)},
+			expected: "mutation set_json_bytes=15 set_nquads_bytes=0 delete_json_bytes=0 del_nquads_bytes=0"},
+		{desc: "nquads and delete bodies are counted", mutation: &api.Mutation{
+			SetNquads: []byte("<_:a> <name> \"gofr\" ."), DeleteJson: []byte(`{"uid":"0x1"}`),
+			DelNquads: []byte("<0x1> <name> * .")},
+			expected: "mutation set_json_bytes=0 set_nquads_bytes=21 delete_json_bytes=13 del_nquads_bytes=16"},
+		{desc: "empty mutation", mutation: &api.Mutation{},
+			expected: "mutation set_json_bytes=0 set_nquads_bytes=0 delete_json_bytes=0 del_nquads_bytes=0"},
 	}
 
 	for _, tc := range tests {
@@ -560,7 +584,7 @@ type recordingSpan struct {
 
 func (s *recordingSpan) SetAttributes(kv ...attribute.KeyValue) {
 	for _, a := range kv {
-		s.attrs = append(s.attrs, a.Key+"="+a.Value.Emit())
+		s.attrs = append(s.attrs, string(a.Key)+"="+a.Value.String())
 	}
 }
 
@@ -717,9 +741,9 @@ func TestClient_SpanEndedOnEveryPath(t *testing.T) {
 	}
 }
 
-// Payloads must not reach span attributes or debug logs: variable values and
-// mutation bodies often carry personal data.
-func TestClient_PayloadNotInSpanOrLog(t *testing.T) {
+// Variable values and mutation bodies must not reach span attributes. The
+// DEBUG log lines keep them, like the other clients, for local debugging.
+func TestClient_PayloadNotInSpan(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	mockLogger := NewMockLogger(ctrl)
 	mockMetrics := NewMockMetrics(ctrl)
@@ -732,13 +756,7 @@ func TestClient_PayloadNotInSpanOrLog(t *testing.T) {
 	client.UseTracer(tracer)
 	client.client = mockDgraph
 
-	var logged []string
-
-	mockLogger.EXPECT().Debug(gomock.Any()).Do(func(args ...any) {
-		for _, a := range args {
-			logged = append(logged, a.(string))
-		}
-	}).AnyTimes()
+	mockLogger.EXPECT().Debug(gomock.Any()).AnyTimes()
 	mockMetrics.EXPECT().RecordHistogram(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 	vars := map[string]string{"$email": "jane@example.com"}
@@ -756,13 +774,11 @@ func TestClient_PayloadNotInSpanOrLog(t *testing.T) {
 	_, err = client.Mutate(context.Background(), mutation)
 	require.NoError(t, err)
 
+	require.Len(t, tracer.spans, 2)
+
 	for _, span := range tracer.spans {
 		for _, attr := range span.attrs {
 			require.NotContains(t, attr, "jane@example.com")
 		}
-	}
-
-	for _, line := range logged {
-		require.NotContains(t, line, "jane@example.com")
 	}
 }
