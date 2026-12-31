@@ -502,7 +502,7 @@ func (a *App) UseMiddleware(middlewares ...gofrHTTP.Middleware) {
 // Deprecated: UseMiddlewareWithContainer will be removed in a future release.
 // Please use the [*App.UseMiddleware] method that does not depend on the container.
 func (a *App) UseMiddlewareWithContainer(middlewareHandler func(c *container.Container, handler http.Handler) http.Handler) {
-	a.httpServer.router.Use(func(h http.Handler) http.Handler {
+	a.httpServer.router.UseMiddleware(func(h http.Handler) http.Handler {
 		// Wrap the provided handler `h` with the middleware function `middlewareHandler`
 		return middlewareHandler(a.container, h)
 	})
