@@ -15,6 +15,8 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
+
+	"gofr.dev/pkg/gofr/internal/redact"
 )
 
 // Metric label names used for the app_http_service_response histogram.
@@ -43,10 +45,6 @@ const maxRedirects = 10
 // exceeds maxRedirects. The count is attached with %w so callers can still use
 // errors.Is against it.
 var errTooManyRedirects = errors.New("stopped after too many redirects")
-
-// redactedUserInfo replaces the credentials of a service address wherever the address is logged,
-// used as a metric label or used as a span name.
-const redactedUserInfo = "REDACTED"
 
 type httpService struct {
 	*http.Client
@@ -435,25 +433,13 @@ func (h *httpService) redactError(err error) error {
 	return err
 }
 
-// redactAddress returns address with its userinfo (https://user:pass@host) replaced, so it can be
-// logged, used as a metric label or used as a span name. An address without userinfo is returned
-// unchanged.
+// redactAddress returns address with its userinfo (https://user:pass@host) and query
+// (https://host?api_key=...) replaced, so it can be logged, used as a metric label or used as a
+// span name. An address with neither is returned unchanged.
 func redactAddress(address string) string {
-	if !strings.Contains(address, "@") {
+	if !strings.ContainsAny(address, "@?") {
 		return address
 	}
 
-	u, err := url.Parse(address)
-	if err != nil {
-		// A bad escape in a password fails the parse; drop everything up to the last '@'.
-		return redactedUserInfo + address[strings.LastIndex(address, "@"):]
-	}
-
-	if u.User == nil {
-		return address
-	}
-
-	u.User = url.User(redactedUserInfo)
-
-	return u.String()
+	return redact.URL(address)
 }

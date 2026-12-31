@@ -529,6 +529,7 @@ func TestRedactAddress(t *testing.T) {
 		exp     string
 	}{
 		{desc: "no userinfo", address: "http://localhost:9000", exp: "http://localhost:9000"},
+		{desc: "uppercase scheme", address: "HTTP://host/x", exp: "HTTP://host/x"},
 		{desc: "no userinfo, with path", address: "https://api.example.com/v1/orders", exp: "https://api.example.com/v1/orders"},
 		{desc: "no scheme", address: "localhost:9000", exp: "localhost:9000"},
 		{desc: "@ in the path only", address: "http://localhost:9000/users/a@b.com", exp: "http://localhost:9000/users/a@b.com"},
@@ -537,6 +538,10 @@ func TestRedactAddress(t *testing.T) {
 			exp: "https://REDACTED@api.example.com/v1"},
 		{desc: "token as user", address: "https://ghp_token@api.example.com", exp: "https://REDACTED@api.example.com"},
 		{desc: "password with a bad escape", address: "http://admin:hun%zzter2@localhost:9000", exp: "REDACTED@localhost:9000"},
+		{desc: "query with an API key", address: "https://api.example.com/v1?api_key=s3cret", exp: "https://api.example.com/v1?REDACTED"},
+		{desc: "userinfo and query", address: "https://admin:hunter2@api.example.com/v1?api_key=s3cret",
+			exp: "https://REDACTED@api.example.com/v1?REDACTED"},
+		{desc: "query with a bad escape", address: "https://api.example.com/v1?api_key=%zz", exp: "https://api.example.com/v1?REDACTED"},
 	}
 
 	for _, tc := range tests {
@@ -597,6 +602,67 @@ func TestHTTPService_createAndSendRequest_RedactsAddressCredentials(t *testing.T
 	assert.NotContains(t, strings.Join(spans, " "), base64.StdEncoding.EncodeToString([]byte("admin:hunter2")))
 }
 
+func TestHTTPService_createAndSendRequest_RedactsAddressQuery(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	metrics := NewMockMetrics(ctrl)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The request itself still carries the query from the address.
+		assert.Contains(t, r.URL.Query().Get("api_key"), "s3cret")
+
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	host := server.Listener.Addr().String()
+
+	metrics.EXPECT().RecordHistogram(gomock.Any(), "app_http_service_response", gomock.Any(), "path", "http://"+host+"/v1?REDACTED",
+		"method", http.MethodGet, "status", fmt.Sprintf("%v", http.StatusOK)).Times(1)
+
+	recorder := tracetest.NewSpanRecorder()
+
+	logs := testutil.StdoutOutputForFunc(func() {
+		service := NewHTTPService("http://"+host+"/v1?api_key=s3cret", logging.NewMockLogger(logging.INFO), metrics).(*httpService)
+		service.Tracer = trace.NewTracerProvider(trace.WithSpanProcessor(recorder)).Tracer("gofr-http-client")
+
+		resp, err := service.createAndSendRequest(t.Context(), http.MethodGet, "chat/completions", nil, nil, nil)
+		require.NoError(t, err)
+
+		resp.Body.Close()
+	})
+
+	assert.NotContains(t, logs, "s3cret")
+	assert.Contains(t, logs, "http://"+host+"/v1?REDACTED/chat/completions")
+
+	for _, s := range recorder.Ended() {
+		assert.NotContains(t, fmt.Sprint(s.Name(), s.Attributes()), "s3cret")
+	}
+}
+
+func TestHTTPService_createAndSendRequest_RedactsAddressQueryInErrors(t *testing.T) {
+	// A listener that is closed at once gives an address nothing answers on.
+	server := httptest.NewServer(http.NotFoundHandler())
+	host := server.Listener.Addr().String()
+	server.Close()
+
+	var err error
+
+	// The mock logger writes to the stdout it saw when it was built, so the service is built inside.
+	logs := testutil.StdoutOutputForFunc(func() {
+		service := NewHTTPService("http://"+host+"/v1?api_key=s3cret", logging.NewMockLogger(logging.INFO), nil)
+
+		var resp *http.Response
+
+		resp, err = service.Get(t.Context(), "chat/completions", nil) //nolint:bodyclose // resp is nil when err is set.
+		assert.Nil(t, resp)
+	})
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "REDACTED")
+	assert.NotContains(t, err.Error(), "s3cret")
+	assert.NotContains(t, logs, "s3cret")
+}
+
 func TestNewHTTPService_RedactedURL(t *testing.T) {
 	tests := []struct {
 		desc     string
@@ -606,6 +672,7 @@ func TestNewHTTPService_RedactedURL(t *testing.T) {
 		{desc: "no credentials", address: "http://localhost:9000", expected: ""},
 		{desc: "user and password", address: "http://admin:hunter2@localhost:9000", expected: "http://REDACTED@localhost:9000"},
 		{desc: "token as user", address: "https://ghp_token@api.example.com", expected: "https://REDACTED@api.example.com"},
+		{desc: "query", address: "https://api.example.com/v1?api_key=s3cret", expected: "https://api.example.com/v1?REDACTED"},
 	}
 
 	for _, tc := range tests {
