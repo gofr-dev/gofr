@@ -124,7 +124,7 @@ func (c *Client) NewBatch(name string, batchType int) error {
 //
 //nolint:exhaustive // We just want to take care of slice and struct in this case.
 func (c *Client) QueryWithCtx(ctx context.Context, dest any, stmt string, values ...any) (err error) {
-	span := c.addTrace(ctx, "query", stmt)
+	ctx, span := c.addTrace(ctx, "query", stmt)
 
 	defer c.sendOperationStats(&QueryLog{Operation: "QueryWithCtx", Query: stmt, Keyspace: c.config.Keyspace}, time.Now(), "query", span)
 
@@ -136,7 +136,7 @@ func (c *Client) QueryWithCtx(ctx context.Context, dest any, stmt string, values
 	}
 
 	rv := rvo.Elem()
-	iter := c.cassandra.session.query(stmt, values...).iter()
+	iter := c.cassandra.session.query(stmt, values...).withContext(ctx).iter()
 
 	// gocql only reports a failed query through Close, scan/numRows just look
 	// like an empty result set. Close on every path and keep the first error.
@@ -185,11 +185,11 @@ func (c *Client) QueryWithCtx(ctx context.Context, dest any, stmt string, values
 }
 
 func (c *Client) ExecWithCtx(ctx context.Context, stmt string, values ...any) error {
-	span := c.addTrace(ctx, "exec", stmt)
+	ctx, span := c.addTrace(ctx, "exec", stmt)
 
 	defer c.sendOperationStats(&QueryLog{Operation: "ExecWithCtx", Query: stmt, Keyspace: c.config.Keyspace}, time.Now(), "exec", span)
 
-	return c.cassandra.session.query(stmt, values...).exec()
+	return c.cassandra.session.query(stmt, values...).execWithCtx(ctx)
 }
 
 // ExecCASWithCtx executes a CQL query in the Cassandra database and returns the true if the query is applied.
@@ -201,7 +201,7 @@ func (c *Client) ExecCASWithCtx(ctx context.Context, dest any, stmt string, valu
 		err     error
 	)
 
-	span := c.addTrace(ctx, "exec-cas", stmt)
+	ctx, span := c.addTrace(ctx, "exec-cas", stmt)
 
 	defer c.sendOperationStats(&QueryLog{Operation: "ExecCASWithCtx", Query: stmt, Keyspace: c.config.Keyspace}, time.Now(), "exec-cas", span)
 
@@ -213,7 +213,7 @@ func (c *Client) ExecCASWithCtx(ctx context.Context, dest any, stmt string, valu
 	}
 
 	rv := rvo.Elem()
-	q := c.cassandra.session.query(stmt, values...)
+	q := c.cassandra.session.query(stmt, values...).withContext(ctx)
 
 	switch rv.Kind() {
 	case reflect.Struct:
@@ -419,17 +419,17 @@ func (c *Client) HealthCheck(ctx context.Context) (any, error) {
 	return &h, nil
 }
 
-func (c *Client) addTrace(ctx context.Context, method, query string) trace.Span {
+func (c *Client) addTrace(ctx context.Context, method, query string) (context.Context, trace.Span) {
 	if c.tracer != nil {
-		_, span := c.tracer.Start(ctx, fmt.Sprintf("cassandra-%v", method))
+		traceCtx, span := c.tracer.Start(ctx, fmt.Sprintf("cassandra-%v", method))
 
 		span.SetAttributes(
 			attribute.String("cassandra.query", query),
 			attribute.String("cassandra.keyspace", c.config.Keyspace),
 		)
 
-		return span
+		return traceCtx, span
 	}
 
-	return nil
+	return ctx, nil
 }

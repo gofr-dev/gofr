@@ -262,17 +262,15 @@ func (r *Resolver) selectHealthyReplica() *replicaWrapper {
 }
 
 // addTrace adds tracing information to the context and returns a span.
-func (r *Resolver) addTrace(ctx context.Context, method, query string) (context.Context, trace.Span) {
+func (r *Resolver) addTrace(ctx context.Context, method string) (context.Context, trace.Span) {
 	if r.tracer == nil {
 		return ctx, nil
 	}
 
 	tracedCtx, span := r.tracer.Start(ctx, fmt.Sprintf("dbresolver-%s", method))
 	if span != nil {
-		span.SetAttributes(
-			attribute.String("dbresolver.query", query),
-			attribute.String("dbresolver.method", method),
-		)
+		// The SQL driver owns statement tracing. Routing spans only describe the routing decision.
+		span.SetAttributes(attribute.String("dbresolver.method", method))
 	}
 
 	return tracedCtx, span
@@ -318,7 +316,7 @@ func (r *Resolver) QueryContext(ctx context.Context, query string, args ...any) 
 
 	r.stats.totalQueries.Add(1)
 
-	tracedCtx, span := r.addTrace(ctx, "query", query)
+	tracedCtx, span := r.addTrace(ctx, "query")
 	useReplica := r.shouldUseReplica(ctx)
 
 	if useReplica && len(r.replicas) > 0 {
@@ -399,7 +397,7 @@ func (r *Resolver) QueryRowContext(ctx context.Context, query string, args ...an
 
 	useReplica := r.shouldUseReplica(ctx)
 
-	tracedCtx, span := r.addTrace(ctx, "query-row", query)
+	tracedCtx, span := r.addTrace(ctx, "query-row")
 
 	if useReplica && len(r.replicas) > 0 {
 		wrapper := r.selectHealthyReplica()
@@ -407,7 +405,7 @@ func (r *Resolver) QueryRowContext(ctx context.Context, query string, args ...an
 			r.stats.replicaReads.Add(1)
 			wrapper.breaker.recordSuccess()
 
-			r.recordStats(start, "query-row", "replica", span, true, &wrapper.index)
+			defer r.recordStats(start, "query-row", "replica", span, true, &wrapper.index)
 
 			return wrapper.db.QueryRowContext(tracedCtx, query, args...)
 		}
@@ -417,7 +415,7 @@ func (r *Resolver) QueryRowContext(ctx context.Context, query string, args ...an
 
 	r.stats.primaryWrites.Add(1)
 
-	r.recordStats(start, "query-row", "primary", span, false, nil)
+	defer r.recordStats(start, "query-row", "primary", span, false, nil)
 
 	return r.primary.QueryRowContext(tracedCtx, query, args...)
 }
@@ -434,7 +432,7 @@ func (r *Resolver) ExecContext(ctx context.Context, query string, args ...any) (
 	r.stats.primaryWrites.Add(1)
 	r.stats.totalQueries.Add(1)
 
-	tracedCtx, span := r.addTrace(ctx, "exec", query)
+	tracedCtx, span := r.addTrace(ctx, "exec")
 	defer r.recordStats(start, "exec", "primary", span, false, nil)
 
 	return r.primary.ExecContext(tracedCtx, query, args...)
@@ -446,7 +444,7 @@ func (r *Resolver) Select(ctx context.Context, data any, query string, args ...a
 
 	r.stats.totalQueries.Add(1)
 
-	tracedCtx, span := r.addTrace(ctx, "select", query)
+	tracedCtx, span := r.addTrace(ctx, "select")
 
 	useReplica := r.shouldUseReplica(ctx)
 

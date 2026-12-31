@@ -20,6 +20,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.uber.org/mock/gomock"
 )
 
@@ -637,6 +639,48 @@ func TestDeleteAnnotationSuccess(t *testing.T) {
 	require.Empty(t, deleteResp.TSUID)
 	require.Empty(t, deleteResp.StartTime)
 	require.Empty(t, deleteResp.Description)
+}
+
+func TestVersionSpanParent(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"version":"2.9.0"}`)
+	}))
+	defer server.Close()
+
+	recorder := tracetest.NewSpanRecorder()
+
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	defer func() { require.NoError(t, tp.Shutdown(t.Context())) }()
+
+	client := New(Config{Host: strings.TrimPrefix(server.URL, "http://")})
+	logger := NewMockLogger(gomock.NewController(t))
+	logger.EXPECT().Debugf(gomock.Any(), gomock.Any()).AnyTimes()
+	logger.EXPECT().Logf(gomock.Any(), gomock.Any()).AnyTimes()
+	logger.EXPECT().Debug(gomock.Any()).AnyTimes()
+	logger.EXPECT().Log(gomock.Any()).AnyTimes()
+	client.UseLogger(logger)
+	client.UseTracer(tp.Tracer("test"))
+
+	client.Connect()
+	checkVersionParent(t, recorder.Ended(), "opentsdb-Connect")
+
+	recorder.Reset()
+
+	ctx, caller := tp.Tracer("test").Start(t.Context(), "caller")
+	defer caller.End()
+
+	_, err := client.HealthCheck(ctx)
+	require.NoError(t, err)
+	checkVersionParent(t, recorder.Ended(), "opentsdb-HealthCheck")
+	require.Equal(t, caller.SpanContext(), recorder.Ended()[1].Parent())
+}
+
+func checkVersionParent(t *testing.T, spans []sdktrace.ReadOnlySpan, operation string) {
+	t.Helper()
+	require.Len(t, spans, 2)
+	require.Equal(t, "opentsdb-Version", spans[0].Name())
+	require.Equal(t, operation, spans[1].Name())
+	require.Equal(t, spans[1].SpanContext(), spans[0].Parent())
 }
 
 func TestHealthCheck_Success(t *testing.T) {

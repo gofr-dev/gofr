@@ -13,6 +13,11 @@ import (
 	"cloud.google.com/go/pubsub/pstest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/mock/gomock"
 	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
@@ -941,6 +946,16 @@ func TestGoogleClient_getQuerySubscription_AlreadyExists(t *testing.T) {
 }
 
 func TestGoogleClient_Subscribe_AlreadyStarted(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	defer func() { require.NoError(t, tp.Shutdown(t.Context())) }()
+	defer otel.SetTracerProvider(otel.GetTracerProvider())
+	defer otel.SetTextMapPropagator(otel.GetTextMapPropagator())
+
+	otel.SetTracerProvider(tp)
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+
 	client := getGoogleClient(t)
 
 	defer client.Close()
@@ -987,9 +1002,11 @@ func TestGoogleClient_Subscribe_AlreadyStarted(t *testing.T) {
 	// Manually put message in the channel
 	m := pubsub.NewMessage(t.Context())
 	m.Value = message
-
+	m.MetaData = map[string]string{"traceparent": "00-1234567890abcdef1234567890abcdef-fedcba0987654321-01"}
 	m.Topic = topic
 	g.receiveChan[topic] <- m
+
+	recorder.Reset()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 1*time.Second)
 	defer cancel()
@@ -999,6 +1016,13 @@ func TestGoogleClient_Subscribe_AlreadyStarted(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, msg)
 	assert.Equal(t, message, msg.Value)
+
+	spans := recorder.Ended()
+	require.NotEmpty(t, spans)
+	receive := spans[len(spans)-1]
+	require.Equal(t, "gcp-subscribe", receive.Name())
+	require.Equal(t, "fedcba0987654321", receive.Parent().SpanID().String())
+	require.Equal(t, receive.SpanContext(), trace.SpanContextFromContext(msg.Context()))
 }
 
 func TestGoogleClient_Query_ContextTimeout(t *testing.T) {
