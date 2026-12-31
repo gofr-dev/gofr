@@ -437,5 +437,9 @@ func (h *httpService) redactError(err error) error {
 // (https://host?api_key=...) replaced, so it can be logged, used as a metric label or used as a
 // span name. An address with neither is returned unchanged.
 func redactAddress(address string) string {
+	if !strings.ContainsAny(address, "@?") {
+		return address
+	}
+
 	return redact.URL(address)
 }

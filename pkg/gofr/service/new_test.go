@@ -529,6 +529,7 @@ func TestRedactAddress(t *testing.T) {
 		exp     string
 	}{
 		{desc: "no userinfo", address: "http://localhost:9000", exp: "http://localhost:9000"},
+		{desc: "uppercase scheme", address: "HTTP://host/x", exp: "HTTP://host/x"},
 		{desc: "no userinfo, with path", address: "https://api.example.com/v1/orders", exp: "https://api.example.com/v1/orders"},
 		{desc: "no scheme", address: "localhost:9000", exp: "localhost:9000"},
 		{desc: "@ in the path only", address: "http://localhost:9000/users/a@b.com", exp: "http://localhost:9000/users/a@b.com"},
