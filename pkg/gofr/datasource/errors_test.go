@@ -60,5 +60,5 @@ func TestErrorRecordNotFound_IsError(t *testing.T) {
 
 	var zero error = ErrorRecordNotFound{}
 
-	assert.Equal(t, "database error", zero.Error())
+	assert.Equal(t, "record not found", zero.Error())
 }

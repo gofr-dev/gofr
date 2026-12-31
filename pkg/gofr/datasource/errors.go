@@ -39,6 +39,10 @@ func (ErrorDB) StatusCode() int {
 type ErrorRecordNotFound ErrorDB
 
 func (e ErrorRecordNotFound) Error() string {
+	if e.Err == nil && e.Message == "" {
+		return "record not found"
+	}
+
 	return ErrorDB(e).Error()
 }
 

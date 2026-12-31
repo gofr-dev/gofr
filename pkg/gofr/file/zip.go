@@ -144,7 +144,7 @@ func copyToBuffer(f io.ReadCloser, size uint64) (*bytes.Buffer, error) {
 	}
 
 	buf := new(bytes.Buffer)
-	if _, err := io.CopyN(buf, f, maxFileSize); err != nil && !errors.Is(err, io.EOF) {
+	if _, err := io.CopyN(buf, f, maxFileSize+1); err != nil && !errors.Is(err, io.EOF) {
 		f.Close()
 
 		return nil, err

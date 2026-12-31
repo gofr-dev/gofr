@@ -70,6 +70,10 @@ func Hides(err error) bool {
 		return false
 	case datasource.ErrorDB, *datasource.ErrorDB:
 		return true
+	case datasource.ErrorRecordNotFound:
+		return e.Err != nil
+	case *datasource.ErrorRecordNotFound:
+		return e != nil && e.Err != nil
 	case statusCoder:
 		return e.StatusCode() == 0
 	default:

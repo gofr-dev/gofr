@@ -384,7 +384,7 @@ err := ctx.File.MkdirAll("my_dir/sub_dir", os.ModePerm)
 
 ### Get current Directory
 
-`Getwd` returns the store's configured location, for example `local` on the local store or the bucket name on cloud stores. It is not a filesystem path.
+`Getwd` returns `local` on the local store, the bucket name with a leading `/` on S3, the server address on FTP, and the working directory on SFTP.
 
 ```go
 location, err := ctx.File.Getwd()
@@ -392,7 +392,7 @@ location, err := ctx.File.Getwd()
 
 ### Change current Directory
 
-`ChDir(dirname string) error` is not supported on any built-in store, local and Azure included. Every store returns a "changing directory is not supported in cloud storage" error, because the file stores have no concept of a current directory. Pass full paths to the other methods instead.
+`ChDir(dirname string) error` always returns an error. Pass full paths to the other methods instead.
 
 ```go
 err := ctx.File.ChDir("sub_dir") // always returns an error
