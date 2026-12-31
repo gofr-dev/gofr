@@ -291,7 +291,7 @@ func NewSQLFromConnector(connector driver.Connector, conf config.Config,
 	dbConfig.connMaxIdleTime = getConnDuration(connMaxIdleTimeKey, conf, logger)
 
 	database := &DB{
-		DB:         otelsql.OpenDB(connector),
+		DB:         otelsql.OpenDB(connector, queryTraceOption()),
 		config:     dbConfig,
 		logger:     logger,
 		metrics:    metrics,
@@ -360,7 +360,12 @@ func registerOtel(dialect string, logger datasource.Logger) (string, error) {
 		otelSupportedDialect = dialectPostgres
 	}
 
-	return otelsql.Register(otelSupportedDialect)
+	return otelsql.Register(otelSupportedDialect, queryTraceOption())
+}
+
+// Keep result iteration under its query even when several queries share a caller.
+func queryTraceOption() otelsql.Option {
+	return otelsql.WithSpanOptions(otelsql.SpanOptions{RowsChildOfQuery: true})
 }
 
 func pingToTestConnection(database *DB) *DB {

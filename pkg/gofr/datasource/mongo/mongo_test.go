@@ -14,6 +14,8 @@ import (
 	"go.mongodb.org/mongo-driver/mongo/integration/mtest"
 	"go.mongodb.org/mongo-driver/mongo/options"
 	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.uber.org/mock/gomock"
 )
 
@@ -737,6 +739,36 @@ func Test_Drop(t *testing.T) {
 		err := cl.Drop(context.Background(), mt.Coll.Name())
 
 		assert.NoError(t, err)
+	})
+}
+
+func TestStartSessionContextParent(t *testing.T) {
+	mt := mtest.New(t, mtest.NewOptions().ClientType(mtest.Mock))
+	mt.Run("child of caller", func(mt *mtest.T) {
+		recorder := tracetest.NewSpanRecorder()
+
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+		defer func() { require.NoError(mt, tp.Shutdown(mt.Context())) }()
+
+		ctrl := gomock.NewController(mt)
+		logger, metrics := NewMockLogger(ctrl), NewMockMetrics(ctrl)
+		logger.EXPECT().Debug(gomock.Any())
+		metrics.EXPECT().RecordHistogram(gomock.Any(), "app_mongo_stats", gomock.Any(),
+			"hostname", gomock.Any(), "database", gomock.Any(), "type", "startSession")
+
+		client := Client{Database: mt.DB, logger: logger, metrics: metrics, tracer: tp.Tracer("mongo")}
+
+		ctx, caller := tp.Tracer("test").Start(mt.Context(), "request")
+		defer caller.End()
+
+		sess, err := client.StartSessionContext(ctx)
+		require.NoError(mt, err)
+		sess.(Transaction).EndSession(ctx)
+
+		spans := recorder.Ended()
+		require.Len(mt, spans, 1)
+		assert.Equal(mt, "mongodb-startSession", spans[0].Name())
+		assert.Equal(mt, caller.SpanContext(), spans[0].Parent())
 	})
 }
 

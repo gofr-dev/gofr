@@ -24,6 +24,7 @@ type iterator interface {
 
 // query defines methods for interacting with a ScyllaDB query.
 type query interface {
+	withContext(ctx context.Context) query
 	Exec() error
 	ExecWithCtx(ctx context.Context) error
 	Iter() iterator
@@ -33,6 +34,7 @@ type query interface {
 
 // batch defines methods for interacting with a ScyllaDB batch.
 type batch interface {
+	withContext(ctx context.Context) batch
 	Query(stmt string, args ...any)
 	getBatch() *gocql.Batch
 }

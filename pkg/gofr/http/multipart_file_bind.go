@@ -209,7 +209,7 @@ func (*formData) setStringValue(value reflect.Value, data string) (bool, error) 
 }
 
 func (*formData) setIntValue(value reflect.Value, data string) (bool, error) {
-	i, err := strconv.ParseInt(data, 10, 64)
+	i, err := strconv.ParseInt(data, 10, value.Type().Bits())
 	if err != nil {
 		return false, err
 	}
@@ -220,7 +220,7 @@ func (*formData) setIntValue(value reflect.Value, data string) (bool, error) {
 }
 
 func (*formData) setUintValue(value reflect.Value, data string) (bool, error) {
-	ui, err := strconv.ParseUint(data, 10, 64)
+	ui, err := strconv.ParseUint(data, 10, value.Type().Bits())
 	if err != nil {
 		return false, err
 	}
@@ -231,7 +231,7 @@ func (*formData) setUintValue(value reflect.Value, data string) (bool, error) {
 }
 
 func (*formData) setFloatValue(value reflect.Value, data string) (bool, error) {
-	f, err := strconv.ParseFloat(data, 64)
+	f, err := strconv.ParseFloat(data, value.Type().Bits())
 	if err != nil {
 		return false, err
 	}
