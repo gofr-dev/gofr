@@ -208,6 +208,18 @@ By default each call is counted under the service's scheme and host, including a
 ```go
 rc := redis.NewClient(a.Config, a.Logger(), a.Metrics())
 
+// The auth constructors return (service.Options, error), so build them before registering the service.
+apiKey, err := service.NewAPIKeyConfig("some-random-key")
+if err != nil {
+	a.Logger().Fatalf("invalid API key config: %v", err)
+}
+
+oauth, err := service.NewOAuthConfig("clientID", "clientSecret",
+	"https://tokenurl.com", nil, nil, 0)
+if err != nil {
+	a.Logger().Fatalf("invalid OAuth config: %v", err)
+}
+
 a.AddHTTPService("cat-facts", "https://catfact.ninja",
 	// ConnectionPoolConfig must be applied FIRST
 	&service.ConnectionPoolConfig{
@@ -217,8 +229,7 @@ a.AddHTTPService("cat-facts", "https://catfact.ninja",
 	},
 
 	// Other options can follow in any order
-	service.NewAPIKeyConfig("some-random-key"),
-	service.NewBasicAuthConfig("username", "password"),
+	apiKey,
 
 	&service.CircuitBreakerConfig{
 		Threshold: 4,
@@ -230,8 +241,8 @@ a.AddHTTPService("cat-facts", "https://catfact.ninja",
 	&service.HealthConfig{
 		HealthEndpoint: "breeds",
 	},
-	service.NewOAuthConfig("clientID", "clientSecret",
-		"https://tokenurl.com", nil, nil, 0),
+	// OAuth and basic auth both set the Authorization header, so they can't be combined on one service.
+	oauth,
 
 	&service.RetryConfig{
 		MaxRetries: 5,

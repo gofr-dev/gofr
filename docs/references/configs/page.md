@@ -99,8 +99,8 @@ This document lists all the configuration options supported by the GoFr framewor
 ---
 
 -  METRICS_INSECURE
--  Disables transport security for the OTLP metrics connection. Set to false for managed backends over TLS. Ignored by the gcp exporter (always TLS).
--  true
+-  Disables transport security for the OTLP metrics connection. Set to true only for a collector without TLS. Ignored by the gcp exporter (always TLS).
+-  false
 
 ---
 
