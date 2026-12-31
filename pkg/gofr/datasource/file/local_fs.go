@@ -111,21 +111,17 @@ func (l *localFileSystem) OpenFile(name string, flag int, perm os.FileMode) (Fil
 	return l.newFile(f, flag), nil
 }
 
-// Mkdir creates a directory at name like os.Mkdir.
-func (l *localFileSystem) Mkdir(name string, perm os.FileMode) error {
+// MkdirAll creates the directory and missing parents with DefaultDirMode.
+func (l *localFileSystem) MkdirAll(name string, _ os.FileMode) error {
 	startTime := time.Now()
 
-	err := os.Mkdir(name, perm)
-	l.observe(OpMkdir, name, startTime, err, fmt.Sprintf("Directory %q created successfully", name))
+	var err error
+	if name == "" {
+		err = errEmptyDirectoryName
+	} else {
+		err = os.MkdirAll(name, DefaultDirMode)
+	}
 
-	return err
-}
-
-// MkdirAll creates a directory and any missing parents at name like os.MkdirAll.
-func (l *localFileSystem) MkdirAll(name string, perm os.FileMode) error {
-	startTime := time.Now()
-
-	err := os.MkdirAll(name, perm)
 	l.observe(OpMkdirAll, name, startTime, err, fmt.Sprintf("Created directory %q successfully", name))
 
 	return err

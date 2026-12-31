@@ -74,7 +74,7 @@ func TestLocalFileSystem_OpenMissingFileIsNotFound(t *testing.T) {
 	}
 }
 
-func TestLocalFileSystem_MkdirUsesOSPathSemantics(t *testing.T) {
+func TestLocalFileSystem_MkdirAllPreservesPaths(t *testing.T) {
 	base := t.TempDir()
 	workDir := filepath.Join(base, "work")
 	require.NoError(t, os.Mkdir(workDir, 0o755))
@@ -84,17 +84,36 @@ func TestLocalFileSystem_MkdirUsesOSPathSemantics(t *testing.T) {
 	abs := filepath.Join(base, "absolute", "nested")
 	require.NoError(t, fs.MkdirAll(abs, 0o755))
 	assert.DirExists(t, abs)
+	require.NoError(t, fs.MkdirAll(abs, 0o755))
 
 	relative := filepath.Join("..", "parent", "nested")
 	require.NoError(t, fs.MkdirAll(relative, 0o755))
 	assert.DirExists(t, filepath.Join(base, "parent", "nested"))
 	assert.NoDirExists(t, filepath.Join(workDir, "parent"))
+}
 
-	single := filepath.Join(base, "single")
-	require.NoError(t, fs.Mkdir(single, 0o700))
-	info, err := os.Stat(single)
+func TestLocalFileSystem_MkdirCreatesParentsAndAllowsRepeat(t *testing.T) {
+	fs := NewLocalFileSystem(nil)
+	dir := filepath.Join(t.TempDir(), "parent", "nested")
+
+	require.NoError(t, fs.Mkdir(dir, 0o700))
+	require.DirExists(t, dir)
+	require.NoError(t, fs.Mkdir(dir, 0o700))
+}
+
+func TestLocalFileSystem_MkdirAllUsesDefaultDirMode(t *testing.T) {
+	fs := NewLocalFileSystem(nil)
+	dir := filepath.Join(t.TempDir(), "uploads")
+	require.NoError(t, fs.MkdirAll(dir, 0o644))
+
+	f, err := fs.Create(filepath.Join(dir, "file.txt"))
 	require.NoError(t, err)
-	assert.True(t, info.IsDir())
+	require.NoError(t, f.Close())
+}
+
+func TestLocalFileSystem_MkdirAllEmptyName(t *testing.T) {
+	fs := NewLocalFileSystem(nil)
+	require.ErrorIs(t, fs.MkdirAll("", 0o755), errEmptyDirectoryName)
 }
 
 func TestLocalProvider_NewReaderAndNewRangeReader_LimitedAndFull(t *testing.T) {
