@@ -296,6 +296,35 @@ func TestGraphQL_ResolverError(t *testing.T) {
 	assert.Contains(t, result.Errors[0].Message, assert.AnError.Error())
 }
 
+// A panicking resolver is logged exactly once, with its stack, whichever way
+// HIDE_INTERNAL_ERRORS is set.
+func TestGraphQL_ResolverPanicLoggedOnce(t *testing.T) {
+	t.Setenv("METRICS_PORT", "0")
+
+	tmpDir := setupSchema(t, `type Query { boom: String }`)
+	t.Chdir(tmpDir)
+
+	var resp *httptest.ResponseRecorder
+
+	logs := testutil.StderrOutputForFunc(func() {
+		app := New()
+		app.GraphQLQuery("boom", func(_ *Context) (any, error) {
+			panic("resolver panic test value")
+		})
+
+		reqBody := `{"query": "{ boom }"}`
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/graphql", bytes.NewBufferString(reqBody))
+		req.Header.Set("Content-Type", "application/json")
+
+		resp = httptest.NewRecorder()
+		require.NoError(t, app.graphqlManager.buildSchema())
+		gqlManager(t, app).Handle(resp, req)
+	})
+
+	assert.Equal(t, http.StatusOK, resp.Code)
+	assert.Equal(t, 1, bytes.Count([]byte(logs), []byte("resolver panic test value")), "panic must be logged exactly once")
+}
+
 func TestGraphQL_RequestMethods(t *testing.T) {
 	params := map[string]any{"id": 1, "name": "test"}
 	req := &graphQLRequest{ctx: context.Background(), params: params}

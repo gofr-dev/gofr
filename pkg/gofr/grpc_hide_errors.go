@@ -11,7 +11,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	"gofr.dev/pkg/gofr/internal/errhide"
-	"gofr.dev/pkg/gofr/logging"
 )
 
 // errGRPCHidden replaces an error whose text HIDE_INTERNAL_ERRORS keeps away from gRPC clients.
@@ -29,16 +28,14 @@ func hideErrorsUnaryInterceptor() grpc.UnaryServerInterceptor {
 	}
 }
 
-// hideErrorsStreamInterceptor is the stream counterpart of hideErrorsUnaryInterceptor. The stream
-// observability interceptor logs only the status code, so this one logs the original error itself.
-func hideErrorsStreamInterceptor(logger logging.Logger) grpc.StreamServerInterceptor {
-	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+// hideErrorsStreamInterceptor is the stream counterpart of hideErrorsUnaryInterceptor. It runs
+// outermost, so the stream observability interceptor inside it still logs the original error;
+// this one must not log it again.
+func hideErrorsStreamInterceptor() grpc.StreamServerInterceptor {
+	return func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
 		err := handler(srv, ss)
 
-		replaced, out := hideGRPCError(err)
-		if replaced {
-			logger.Errorf("error while handling gRPC stream to method %q: %v", info.FullMethod, err)
-		}
+		_, out := hideGRPCError(err)
 
 		return out
 	}

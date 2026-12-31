@@ -397,18 +397,21 @@ func (m *graphQLManager) getResolver(name string, h Handler) graphql.FieldResolv
 		gReq := &graphQLRequest{ctx: ctx, params: p.Args}
 		c := newContext(noopResponder{}, gReq, m.container)
 
-		// graphql-go recovers a resolver panic itself and sends the panic value as errors[].message.
-		// With HIDE_INTERNAL_ERRORS on, recover first: log the panic and send the generic message.
-		// Off, the panic reaches graphql-go unchanged.
-		if errhide.Enabled() {
-			defer func() {
-				if r := recover(); r != nil {
-					logPanic(m.container.Logger, r)
+		// graphql-go recovers a resolver panic itself and sends the panic value as errors[].message,
+		// without logging it. Recover here so the panic is always logged. With HIDE_INTERNAL_ERRORS
+		// on, send the generic message; off, re-panic so graphql-go behaves as before.
+		defer func() {
+			if r := recover(); r != nil {
+				logPanic(m.container.Logger, r)
 
+				if errhide.Enabled() {
 					res, err = nil, errResolverHidden
+					return
 				}
-			}()
-		}
+
+				panic(r)
+			}
+		}()
 
 		res, err = h(c)
 		duration := time.Since(start).Microseconds()

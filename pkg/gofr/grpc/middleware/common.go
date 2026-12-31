@@ -24,9 +24,25 @@ func (w *wrappedStream) Context() context.Context {
 // AuthValidator defines a function that validates credentials from context and returns the identity and auth method.
 type AuthValidator func(ctx context.Context) (any, error)
 
+// isAuthExempt reports whether a method is served without credentials. Health probes cannot
+// send credentials, so Check and Watch are exempt. Everything else requires auth, including
+// reflection and Health/SetServingStatus.
+func isAuthExempt(fullMethod string) bool {
+	switch fullMethod {
+	case "/grpc.health.v1.Health/Check", "/grpc.health.v1.Health/Watch":
+		return true
+	default:
+		return false
+	}
+}
+
 // NewAuthUnaryInterceptor creates a unary interceptor using the provided validator and auth method.
 func NewAuthUnaryInterceptor(validator AuthValidator, method any) grpc.UnaryServerInterceptor {
-	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		if info != nil && isAuthExempt(info.FullMethod) {
+			return handler(ctx, req)
+		}
+
 		val, err := validator(ctx)
 		if err != nil {
 			return nil, err
@@ -38,7 +54,11 @@ func NewAuthUnaryInterceptor(validator AuthValidator, method any) grpc.UnaryServ
 
 // NewAuthStreamInterceptor creates a stream interceptor using the provided validator and auth method.
 func NewAuthStreamInterceptor(validator AuthValidator, method any) grpc.StreamServerInterceptor {
-	return func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		if info != nil && isAuthExempt(info.FullMethod) {
+			return handler(srv, ss)
+		}
+
 		val, err := validator(ss.Context())
 		if err != nil {
 			return err

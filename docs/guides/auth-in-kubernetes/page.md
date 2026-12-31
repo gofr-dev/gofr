@@ -94,7 +94,7 @@ Kubernetes liveness probes fire from the kubelet without credentials. GoFr exemp
 
 ## Health endpoint
 
-`/.well-known/health` is exempted from auth by default so readiness probes reach it without credentials. Its body is limited to `{"name", "status"}` — the aggregate `UP` / `DEGRADED` roll-up, with no datasource hosts, names, or connection details — so an unauthenticated caller cannot enumerate your backends from it.
+`/.well-known/health` is exempted from auth by default so readiness probes reach it without credentials. The gRPC health methods `Health/Check` and `Health/Watch` are exempt too; reflection and `Health/SetServingStatus` still require auth. Its body is limited to `{"name", "status"}` — the aggregate `UP` / `DEGRADED` roll-up, with no datasource hosts, names, or connection details — so an unauthenticated caller cannot enumerate your backends from it.
 
 ## TLS
 
