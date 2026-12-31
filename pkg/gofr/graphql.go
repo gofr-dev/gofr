@@ -85,15 +85,14 @@ func (l *GraphQLLog) PrettyPrint(writer io.Writer) {
 }
 
 type graphQLManager struct {
-	container      *container.Container
-	queries        map[string]Handler
-	mutations      map[string]Handler
-	schema         graphql.Schema
-	mu             sync.RWMutex
-	tracer         trace.Tracer
-	typeCache      map[string]graphql.Output
-	enumCache      map[string]*graphql.Enum
-	inputTypeCache map[string]*graphql.InputObject
+	container *container.Container
+	queries   map[string]Handler
+	mutations map[string]Handler
+	schema    graphql.Schema
+	mu        sync.RWMutex
+	tracer    trace.Tracer
+	typeCache map[string]graphql.Output
+	enumCache map[string]*graphql.Enum
 }
 
 func newGraphQLManager(c *container.Container) *graphQLManager {
@@ -105,13 +104,12 @@ func newGraphQLManager(c *container.Container) *graphQLManager {
 		.001, .003, .005, .01, .02, .03, .05, .1, .2, .3, .5, .75, 1, 2, 3, 5, 10, 30) //nolint:mnd // histogram buckets
 
 	return &graphQLManager{
-		container:      c,
-		queries:        make(map[string]Handler),
-		mutations:      make(map[string]Handler),
-		tracer:         otel.Tracer("gofr-graphql"),
-		typeCache:      make(map[string]graphql.Output),
-		enumCache:      make(map[string]*graphql.Enum),
-		inputTypeCache: make(map[string]*graphql.InputObject),
+		container: c,
+		queries:   make(map[string]Handler),
+		mutations: make(map[string]Handler),
+		tracer:    otel.Tracer("gofr-graphql"),
+		typeCache: make(map[string]graphql.Output),
+		enumCache: make(map[string]*graphql.Enum),
 	}
 }
 
@@ -231,13 +229,10 @@ func (m *graphQLManager) mapArgs(args ast.ArgumentDefinitionList, schema *ast.Sc
 func (m *graphQLManager) mapInputType(t *ast.Type, schema *ast.Schema) graphql.Input {
 	var coreType graphql.Input
 
-	// A list type carries the element's name too; only the element decides the core type. Resolving
-	// the name here as well would map the element type twice (and recurse without end for a type
-	// that lists itself).
+	coreType = m.getCoreInputType(t.Name(), schema)
+
 	if t.Elem != nil {
 		coreType = graphql.NewList(m.mapInputType(t.Elem, schema))
-	} else {
-		coreType = m.getCoreInputType(t.Name(), schema)
 	}
 
 	if t.NonNull {
@@ -263,34 +258,20 @@ func (m *graphQLManager) getCoreInputType(name string, schema *ast.Schema) graph
 }
 
 func (m *graphQLManager) getCustomInputType(name string, schema *ast.Schema) graphql.Input {
-	if obj, ok := m.inputTypeCache[name]; ok {
-		return obj
-	}
-
 	def, ok := schema.Types[name]
 	if ok && def.Kind == ast.InputObject {
-		// graphql-go rejects two type values sharing a name, so every reference to an input type must
-		// resolve to the same object. The object is cached before its fields are built (they resolve
-		// lazily, through the thunk, when graphql-go assembles the schema) so that a field referring
-		// back to this input type finds it in the cache instead of building it again.
-		obj := graphql.NewInputObject(graphql.InputObjectConfig{
-			Name: name,
-			Fields: graphql.InputObjectConfigFieldMapThunk(func() graphql.InputObjectConfigFieldMap {
-				fields := graphql.InputObjectConfigFieldMap{}
+		fields := graphql.InputObjectConfigFieldMap{}
 
-				for _, f := range def.Fields {
-					fields[f.Name] = &graphql.InputObjectFieldConfig{
-						Type: m.mapInputType(f.Type, schema),
-					}
-				}
+		for _, f := range def.Fields {
+			fields[f.Name] = &graphql.InputObjectFieldConfig{
+				Type: m.mapInputType(f.Type, schema),
+			}
+		}
 
-				return fields
-			}),
+		return graphql.NewInputObject(graphql.InputObjectConfig{
+			Name:   name,
+			Fields: fields,
 		})
-
-		m.inputTypeCache[name] = obj
-
-		return obj
 	}
 
 	if def != nil && def.Kind == ast.Enum {
