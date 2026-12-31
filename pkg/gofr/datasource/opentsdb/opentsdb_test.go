@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -1163,18 +1164,23 @@ func TestPutBatchesByMaxPutPointsNum(t *testing.T) {
 	client, mockHTTP := setOpenTSDBTest(t)
 	client.config.MaxPutPointsNum = 2
 
+	// Build each reply in DoAndReturn so every call gets a fresh Body, and
+	// answer with the number of points that batch actually carried.
 	mockHTTP.EXPECT().
 		Do(gomock.Any()).
-		Return(&http.Response{
-			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(strings.NewReader(`{"failed":0,"success":2}`)),
-		}, nil).Times(2)
-	mockHTTP.EXPECT().
-		Do(gomock.Any()).
-		Return(&http.Response{
-			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(strings.NewReader(`{"failed":0,"success":1}`)),
-		}, nil).Times(1)
+		DoAndReturn(func(req *http.Request) (*http.Response, error) {
+			body, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+
+			var batch []DataPoint
+			require.NoError(t, json.Unmarshal(body, &batch))
+
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body: io.NopCloser(strings.NewReader(
+					fmt.Sprintf(`{"failed":0,"success":%d}`, len(batch)))),
+			}, nil
+		}).Times(3)
 
 	dataPoints := make([]DataPoint, 0, 5)
 	for i := range 5 {
@@ -1188,4 +1194,71 @@ func TestPutBatchesByMaxPutPointsNum(t *testing.T) {
 	err := client.PutDataPoints(context.Background(), dataPoints, "summary", resp)
 	require.NoError(t, err)
 	require.Equal(t, int64(5), resp.Success)
+}
+
+func TestPutBadFirstBatchStillSendsSecond(t *testing.T) {
+	client, mockHTTP := setOpenTSDBTest(t)
+	client.config.MaxPutPointsNum = 2
+
+	calls := 0
+
+	mockHTTP.EXPECT().
+		Do(gomock.Any()).
+		DoAndReturn(func(*http.Request) (*http.Response, error) {
+			calls++
+
+			if calls == 1 {
+				return &http.Response{
+					StatusCode: http.StatusBadRequest,
+					Body: io.NopCloser(strings.NewReader(
+						`{"failed":1,"success":1,"errors":[{"datapoint":{"metric":"cpu"},"error":"bad point"}]}`)),
+				}, nil
+			}
+
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"failed":0,"success":2}`)),
+			}, nil
+		}).Times(2)
+
+	dataPoints := make([]DataPoint, 0, 4)
+	for i := range 4 {
+		dataPoints = append(dataPoints, DataPoint{
+			Metric: "cpu", Timestamp: time.Now().Unix() + int64(i), Value: i,
+			Tags: map[string]string{"h": "a"},
+		})
+	}
+
+	resp := &PutResponse{}
+	err := client.PutDataPoints(context.Background(), dataPoints, "details", resp)
+
+	require.Error(t, err)
+	require.Equal(t, 2, calls)
+	require.Equal(t, int64(3), resp.Success)
+	require.Equal(t, int64(1), resp.Failed)
+	require.Len(t, resp.Errors, 1)
+}
+
+func TestPutStopsEarlyWhenServerUnreachable(t *testing.T) {
+	client, mockHTTP := setOpenTSDBTest(t)
+	client.config.MaxPutPointsNum = 2
+
+	mockHTTP.EXPECT().
+		Do(gomock.Any()).
+		Return(nil, &url.Error{Op: "Post", URL: "http://localhost:4242/api/put", Err: errConnection}).
+		Times(1)
+
+	dataPoints := make([]DataPoint, 0, 4)
+	for i := range 4 {
+		dataPoints = append(dataPoints, DataPoint{
+			Metric: "cpu", Timestamp: time.Now().Unix() + int64(i), Value: i,
+			Tags: map[string]string{"h": "a"},
+		})
+	}
+
+	resp := &PutResponse{}
+	err := client.PutDataPoints(context.Background(), dataPoints, "summary", resp)
+
+	require.ErrorIs(t, err, errConnection)
+	require.Equal(t, int64(0), resp.Success)
 }
