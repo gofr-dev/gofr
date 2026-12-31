@@ -2175,7 +2175,7 @@ func TestRequestLog_AppendJSON_MatchesEncodingJSON(t *testing.T) {
 		{"zero value", RequestLog{}},
 		{"typical", RequestLog{
 			TraceID: "e1f2d3c4b5a6978877665544332211ff", SpanID: "0011223344556677",
-			StartTime: "2024-03-01T12:34:56.789-05:00", ResponseTime: 1234, Method: "GET",
+			StartTime: "2024-03-01T12:34:56.789-05:00", ResponseTime: 1234, ResponseTimeUnit: "µs", Method: "GET",
 			UserAgent: "curl/8.4.0", IP: "192.0.2.10", URI: "/api/v1/users?q=1", Response: 200,
 		}},
 		{"html characters", RequestLog{URI: "/a?x=<script>&y=>", UserAgent: "<b>&</b>"}},
@@ -2204,7 +2204,7 @@ func TestRequestLog_AppendJSON_MatchesEncodingJSON(t *testing.T) {
 func TestRequestLog_AppendJSON_DeclinesInvalidUTF8(t *testing.T) {
 	for _, rl := range []RequestLog{
 		{URI: "/\xff\xfe"}, {UserAgent: "a\xc3"}, {IP: "\xe2\x80"}, {Method: "\xed\xa0\x80"},
-		{TraceID: "\xff"}, {SpanID: "\xff"}, {StartTime: "\xff"},
+		{TraceID: "\xff"}, {SpanID: "\xff"}, {StartTime: "\xff"}, {ResponseTimeUnit: "\xff"},
 	} {
 		got, ok := (*jsonRequestLog)(&rl).AppendJSON([]byte("keep"))
 

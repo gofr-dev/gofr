@@ -174,6 +174,7 @@ func (rl *jsonRequestLog) AppendJSON(b []byte) ([]byte, bool) {
 		b = jsonenc.AppendInt(appendKey(b, n, "response_time"), rl.ResponseTime)
 	}
 
+	b = appendStringField(b, n, "response_time_unit", rl.ResponseTimeUnit)
 	b = appendStringField(b, n, "method", rl.Method)
 	b = appendStringField(b, n, "user_agent", rl.UserAgent)
 	b = appendStringField(b, n, "ip", rl.IP)
@@ -198,8 +199,8 @@ const (
 func (rl *jsonRequestLog) valid() bool {
 	return len(rl.UserAgent)+len(rl.URI) <= maxHandEncodedLen &&
 		handEncodable(rl.TraceID) && handEncodable(rl.SpanID) && handEncodable(rl.StartTime) &&
-		handEncodable(rl.Method) && handEncodable(rl.UserAgent) && handEncodable(rl.IP) &&
-		handEncodable(rl.URI)
+		handEncodable(rl.ResponseTimeUnit) && handEncodable(rl.Method) && handEncodable(rl.UserAgent) &&
+		handEncodable(rl.IP) && handEncodable(rl.URI)
 }
 
 // handEncodable reports whether s is valid UTF-8 and, when longer than maxNonASCIILen, plain ASCII.
