@@ -189,6 +189,26 @@ func TestIsValidOperateMethod(t *testing.T) {
 	}
 }
 
+func TestOperateAnnotation_SuccessLogIsFormatted(t *testing.T) {
+	client, mockHTTP := setOpenTSDBTest(t)
+
+	// A strict logger: only the formatted Logf is expected, so the unformatted Log fails the test.
+	strict := NewMockLogger(gomock.NewController(t))
+	strict.EXPECT().Logf("%s request successful", "PostAnnotation").Times(1)
+	strict.EXPECT().Debug(gomock.Any()).AnyTimes()
+
+	client.logger = strict
+
+	mockHTTP.EXPECT().Do(gomock.Any()).Return(&http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader(`{}`)),
+	}, nil).Times(1)
+
+	err := client.PostAnnotation(t.Context(), &Annotation{StartTime: 1, TSUID: "0001"}, &AnnotationResponse{})
+
+	require.NoError(t, err)
+}
+
 func TestOperateAnnotation_Errors(t *testing.T) {
 	anno := &Annotation{StartTime: 1, TSUID: "0001"}
 

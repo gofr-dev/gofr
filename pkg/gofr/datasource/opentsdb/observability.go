@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -44,6 +45,7 @@ func sendOperationStats(
 	operation string,
 	status, message *string,
 	span trace.Span,
+	opErr error,
 ) {
 	duration := time.Since(start)
 
@@ -56,6 +58,12 @@ func sendOperationStats(
 
 	if span != nil {
 		span.SetAttributes(attribute.Int64(fmt.Sprintf("opentsdb.%v.duration", operation), duration.Microseconds()))
+
+		if opErr != nil {
+			span.RecordError(opErr)
+			span.SetStatus(codes.Error, opErr.Error())
+		}
+
 		span.End()
 	}
 
@@ -79,56 +87,56 @@ func sendOperationStats(
 	}
 }
 
-func addTracer(ctx context.Context, tracer trace.Tracer, operation, typeName string) trace.Span {
+func addTracer(ctx context.Context, tracer trace.Tracer, operation, typeName string) (context.Context, trace.Span) {
 	if tracer == nil {
-		return nil
+		return ctx, nil
 	}
 
-	_, span := tracer.Start(ctx, fmt.Sprintf("opentsdb-%s", operation))
+	ctx, span := tracer.Start(ctx, fmt.Sprintf("opentsdb-%s", operation))
 
 	span.SetAttributes(
 		attribute.String(fmt.Sprintf("opentsdb-%s.operation", typeName), operation),
 	)
 
-	return span
+	return ctx, span
 }
 
-func (c *Client) addTrace(ctx context.Context, operation string) trace.Span {
+func (c *Client) addTrace(ctx context.Context, operation string) (context.Context, trace.Span) {
 	return addTracer(ctx, c.tracer, operation, "Client")
 }
 
-func (*AggregatorsResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
+func (*AggregatorsResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) (context.Context, trace.Span) {
 	return addTracer(ctx, tracer, operation, "AggregatorRes")
 }
 
-func (*AnnotationResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
+func (*AnnotationResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) (context.Context, trace.Span) {
 	return addTracer(ctx, tracer, operation, "AnnotationRes")
 }
 
-func (*QueryResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
+func (*QueryResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) (context.Context, trace.Span) {
 	return addTracer(ctx, tracer, operation, "QueryResponse")
 }
 
-func (*QueryRespItem) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
+func (*QueryRespItem) addTrace(ctx context.Context, tracer trace.Tracer, operation string) (context.Context, trace.Span) {
 	return addTracer(ctx, tracer, operation, "QueryRespItem")
 }
 
-func (*QueryParam) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
+func (*QueryParam) addTrace(ctx context.Context, tracer trace.Tracer, operation string) (context.Context, trace.Span) {
 	return addTracer(ctx, tracer, operation, "QueryParam")
 }
 
-func (*QueryLastParam) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
+func (*QueryLastParam) addTrace(ctx context.Context, tracer trace.Tracer, operation string) (context.Context, trace.Span) {
 	return addTracer(ctx, tracer, operation, "QueryLastParam")
 }
 
-func (*QueryLastResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
+func (*QueryLastResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) (context.Context, trace.Span) {
 	return addTracer(ctx, tracer, operation, "QueryLastResponse")
 }
 
-func (*VersionResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
+func (*VersionResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) (context.Context, trace.Span) {
 	return addTracer(ctx, tracer, operation, "VersionResponse")
 }
 
-func (*PutResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) trace.Span {
+func (*PutResponse) addTrace(ctx context.Context, tracer trace.Tracer, operation string) (context.Context, trace.Span) {
 	return addTracer(ctx, tracer, operation, "PutResponse")
 }
