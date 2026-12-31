@@ -1093,7 +1093,7 @@ func Test_UpdateHandler_NotNull_DistinguishesOmittedFromZeroValues(t *testing.T)
 		resp, err := e.Update(createTestContext(http.MethodPut, "/entities", "1", []byte(`{"createdAt":"2026-01-01T00:00:00Z"}`), c))
 
 		require.ErrorIs(t, err, errFieldCannotBeNull)
-		assert.ErrorContains(t, err, "active")
+		require.ErrorContains(t, err, "active")
 		assert.Nil(t, resp)
 	})
 
@@ -1103,7 +1103,7 @@ func Test_UpdateHandler_NotNull_DistinguishesOmittedFromZeroValues(t *testing.T)
 		resp, err := e.Update(createTestContext(http.MethodPut, "/entities", "1", []byte(`{"active":false}`), c))
 
 		require.ErrorIs(t, err, errFieldCannotBeNull)
-		assert.ErrorContains(t, err, "created_at")
+		require.ErrorContains(t, err, "created_at")
 		assert.Nil(t, resp)
 	})
 
@@ -1111,10 +1111,13 @@ func Test_UpdateHandler_NotNull_DistinguishesOmittedFromZeroValues(t *testing.T)
 		c, mocks := container.NewMockContainer(t)
 
 		mocks.SQL.ExpectDialect().WillReturnString("mysql")
-		mocks.SQL.ExpectExec("UPDATE `scalar_not_null_entity` SET `active`=?, `created_at`=? WHERE `id`=?").
+
+		query := "UPDATE `scalar_not_null_entity` SET `active`=?, `created_at`=? WHERE `id`=?"
+		mocks.SQL.ExpectExec(query).
 			WithArgs(false, time.Time{}, "1").WillReturnResult(mocks.SQL.NewResult(0, 1))
 
-		resp, err := e.Update(createTestContext(http.MethodPut, "/entities", "1", []byte(`{"active":false,"createdAt":"0001-01-01T00:00:00Z"}`), c))
+		body := []byte(`{"active":false,"createdAt":"0001-01-01T00:00:00Z"}`)
+		resp, err := e.Update(createTestContext(http.MethodPut, "/entities", "1", body, c))
 
 		require.NoError(t, err)
 		assert.Equal(t, "scalarNotNullEntity successfully updated with id: 1", resp)
