@@ -13,6 +13,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/mock/gomock"
 	"gofr.dev/pkg/gofr/container"
 	"gofr.dev/pkg/gofr/datasource"
@@ -233,6 +236,53 @@ func TestResolver_QueryContext_WriteGoesToPrimary(t *testing.T) {
 	require.NoError(t, err)
 	assert.NoError(t, rows.Err())
 	assert.Equal(t, expectedRows, rows)
+}
+
+func TestQueryRowTraceLifetime(t *testing.T) {
+	for _, target := range []string{"primary", "replica"} {
+		t.Run(target, func(t *testing.T) {
+			mocks := setupMocks(t)
+			recorder := tracetest.NewSpanRecorder()
+
+			tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+			defer func() { require.NoError(t, tp.Shutdown(t.Context())) }()
+
+			withTracer(tp.Tracer("resolver"))(mocks.Resolver)
+
+			ctx, caller := tp.Tracer("test").Start(t.Context(), "caller")
+			defer caller.End()
+
+			db := mocks.Primary
+
+			if target == "replica" {
+				ctx = WithHTTPMethod(ctx, "GET")
+
+				mocks.Strategy.EXPECT().Next(2).Return(0)
+				db = mocks.MockReplicas[0]
+			}
+
+			db.EXPECT().QueryRowContext(gomock.Any(), "SELECT 1").DoAndReturn(
+				func(queryCtx context.Context, _ string, _ ...any) *sql.Row {
+					require.True(t, trace.SpanFromContext(queryCtx).IsRecording())
+					_, query := tp.Tracer("driver").Start(queryCtx, "sql.conn.query")
+					query.End()
+
+					return &sql.Row{}
+				})
+
+			mocks.Resolver.QueryRowContext(ctx, "SELECT 1")
+
+			spans := recorder.Ended()
+			require.Len(t, spans, 2)
+			assert.Equal(t, "dbresolver-query-row", spans[1].Name())
+			assert.Equal(t, caller.SpanContext(), spans[1].Parent())
+			assert.Equal(t, spans[1].SpanContext(), spans[0].Parent())
+
+			for _, attr := range spans[1].Attributes() {
+				assert.NotEqual(t, "dbresolver.query", string(attr.Key))
+			}
+		})
+	}
 }
 
 func TestResolver_QueryRow_ReadGoesToReplica(t *testing.T) {
@@ -587,9 +637,8 @@ func TestResolver_AddTrace(t *testing.T) {
 	defer mocks.Ctrl.Finish()
 
 	method := "query"
-	query := "SELECT * FROM users"
 
-	_, span := mocks.Resolver.addTrace(t.Context(), method, query)
+	_, span := mocks.Resolver.addTrace(t.Context(), method)
 
 	assert.NotNil(t, span)
 }

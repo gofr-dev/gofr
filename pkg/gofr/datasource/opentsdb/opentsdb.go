@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"time"
 
-	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -169,11 +168,13 @@ func (c *Client) registerMetrics() {
 func (c *Client) Connect() {
 	c.registerMetrics()
 
-	span := c.addTrace(context.Background(), "Connect")
+	ctx := context.Background()
 
+	span := c.addTrace(ctx, "Connect")
 	if span != nil {
-		span.SetAttributes(attribute.Int64(fmt.Sprintf("opentsdb.%v", "Connect"), 0))
-		span.End()
+		defer span.End()
+
+		ctx = trace.ContextWithSpan(ctx, span)
 	}
 
 	c.logger.Debugf("connecting to OpenTSDB at host %s", c.config.Host)
@@ -186,7 +187,7 @@ func (c *Client) Connect() {
 
 	res := VersionResponse{}
 
-	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
+	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
 
 	err := c.version(ctx, &res)
@@ -427,6 +428,9 @@ func (c *Client) GetAggregators(ctx context.Context, resp any) error {
 
 func (c *Client) HealthCheck(ctx context.Context) (any, error) {
 	span := c.addTrace(ctx, "HealthCheck")
+	if span != nil {
+		ctx = trace.ContextWithSpan(ctx, span)
+	}
 
 	status := statusFailed
 

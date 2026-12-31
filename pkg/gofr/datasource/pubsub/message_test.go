@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func TestMessage_Context(t *testing.T) {
@@ -15,6 +17,43 @@ func TestMessage_Context(t *testing.T) {
 	out := m.Context()
 
 	assert.Equal(t, ctx, out)
+}
+
+type testCommitter struct{ committed bool }
+
+func (c *testCommitter) Commit() { c.committed = true }
+
+func TestMessageWithSpan(t *testing.T) {
+	type key struct{}
+
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), key{}, "callback"))
+	defer cancel()
+
+	committer := &testCommitter{}
+	m := NewMessage(ctx)
+	m.Topic, m.Value, m.MetaData, m.Committer = "topic", []byte("value"), "headers", committer
+
+	tp := sdktrace.NewTracerProvider()
+	defer func() { require.NoError(t, tp.Shutdown(t.Context())) }()
+
+	_, span := tp.Tracer("test").Start(t.Context(), "receive")
+	delivered := m.WithSpan(span)
+	span.End()
+
+	require.Same(t, m, m.WithSpan(nil))
+	require.Nil(t, (*Message)(nil).WithSpan(span))
+	require.NotNil(t, (&Message{}).WithSpan(span).Context())
+	require.Equal(t, m.Topic, delivered.Topic)
+	require.Equal(t, m.Value, delivered.Value)
+	require.Equal(t, m.MetaData, delivered.MetaData)
+	require.Equal(t, "callback", delivered.Context().Value(key{}))
+	require.False(t, trace.SpanContextFromContext(m.Context()).IsValid())
+	require.Equal(t, span.SpanContext(), trace.SpanContextFromContext(delivered.Context()))
+
+	delivered.Commit()
+	require.True(t, committer.committed)
+	cancel()
+	require.ErrorIs(t, delivered.Context().Err(), context.Canceled)
 }
 
 func TestNewMessage(t *testing.T) {

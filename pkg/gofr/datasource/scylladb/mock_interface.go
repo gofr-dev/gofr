@@ -240,6 +240,20 @@ func (mr *MockqueryMockRecorder) ScanCAS(dest ...any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ScanCAS", reflect.TypeOf((*Mockquery)(nil).ScanCAS), dest...)
 }
 
+// withContext mocks base method.
+func (m *Mockquery) withContext(ctx context.Context) query {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "withContext", ctx)
+	ret0, _ := ret[0].(query)
+	return ret0
+}
+
+// withContext indicates an expected call of withContext.
+func (mr *MockqueryMockRecorder) withContext(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "withContext", reflect.TypeOf((*Mockquery)(nil).withContext), ctx)
+}
+
 // Mockbatch is a mock of batch interface.
 type Mockbatch struct {
 	ctrl     *gomock.Controller
@@ -293,6 +307,20 @@ func (m *Mockbatch) getBatch() *gocql.Batch {
 func (mr *MockbatchMockRecorder) getBatch() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "getBatch", reflect.TypeOf((*Mockbatch)(nil).getBatch))
+}
+
+// withContext mocks base method.
+func (m *Mockbatch) withContext(ctx context.Context) batch {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "withContext", ctx)
+	ret0, _ := ret[0].(batch)
+	return ret0
+}
+
+// withContext indicates an expected call of withContext.
+func (mr *MockbatchMockRecorder) withContext(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "withContext", reflect.TypeOf((*Mockbatch)(nil).withContext), ctx)
 }
 
 // Mocksession is a mock of session interface.

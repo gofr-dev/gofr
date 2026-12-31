@@ -98,6 +98,7 @@ a request that looks correct can bind nothing.
   ```
 
   - The `form` tag is used to bind non-file fields.
+  - A number that does not fit the field's type (300 for an `int8`, 256 for a `uint8`, 1e40 for a `float32`) makes `Bind` return an error, as a non-numeric value does. It is never wrapped or truncated.
   - The `file` tag is used to bind file fields. If the tag is not present, the field name is used as the key.
   - Uploads larger than 32 MB are written to temporary files on disk. GoFr removes them when the handler returns, so
     a `*multipart.FileHeader` must be opened and read inside the handler, not in a goroutine that outlives it.
