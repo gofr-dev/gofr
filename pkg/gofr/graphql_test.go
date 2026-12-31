@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -322,7 +321,7 @@ func TestGraphQL_ResolverPanicLoggedOnce(t *testing.T) {
 	})
 
 	assert.Equal(t, http.StatusOK, resp.Code)
-	assert.Equal(t, 1, strings.Count(logs, "resolver panic test value"), "panic must be logged exactly once")
+	assert.Equal(t, 1, bytes.Count([]byte(logs), []byte("resolver panic test value")), "panic must be logged exactly once")
 }
 
 func TestGraphQL_RequestMethods(t *testing.T) {
