@@ -360,5 +360,6 @@ func (e *entity) Delete(c *Context) (any, error) {
 		return nil, gofrHTTP.ErrorEntityNotFound{Name: e.primaryKey, Value: id}
 	}
 
-	return fmt.Sprintf("%s successfully deleted with id: %v", e.name, id), nil
+	// DELETE answers 204 No Content, which carries no body, so there is nothing to return.
+	return nil, nil
 }

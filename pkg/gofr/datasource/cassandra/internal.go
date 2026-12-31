@@ -42,6 +42,10 @@ type cassandraQuery struct {
 	query *gocql.Query
 }
 
+func (c *cassandraQuery) withContext(ctx context.Context) query {
+	return &cassandraQuery{query: c.query.WithContext(ctx)}
+}
+
 // exec performs a Cassandra's Query Exec.
 // This method wraps the `Exec` method of the underlying `query` object.
 func (c *cassandraQuery) exec() error {
@@ -145,6 +149,11 @@ func (c *cassandraSession) executeBatchCAS(b batch, dest ...any) (bool, error) {
 // cassandraBatch implements batch interface.
 type cassandraBatch struct {
 	batch *gocql.Batch
+}
+
+// Bind only this execution. The stored batch may outlive the request.
+func (c *cassandraBatch) withContext(ctx context.Context) batch {
+	return &cassandraBatch{batch: c.batch.WithContext(ctx)}
 }
 
 // Query adds the query to the batch operation.

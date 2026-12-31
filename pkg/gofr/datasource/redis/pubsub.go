@@ -160,7 +160,7 @@ func (ps *PubSub) Subscribe(ctx context.Context, topic string) (*pubsub.Message,
 
 	msg := ps.waitForMessage(ctx, spanCtx, span, topic, msgChan, start, consumerGroup)
 
-	return msg, nil
+	return msg.WithSpan(span), nil
 }
 
 // ensureSubscription ensures a subscription is started for the topic.

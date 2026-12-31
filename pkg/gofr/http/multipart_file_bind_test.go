@@ -3,7 +3,11 @@ package http
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 	"unsafe"
 
@@ -124,6 +128,57 @@ func TestSetFieldValue_InvalidKinds(t *testing.T) {
 		require.False(t, ok, "expected false, got true for kind %v", tt.kind)
 
 		require.NoError(t, err, "expected nil, got %v for kind %v", err, tt.kind)
+	}
+}
+
+func TestSetFieldValue_NumericOverflow(t *testing.T) {
+	uf := &formData{}
+
+	overflow := []struct {
+		name string
+		typ  reflect.Type
+		data string
+	}{
+		{"int8 high", reflect.TypeOf(int8(0)), "300"},
+		{"int8 low", reflect.TypeOf(int8(0)), "-129"},
+		{"uint8", reflect.TypeOf(uint8(0)), "256"},
+		{"uint16", reflect.TypeOf(uint16(0)), "65536"},
+		{"float32", reflect.TypeOf(float32(0)), "1e40"},
+	}
+
+	for _, tc := range overflow {
+		t.Run(tc.name, func(t *testing.T) {
+			value := reflect.New(tc.typ).Elem()
+
+			_, err := uf.setFieldValue(value, tc.data)
+
+			require.ErrorIs(t, err, strconv.ErrRange)
+			require.True(t, value.IsZero(), "field must stay untouched")
+		})
+	}
+
+	boundary := []struct {
+		name string
+		typ  reflect.Type
+		data string
+		want any
+	}{
+		{"int8 max", reflect.TypeOf(int8(0)), "127", int8(127)},
+		{"int8 min", reflect.TypeOf(int8(0)), "-128", int8(-128)},
+		{"uint8 max", reflect.TypeOf(uint8(0)), "255", uint8(255)},
+		{"float32 near max", reflect.TypeOf(float32(0)), "3.4e38", float32(3.4e38)},
+	}
+
+	for _, tc := range boundary {
+		t.Run(tc.name, func(t *testing.T) {
+			value := reflect.New(tc.typ).Elem()
+
+			ok, err := uf.setFieldValue(value, tc.data)
+
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.Equal(t, tc.want, value.Interface())
+		})
 	}
 }
 
@@ -264,4 +319,18 @@ func TestSetStructValue_Errors(t *testing.T) {
 			require.Contains(t, err.Error(), tt.err.Error(), "TestSetStructValue_Errors Failed.")
 		})
 	}
+}
+
+func TestBind_FormURLEncodedNumericOverflow(t *testing.T) {
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader("age=300"))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	var dst struct {
+		Age int8 `form:"age"`
+	}
+
+	err := NewRequest(r).Bind(&dst)
+
+	require.ErrorIs(t, err, strconv.ErrRange)
+	require.Zero(t, dst.Age)
 }
