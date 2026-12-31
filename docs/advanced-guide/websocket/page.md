@@ -54,10 +54,15 @@ func WSHandler(ctx *gofr.Context) (any, error) {
 
 The WebSocket handler keeps the metadata from the HTTP upgrade request. Path parameters, query
 parameters, the host name, and authentication information can be read from the same context as an
-HTTP handler.
+HTTP handler. `ctx.Request.Context()` is canceled when the connection closes.
 
 ```go
 app.WebSocket("/rooms/{room}", func(ctx *gofr.Context) (any, error) {
+	var msg string
+	if err := ctx.Bind(&msg); err != nil {
+		return nil, err
+	}
+
 	return map[string]any{
 		"room": ctx.PathParam("room"),
 		"filter": ctx.Param("filter"),

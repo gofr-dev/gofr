@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"gofr.dev/pkg/gofr/internal/wsrequest"
 )
 
 // WSKey defines the key type for WSConnectionKey.
@@ -24,21 +26,17 @@ type Connection struct {
 	// request keeps the HTTP request that performed the WebSocket upgrade. It is
 	// set by the WebSocket route before the handler runs so request metadata is
 	// still available after Context.Request is replaced with this connection.
-	request Request
+	request wsrequest.Request
 
 	// Mutex to prevent race conditions on write operations
 	writeMutex sync.Mutex
 }
 
-// Request is the request metadata a WebSocket connection delegates to after an
-// upgrade. Keeping this small interface avoids coupling the websocket package
-// to a particular HTTP transport implementation.
-type Request interface {
-	Context() context.Context
-	Param(string) string
-	PathParam(string) string
-	HostName() string
-	Params(string) []string
+//nolint:gochecknoinits // Register the internal hook without exporting a setter on Connection.
+func init() {
+	wsrequest.Set = func(conn any, req wsrequest.Request) {
+		conn.(*Connection).request = req
+	}
 }
 
 // ErrorConnection is the connection error that occurs when websocket connection cannot be established.
@@ -84,13 +82,6 @@ func NewWSUpgrader(opts ...Options) *WSUpgrader {
 	return &WSUpgrader{
 		Upgrader: defaultUpgrader,
 	}
-}
-
-// SetRequest associates the request that created the connection with it.
-// Outbound connections do not have an originating request and can leave this
-// unset.
-func (w *Connection) SetRequest(req Request) {
-	w.request = req
 }
 
 func (w *Connection) Context() context.Context {

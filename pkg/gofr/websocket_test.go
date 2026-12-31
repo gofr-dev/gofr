@@ -133,14 +133,19 @@ func Test_WebSocket_RequestMetadataIsPreserved(t *testing.T) {
 
 	app := New()
 	require.NoError(t, app.EnableBasicAuth("user", "pass"))
+
 	server := httptest.NewServer(app.httpServer.router)
 	defer server.Close()
+
+	requestCtx := make(chan context.Context, 1)
 
 	app.WebSocket("/ws/{room}", func(ctx *Context) (any, error) {
 		var message string
 		if err := ctx.Bind(&message); err != nil {
 			return nil, err
 		}
+
+		requestCtx <- ctx.Request.Context()
 
 		return strings.Join([]string{
 			ctx.PathParam("room"),
@@ -152,12 +157,14 @@ func Test_WebSocket_RequestMetadataIsPreserved(t *testing.T) {
 	})
 
 	go app.Run()
+
 	time.Sleep(100 * time.Millisecond)
 
 	wsURL := "ws" + server.URL[len("http"):] + "/ws/lobby?q=search&tag=one,two&tag=three"
 	headers := http.Header{"Authorization": []string{"Basic " + base64.StdEncoding.EncodeToString([]byte("user:pass"))}}
 	ws, resp, err := websocket.DefaultDialer.Dial(wsURL, headers)
 	require.NoError(t, err)
+
 	defer ws.Close()
 	defer resp.Body.Close()
 
@@ -166,6 +173,17 @@ func Test_WebSocket_RequestMetadataIsPreserved(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, "lobby|search|one,two,three|user|"+server.URL, string(message))
+
+	ctx := <-requestCtx
+	require.NoError(t, ctx.Err())
+	require.NoError(t, ws.Close())
+
+	select {
+	case <-ctx.Done():
+		require.ErrorIs(t, ctx.Err(), context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("upgrade request context still active after disconnect")
+	}
 }
 
 // Test_WebSocket_PlainHTTPRequestDoesNotPanic pins the fix for #3862: a plain

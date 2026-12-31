@@ -14,6 +14,8 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"gofr.dev/pkg/gofr/internal/wsrequest"
 )
 
 func TestMain(m *testing.M) {
@@ -1030,7 +1032,7 @@ func TestConnection_RequestMetadataDelegatesToUpgradeRequest(t *testing.T) {
 	params := []string{"one", "two"}
 
 	conn := &Connection{}
-	conn.SetRequest(&requestMetadata{
+	wsrequest.Set(conn, &requestMetadata{
 		ctx:    ctx,
 		param:  "query-value",
 		path:   "room-value",
