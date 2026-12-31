@@ -140,7 +140,7 @@ build:
         --output type=image,name=$CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA,push=true
 ```
 
-See GitLab's [BuildKit guide](https://docs.gitlab.com/ci/docker/using_buildkit/) for runner requirements and caching. If you would rather not build on your own runners, a remote build service such as [Depot](https://depot.dev/docs/container-builds/integrations/gitlab-ci) can run the build from the same job.
+See GitLab's [BuildKit guide](https://docs.gitlab.com/ci/docker/using_buildkit/) for runner requirements and caching.
 
 ## CircleCI
 
