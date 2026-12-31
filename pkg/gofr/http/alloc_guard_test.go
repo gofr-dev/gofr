@@ -46,8 +46,13 @@ func TestTrieRequestAllocationsDoNotRegress(t *testing.T) {
 	// closure for each. A single middleware would make the difference one
 	// allocation, small enough to hide under the ceiling's headroom, and the guard
 	// would pass with the optimization reverted.
+	// Registered through Use, as GoFr's own five middlewares are: this guard
+	// measures the cached chain. Application middleware registered through
+	// UseMiddleware is composed per request on purpose (see chainFor), so it
+	// would add one closure allocation per middleware here and is not what
+	// this guard pins.
 	for range 5 {
-		r.UseMiddleware(func(inner http.Handler) http.Handler {
+		r.Use(func(inner http.Handler) http.Handler {
 			// Returns a NEW handler, as every real middleware does. One that handed
 			// back `inner` unchanged would allocate nothing when composed, and the
 			// guard would then pass with the memoization reverted.
