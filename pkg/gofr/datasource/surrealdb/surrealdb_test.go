@@ -575,6 +575,22 @@ func Test_Query(t *testing.T) {
 			expResult:  []any{map[string]any{"id": "1", "name": "Alice", "age": 30}},
 		},
 		{
+			desc:       "success: SELECT VALUE returns the plain values",
+			query:      "SELECT VALUE name FROM users",
+			replies:    map[string]any{"query": queryReply(statusOK, []any{"Alice", "Bob"})},
+			setupMocks: func(m *testMocks) { expectOperationStats(m, "query", 1) },
+			expResult:  []any{"Alice", "Bob"},
+		},
+		{
+			desc:  "success: SELECT VALUE id returns the record IDs",
+			query: "SELECT VALUE id FROM users",
+			replies: map[string]any{
+				"query": queryReply(statusOK, []any{models.NewRecordID("users", "1"), models.NewRecordID("users", "2")}),
+			},
+			setupMocks: func(m *testMocks) { expectOperationStats(m, "query", 1) },
+			expResult:  []any{models.NewRecordID("users", "1"), models.NewRecordID("users", "2")},
+		},
+		{
 			desc:       "error: empty result set",
 			query:      "SELECT * FROM users",
 			replies:    map[string]any{"query": []any{}},
@@ -1063,6 +1079,15 @@ func Test_processQueryResults(t *testing.T) {
 				m.logger.EXPECT().Errorf("failed to extract record: %v", errUnexpectedResult)
 			},
 			expResult: []any{map[string]any{"id": "2"}},
+		},
+		{
+			desc:  "plain values in a list without records are kept, in order and with the number types of record fields",
+			query: "RETURN ['a', 30, 2.5, NULL, [1, 2]]",
+			results: []surrealdb.QueryResult[any]{
+				{Status: statusOK, Result: []any{"a", uint64(30), float32(2.5), nil, []any{uint64(1), uint64(2)}}},
+			},
+			setupMocks: func(*testMocks) {},
+			expResult:  []any{"a", 30, 2.5, nil, []any{uint64(1), uint64(2)}},
 		},
 		{
 			desc:  "statement error fails a data query",
