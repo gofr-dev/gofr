@@ -9,6 +9,7 @@ import (
 	"github.com/dgraph-io/dgo/v210/protos/api"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/embedded"
@@ -528,6 +529,34 @@ func Test_mutationToString(t *testing.T) {
 	}
 }
 
+func Test_mutationSummary(t *testing.T) {
+	tests := []struct {
+		desc     string
+		mutation *api.Mutation
+		expected string
+	}{
+		{desc: "set json body is not included", mutation: &api.Mutation{SetJson: []byte(`{"name":"gofr"}`)},
+			expected: "mutation set_json_bytes=15 set_nquads_bytes=0 delete_json_bytes=0 del_nquads_bytes=0"},
+		{desc: "nquads and delete bodies are counted", mutation: &api.Mutation{
+			SetNquads: []byte("<_:a> <name> \"gofr\" ."), DeleteJson: []byte(`{"uid":"0x1"}`),
+			DelNquads: []byte("<0x1> <name> * .")},
+			expected: "mutation set_json_bytes=0 set_nquads_bytes=21 delete_json_bytes=13 del_nquads_bytes=16"},
+		{desc: "empty mutation", mutation: &api.Mutation{},
+			expected: "mutation set_json_bytes=0 set_nquads_bytes=0 delete_json_bytes=0 del_nquads_bytes=0"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.desc, func(t *testing.T) {
+			require.Equal(t, tc.expected, mutationSummary(tc.mutation))
+		})
+	}
+}
+
+func Test_varNames(t *testing.T) {
+	require.Equal(t, []string{"$a", "$b"}, varNames(map[string]string{"$b": "secret", "$a": "value"}))
+	require.Empty(t, varNames(nil))
+}
+
 // recordingTracer is a trace.Tracer that remembers every span it starts.
 type recordingTracer struct {
 	embedded.Tracer
@@ -550,6 +579,13 @@ type recordingSpan struct {
 	ended  int
 	errs   []error
 	status codes.Code
+	attrs  []string
+}
+
+func (s *recordingSpan) SetAttributes(kv ...attribute.KeyValue) {
+	for _, a := range kv {
+		s.attrs = append(s.attrs, string(a.Key)+"="+a.Value.String())
+	}
 }
 
 func (s *recordingSpan) End(...trace.SpanEndOption) { s.ended++ }
@@ -702,5 +738,47 @@ func TestClient_SpanEndedOnEveryPath(t *testing.T) {
 			require.Equal(t, tc.expErrs, tracer.spans[0].errs)
 			require.Equal(t, tc.expStatus, tracer.spans[0].status)
 		})
+	}
+}
+
+// Variable values and mutation bodies must not reach span attributes. The
+// DEBUG log lines keep them, like the other clients, for local debugging.
+func TestClient_PayloadNotInSpan(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockLogger := NewMockLogger(ctrl)
+	mockMetrics := NewMockMetrics(ctrl)
+	mockDgraph := NewMockDgraphClient(ctrl)
+	tracer := &recordingTracer{}
+
+	client := New(Config{})
+	client.UseLogger(mockLogger)
+	client.UseMetrics(mockMetrics)
+	client.UseTracer(tracer)
+	client.client = mockDgraph
+
+	mockLogger.EXPECT().Debug(gomock.Any()).AnyTimes()
+	mockMetrics.EXPECT().RecordHistogram(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+
+	vars := map[string]string{"$email": "jane@example.com"}
+	mockTxn := NewMockTxn(ctrl)
+	mockDgraph.EXPECT().NewTxn().Return(mockTxn).Times(2)
+	mockTxn.EXPECT().QueryWithVars(gomock.Any(), "q", vars).Return(&api.Response{}, nil)
+
+	mutation := &api.Mutation{CommitNow: true, SetJson: []byte(`{"email":"jane@example.com"}`)}
+	mockTxn.EXPECT().Mutate(gomock.Any(), mutation).Return(&api.Response{}, nil)
+	mockTxn.EXPECT().Discard(gomock.Any()).Return(nil)
+
+	_, err := client.QueryWithVars(context.Background(), "q", vars)
+	require.NoError(t, err)
+
+	_, err = client.Mutate(context.Background(), mutation)
+	require.NoError(t, err)
+
+	require.Len(t, tracer.spans, 2)
+
+	for _, span := range tracer.spans {
+		for _, attr := range span.attrs {
+			require.NotContains(t, attr, "jane@example.com")
+		}
 	}
 }

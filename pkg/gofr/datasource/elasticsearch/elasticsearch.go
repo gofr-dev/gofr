@@ -369,12 +369,6 @@ func (c *Client) sendOperationStats(start time.Time, operation string, indices [
 			attribute.Int64("elasticsearch.duration", duration),
 		)
 
-		if request != nil {
-			if b, err := json.Marshal(request); err == nil {
-				span.SetAttributes(attribute.String("elasticsearch.query", clean(string(b))))
-			}
-		}
-
 		if opErr != nil {
 			span.RecordError(opErr)
 			span.SetStatus(codes.Error, opErr.Error())

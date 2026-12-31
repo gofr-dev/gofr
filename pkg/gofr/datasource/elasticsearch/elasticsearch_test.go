@@ -15,6 +15,7 @@ import (
 	"github.com/elastic/go-elasticsearch/v8"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
@@ -1155,4 +1156,93 @@ func setupRecordingTest(t *testing.T) (*Client, *mockTransport, *spanRecorder) {
 	mockLogger.EXPECT().Debug(gomock.Any()).Times(1)
 
 	return client, transport, recorder
+}
+
+type payloadLogger struct{}
+
+func (payloadLogger) Debug(...any)                 {}
+func (payloadLogger) Debugf(string, ...any)        {}
+func (payloadLogger) Log(...any)                   {}
+func (payloadLogger) Logf(string, ...any)          {}
+func (payloadLogger) Error(...any)                 {}
+func (payloadLogger) Errorf(string, ...any)        {}
+
+type payloadMetrics struct{}
+
+func (payloadMetrics) NewHistogram(string, string, ...float64)                     {}
+func (payloadMetrics) RecordHistogram(context.Context, string, float64, ...string) {}
+
+type payloadTracer struct {
+	noop.Tracer
+
+	spans []*payloadSpan
+}
+
+func (r *payloadTracer) Start(ctx context.Context, _ string, _ ...trace.SpanStartOption) (context.Context, trace.Span) {
+	s := &payloadSpan{Span: noop.Span{}}
+	r.spans = append(r.spans, s)
+
+	return trace.ContextWithSpan(ctx, s), s
+}
+
+type payloadSpan struct {
+	trace.Span
+
+	attrs []string
+}
+
+func (s *payloadSpan) SetAttributes(kv ...attribute.KeyValue) {
+	for _, a := range kv {
+		s.attrs = append(s.attrs, string(a.Key)+"="+a.Value.String())
+	}
+}
+
+func (s *payloadSpan) End(...trace.SpanEndOption) {}
+
+// Document bodies, update payloads, bulk operations and search queries must
+// not reach span attributes. The DEBUG log keeps the request payload, like
+// the other clients, for local debugging.
+func TestClient_PayloadNotInSpan(t *testing.T) {
+	transport := &mockTransport{}
+
+	es, err := elasticsearch.NewClient(elasticsearch.Config{
+		Transport:               transport,
+		DiscoverNodesOnStart:    false,
+		EnableMetrics:           false,
+		EnableCompatibilityMode: true,
+	})
+	require.NoError(t, err)
+
+	tracer := &payloadTracer{}
+
+	client := New(Config{})
+	client.client = es
+	client.UseLogger(payloadLogger{})
+	client.UseMetrics(payloadMetrics{})
+	client.UseTracer(tracer)
+
+	secret := "jane@example.com"
+
+	transport.response = createMockResponse(200, `{"result":"created"}`)
+	require.NoError(t, client.IndexDocument(t.Context(), "users", "1", map[string]any{"email": secret}))
+
+	transport.response = createMockResponse(200, `{"result":"updated"}`)
+	require.NoError(t, client.UpdateDocument(t.Context(), "users", "1", map[string]any{"email": secret}))
+
+	transport.response = createMockResponse(200, `{"errors":false,"items":[]}`)
+	_, err = client.Bulk(t.Context(), []map[string]any{{"index": map[string]any{"_index": "users"}}, {"email": secret}})
+	require.NoError(t, err)
+
+	transport.response = createMockResponse(200, `{"hits":{"hits":[]}}`)
+	_, err = client.Search(t.Context(), []string{"users"}, map[string]any{"query": map[string]any{"match": map[string]any{"email": secret}}})
+	require.NoError(t, err)
+
+	require.Len(t, tracer.spans, 4)
+
+	for _, span := range tracer.spans {
+		for _, attr := range span.attrs {
+			require.NotContains(t, attr, secret)
+		}
+	}
+
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -202,7 +203,7 @@ func (d *Client) QueryWithVars(ctx context.Context, query string, vars map[strin
 	}
 
 	if span != nil {
-		span.SetAttributes(attribute.String("dgraph.query.vars", fmt.Sprintf("%v", vars)))
+		span.SetAttributes(attribute.StringSlice("dgraph.query.var_names", varNames(vars)))
 	}
 
 	d.sendOperationStats(tracedCtx, query, "query-with-vars", span, ql, "dgraph_query_with_vars_duration")
@@ -244,7 +245,7 @@ func (d *Client) Mutate(ctx context.Context, mu any) (_ any, err error) {
 		Duration: duration,
 	}
 
-	d.sendOperationStats(tracedCtx, ql.URL, "mutate", span, ql, "dgraph_mutate_duration")
+	d.sendOperationStats(tracedCtx, mutationSummary(mutation), "mutate", span, ql, "dgraph_mutate_duration")
 
 	if err != nil {
 		d.logger.Error("dgraph mutation failed: ", err)
@@ -415,4 +416,24 @@ func mutationToString(mutation *api.Mutation) string {
 	}
 
 	return compacted.String()
+}
+
+// mutationSummary describes a mutation for the span without its body. The
+// payload is the document being written or deleted, so only sizes are kept.
+// The DEBUG log line keeps the full mutation, like the other clients.
+func mutationSummary(mutation *api.Mutation) string {
+	return fmt.Sprintf("mutation set_json_bytes=%d set_nquads_bytes=%d delete_json_bytes=%d del_nquads_bytes=%d",
+		len(mutation.SetJson), len(mutation.SetNquads), len(mutation.DeleteJson), len(mutation.DelNquads))
+}
+
+// varNames returns the sorted variable names, without their values, for the span.
+func varNames(vars map[string]string) []string {
+	names := make([]string, 0, len(vars))
+	for name := range vars {
+		names = append(names, name)
+	}
+
+	sort.Strings(names)
+
+	return names
 }
