@@ -111,6 +111,22 @@ func (l *localFileSystem) OpenFile(name string, flag int, perm os.FileMode) (Fil
 	return l.newFile(f, flag), nil
 }
 
+// MkdirAll creates the directory and missing parents with DefaultDirMode.
+func (l *localFileSystem) MkdirAll(name string, _ os.FileMode) error {
+	startTime := time.Now()
+
+	var err error
+	if name == "" {
+		err = errEmptyDirectoryName
+	} else {
+		err = os.MkdirAll(name, DefaultDirMode)
+	}
+
+	l.observe(OpMkdirAll, name, startTime, err, fmt.Sprintf("Created directory %q successfully", name))
+
+	return err
+}
+
 // RemoveAll removes dirPath and everything under it like os.RemoveAll, and returns nil
 // if dirPath does not exist. Like os.RemoveAll, it leaves the working directory as it
 // is, even when it removes it.
