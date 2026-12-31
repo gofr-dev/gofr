@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -350,16 +351,7 @@ func (c *Client) processQueryResults(query string, results []surrealdb.QueryResu
 func (c *Client) handleResultRecord(result any, resp *[]any) {
 	switch res := result.(type) {
 	case []any:
-		for _, record := range res {
-			extracted, err := c.extractRecord(record)
-			if err != nil {
-				// Not a record but a plain value, as in the result of SELECT VALUE.
-				*resp = append(*resp, c.convertValue(record))
-				continue
-			}
-
-			*resp = append(*resp, extracted)
-		}
+		c.handleResultList(res, resp)
 	case map[string]any:
 		// Handle single record returned as map directly (e.g., from type::thing() queries)
 		extracted, err := c.extractRecord(res)
@@ -378,6 +370,37 @@ func (c *Client) handleResultRecord(result any, resp *[]any) {
 		}
 	default:
 		*resp = append(*resp, result)
+	}
+}
+
+// handleResultList appends the entries of a list to the response. A list with at least one record gives only
+// its records. A list without any, as in the result of SELECT VALUE, gives its plain values.
+func (c *Client) handleResultList(list []any, resp *[]any) {
+	hasRecord := slices.ContainsFunc(list, isRecord)
+
+	for _, entry := range list {
+		if !hasRecord {
+			*resp = append(*resp, c.convertValue(entry))
+			continue
+		}
+
+		extracted, err := c.extractRecord(entry)
+		if err != nil {
+			c.logger.Errorf("failed to extract record: %v", err)
+			continue
+		}
+
+		*resp = append(*resp, extracted)
+	}
+}
+
+// isRecord reports whether a value has one of the types extractRecord accepts.
+func isRecord(value any) bool {
+	switch value.(type) {
+	case map[string]any, map[any]any:
+		return true
+	default:
+		return false
 	}
 }
 

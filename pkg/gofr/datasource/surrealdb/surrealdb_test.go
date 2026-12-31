@@ -1070,15 +1070,24 @@ func Test_processQueryResults(t *testing.T) {
 			expResult:  []any{map[string]any{"price": 9.99, "age": 30}},
 		},
 		{
-			desc:  "plain values in a list are kept, in order and with the number types of record fields",
-			query: "RETURN ['a', 30, 2.5, NULL, [1, 2], { id: '2' }]",
+			desc:  "non-map entries in a record list are skipped",
+			query: "SELECT * FROM users",
 			results: []surrealdb.QueryResult[any]{
-				{Status: statusOK, Result: []any{
-					"a", uint64(30), float32(2.5), nil, []any{uint64(1), uint64(2)}, map[string]any{"id": "2"},
-				}},
+				{Status: statusOK, Result: []any{"not-a-record", map[string]any{"id": "2"}}},
+			},
+			setupMocks: func(m *testMocks) {
+				m.logger.EXPECT().Errorf("failed to extract record: %v", errUnexpectedResult)
+			},
+			expResult: []any{map[string]any{"id": "2"}},
+		},
+		{
+			desc:  "plain values in a list without records are kept, in order and with the number types of record fields",
+			query: "RETURN ['a', 30, 2.5, NULL, [1, 2]]",
+			results: []surrealdb.QueryResult[any]{
+				{Status: statusOK, Result: []any{"a", uint64(30), float32(2.5), nil, []any{uint64(1), uint64(2)}}},
 			},
 			setupMocks: func(*testMocks) {},
-			expResult:  []any{"a", 30, 2.5, nil, []any{uint64(1), uint64(2)}, map[string]any{"id": "2"}},
+			expResult:  []any{"a", 30, 2.5, nil, []any{uint64(1), uint64(2)}},
 		},
 		{
 			desc:  "statement error fails a data query",
