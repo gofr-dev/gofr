@@ -378,6 +378,7 @@ func (c *Client) initializeClient() {
 
 	c.client = &http.Client{
 		Transport: transport,
+		Timeout:   c.config.Timeout,
 	}
 
 	if c.config.MaxPutPointsNum <= 0 {
@@ -392,3 +393,4 @@ func (c *Client) initializeClient() {
 		c.config.MaxContentLength = defaultMaxContentLength
 	}
 }
+

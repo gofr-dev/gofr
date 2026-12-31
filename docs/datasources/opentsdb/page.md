@@ -16,6 +16,10 @@ To connect to `OpenTSDB`, you need to provide the following environment variable
 - `MAXPUTPOINTSNUM`: Max number of data points that can be sent in a single `PUT` request.
 - `DETECTDELTANUM`: The number of data points that OpenTSDB looks at to spot unusual time gaps.
 
+The `Timeout` field on `opentsdb.Config` bounds every request. Leaving it at zero means no limit,
+so slow queries are not cut off. The version call made while connecting always has its own
+30 second deadline, so a server that accepts the connection but never answers cannot hang startup.
+
 ## Setup
 GoFr supports injecting OpenTSDB to facilitate interaction with OpenTSDB's REST APIs.
 Implementations adhering to the `OpenTSDB` interface can be registered with `app.AddOpenTSDB()`,

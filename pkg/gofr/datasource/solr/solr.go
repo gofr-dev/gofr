@@ -16,9 +16,19 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// connectTimeout bounds the health check Connect makes, so a server that
+// accepts the connection but never answers cannot block app startup forever.
+// It does not apply to other requests, so slow searches are not cut off.
+//
+//nolint:gochecknoglobals // tests shorten it to cover a silent server.
+var connectTimeout = 30 * time.Second
+
 type Config struct {
 	Host string
 	Port string
+
+	// Timeout bounds every request. Zero means no limit, as in http.Client.
+	Timeout time.Duration
 }
 
 type Client struct {
@@ -39,7 +49,7 @@ type Client struct {
 func New(conf Config) *Client {
 	s := &Client{}
 	s.url = "http://" + conf.Host + ":" + conf.Port + "/solr"
-	s.client = &http.Client{}
+	s.client = &http.Client{Timeout: conf.Timeout}
 
 	return s
 }
@@ -75,7 +85,10 @@ func (c *Client) Connect() {
 	}
 	c.metrics.NewHistogram("app_solr_stats", "Response time of Solr operations in microseconds.", solrBuckets...)
 
-	_, err := c.HealthCheck(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
+	defer cancel()
+
+	_, err := c.HealthCheck(ctx)
 	if err != nil {
 		c.logger.Errorf("error while connecting to Solr: %v", err)
 		return

@@ -61,6 +61,13 @@ const (
 //nolint:gochecknoglobals // this dialer is replaced with a mock connection for testing HealthCheck endpoint.
 var dialContext = (&net.Dialer{}).DialContext
 
+// connectTimeout bounds the version call Connect makes, so a server that
+// accepts the connection but never answers cannot block app startup forever.
+// It does not apply to other requests, so slow queries are not cut off.
+//
+//nolint:gochecknoglobals // tests shorten it to cover a silent server.
+var connectTimeout = 30 * time.Second
+
 // Client is the implementation of the OpenTSDBClient interface,
 // which includes context-aware functionality.
 type Client struct {
@@ -82,6 +89,9 @@ type Config struct {
 	// This value is optional, and if it is not set, client.defaultTransport, which
 	// enables tcp keepalive mode, will be used in the opentsdb client.
 	Transport *http.Transport
+
+	// Timeout bounds every request. Zero means no limit, as in http.Client.
+	Timeout time.Duration
 
 	// The maximal number of datapoints which will be inserted into the opentsdb
 	// via one calling of /api/put method.
@@ -176,6 +186,9 @@ func (c *Client) Connect() {
 	c.endpoint = fmt.Sprintf("http://%s", c.config.Host)
 
 	res := VersionResponse{}
+
+	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
 
 	err := c.version(ctx, &res)
 	if err != nil {
