@@ -58,7 +58,7 @@ GoFr allows us to customize the WebSocket upgrader with several options. We can 
 - `ReadBufferSize (WithReadBufferSize)`: Sets the size of the read buffer.
 - `WriteBufferSize (WithWriteBufferSize)`: Sets the size of the write buffer.
 - `Subprotocols (WithSubprotocols)`: Sets the supported sub-protocols.
-- `Error (WithError)`:  Sets a custom error handler.
+- `Error (WithError)`:  Sets the function that writes the error response for a failed upgrade. GoFr adds nothing to that response. If the upgrader (or this function) writes nothing, GoFr answers `400 Bad Request`.
 - `CheckOrigin (WithCheckOrigin)`: Sets a custom origin check function.
 - `Compression (WithCompression)`:  Enables compression.
 

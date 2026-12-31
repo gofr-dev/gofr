@@ -495,7 +495,13 @@ func (c *Client) HealthCheck(ctx context.Context) (any, error) {
 }
 
 func (c *Client) StartSession() (any, error) {
-	_, done := c.instrumentQuery(context.Background(), "", "startSession", nil, nil, nil)
+	return c.StartSessionContext(context.Background())
+}
+
+// StartSessionContext attaches session creation to the caller's trace. The driver
+// creates the session locally. Pass a context separately to each operation.
+func (c *Client) StartSessionContext(ctx context.Context) (any, error) {
+	_, done := c.instrumentQuery(ctx, "", "startSession", nil, nil, nil)
 	defer done()
 
 	db, err := c.db()

@@ -58,6 +58,12 @@ Import the gofr's external driver for MongoDB:
 go get gofr.dev/pkg/gofr/datasource/mongo@latest
 ```
 
+### Trace session creation
+
+When you have the client returned by `mongo.New`, call `db.StartSessionContext(ctx)` with the handler's `*gofr.Context` to include session creation in the request trace. The driver creates the session locally. Pass the context to each subsequent database operation as well.
+
+The existing `StartSession()` method still works without a caller context. Custom implementations of the MongoDB interface can keep their existing methods.
+
 ### Example
 ```go
 package main

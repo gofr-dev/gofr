@@ -3,10 +3,18 @@ package dbresolver
 import (
 	"math"
 	"time"
+
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Option is a function type for configuring the resolver.
 type Option func(*Resolver)
+
+func withTracer(tracer trace.Tracer) Option {
+	return func(r *Resolver) {
+		r.tracer = tracer
+	}
+}
 
 // WithStrategy sets the strategy for the resolver.
 func WithStrategy(strategy Strategy) Option {

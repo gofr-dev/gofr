@@ -138,6 +138,7 @@ func (p *ResolverProvider) Connect() {
 		logger,
 		metrics,
 		WithStrategy(strategy),
+		withTracer(p.tracer),
 		WithFallback(p.cfg.ReadFallback),
 		WithPrimaryRoutes(primaryRoutesMap),
 		WithCircuitBreaker(p.cfg.MaxFailures, p.cfg.TimeoutSec),

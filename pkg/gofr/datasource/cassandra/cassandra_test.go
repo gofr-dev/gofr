@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/gocql/gocql"
 	"github.com/stretchr/testify/assert"
@@ -37,6 +38,9 @@ func initTest(t *testing.T) (*Client, *mockDependencies) {
 	mockSession := NewMocksession(ctrl)
 	mockQuery := NewMockquery(ctrl)
 	mockBatch := NewMockbatch(ctrl)
+
+	mockQuery.EXPECT().withContext(gomock.Any()).Return(mockQuery).AnyTimes()
+	mockBatch.EXPECT().withContext(gomock.Any()).Return(mockBatch).AnyTimes()
 	mockIter := NewMockiterator(ctrl)
 
 	config := Config{
@@ -197,6 +201,69 @@ func Test_Query(t *testing.T) {
 	}
 }
 
+func TestExecWithCtxForwardsCancellation(t *testing.T) {
+	client, mocks := initTest(t)
+	client.tracer = nil
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	mocks.mockSession.EXPECT().query("INSERT").Return(mocks.mockQuery)
+	mocks.mockQuery.EXPECT().execWithCtx(gomock.Any()).DoAndReturn(func(driverCtx context.Context) error {
+		return driverCtx.Err()
+	})
+
+	require.ErrorIs(t, client.ExecWithCtx(ctx, "INSERT"), context.Canceled)
+}
+
+func TestQueryAndBatchForwardDeadline(t *testing.T) {
+	client, mocks := initTest(t)
+	deadline := time.Now().Add(time.Minute)
+
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
+
+	hasDeadline := gomock.Cond(func(driverCtx context.Context) bool {
+		got, ok := driverCtx.Deadline()
+
+		return ok && got.Equal(deadline)
+	})
+
+	q := NewMockquery(mocks.ctrl)
+	mocks.mockSession.EXPECT().query("SELECT").Return(q)
+	q.EXPECT().withContext(hasDeadline).Return(mocks.mockQuery)
+	mocks.mockQuery.EXPECT().iter().Return(mocks.mockIter)
+	mocks.mockIter.EXPECT().numRows().Return(0)
+	mocks.mockIter.EXPECT().close().Return(nil)
+
+	var rows []int
+
+	require.NoError(t, client.QueryWithCtx(ctx, &rows, "SELECT"))
+
+	b := NewMockbatch(mocks.ctrl)
+	client.cassandra.batches[mockBatchName] = b
+	b.EXPECT().withContext(hasDeadline).Return(mocks.mockBatch)
+	mocks.mockSession.EXPECT().executeBatch(mocks.mockBatch).Return(nil)
+
+	require.NoError(t, client.ExecuteBatchWithCtx(ctx, mockBatchName))
+}
+
+func TestQueryAndBatchContexts(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+
+	q := &cassandraQuery{query: &gocql.Query{}}
+	b := &cassandraBatch{batch: &gocql.Batch{}}
+	boundQuery := q.withContext(ctx).(*cassandraQuery)
+	boundBatch := b.withContext(ctx)
+
+	require.Same(t, ctx, boundQuery.query.Context())
+	require.Same(t, ctx, boundBatch.getBatch().Context())
+	cancel()
+	require.NoError(t, q.query.Context().Err())
+	require.NoError(t, b.getBatch().Context().Err())
+}
+
 func Test_Exec(t *testing.T) {
 	const query = "INSERT INTO users (id, name) VALUES(1, 'Test')"
 
@@ -209,11 +276,11 @@ func Test_Exec(t *testing.T) {
 	}{
 		{"success case", func() {
 			mockDeps.mockSession.EXPECT().query(query).Return(mockDeps.mockQuery).Times(1)
-			mockDeps.mockQuery.EXPECT().exec().Return(nil).Times(1)
+			mockDeps.mockQuery.EXPECT().execWithCtx(gomock.Any()).Return(nil).Times(1)
 		}, nil},
 		{"failure case", func() {
 			mockDeps.mockSession.EXPECT().query(query).Return(mockDeps.mockQuery).Times(1)
-			mockDeps.mockQuery.EXPECT().exec().Return(errMock).Times(1)
+			mockDeps.mockQuery.EXPECT().execWithCtx(gomock.Any()).Return(errMock).Times(1)
 		}, errMock},
 	}
 
@@ -297,7 +364,7 @@ func Test_ExecForwardsBindValues(t *testing.T) {
 			client, mockDeps := initTest(t)
 
 			mockDeps.mockSession.EXPECT().query(stmt, tc.values...).Return(mockDeps.mockQuery)
-			mockDeps.mockQuery.EXPECT().exec().Return(nil)
+			mockDeps.mockQuery.EXPECT().execWithCtx(gomock.Any()).Return(nil)
 
 			require.NoError(t, client.Exec(stmt, tc.values...))
 		})
