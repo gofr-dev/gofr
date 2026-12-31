@@ -29,11 +29,6 @@ const (
 	defaultDialTime   = 5 * time.Second  // Default time for establishing TCP connections.
 	connectionTimeout = 30 * time.Second // Timeout for keeping connections alive.
 
-	// defaultRequestTimeout bounds a request when Config.Timeout is not set,
-	// so a server that accepts the connection but never answers cannot block
-	// Connect (and with it app startup) forever.
-	defaultRequestTimeout = 30 * time.Second
-
 	// API paths for OpenTSDB endpoints.
 	putPath        = "/api/put"
 	aggregatorPath = "/api/aggregators"
@@ -67,6 +62,13 @@ const (
 //nolint:gochecknoglobals // this dialer is replaced with a mock connection for testing HealthCheck endpoint.
 var dialContext = (&net.Dialer{}).DialContext
 
+// connectTimeout bounds the version call Connect makes, so a server that
+// accepts the connection but never answers cannot block app startup forever.
+// It does not apply to other requests, so slow queries are not cut off.
+//
+//nolint:gochecknoglobals // tests shorten it to cover a silent server.
+var connectTimeout = 30 * time.Second
+
 // Client is the implementation of the OpenTSDBClient interface,
 // which includes context-aware functionality.
 type Client struct {
@@ -89,8 +91,7 @@ type Config struct {
 	// enables tcp keepalive mode, will be used in the opentsdb client.
 	Transport *http.Transport
 
-	// Timeout bounds every request, including the version call in Connect.
-	// Zero uses the default of 30 seconds. A negative value disables it.
+	// Timeout bounds every request. Zero means no limit, as in http.Client.
 	Timeout time.Duration
 
 	// The maximal number of datapoints which will be inserted into the opentsdb
@@ -185,7 +186,10 @@ func (c *Client) Connect() {
 
 	res := VersionResponse{}
 
-	err := c.version(context.Background(), &res)
+	ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
+	defer cancel()
+
+	err := c.version(ctx, &res)
 	if err != nil {
 		c.logger.Errorf("error while connecting to OpenTSDB: %v", err)
 		return

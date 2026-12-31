@@ -1,8 +1,11 @@
 package opentsdb
 
 import (
+	"context"
 	"math"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -220,9 +223,8 @@ func TestInitializeClientRequestTimeout(t *testing.T) {
 		timeout time.Duration
 		exp     time.Duration
 	}{
-		{desc: "zero uses default", timeout: 0, exp: defaultRequestTimeout},
+		{desc: "zero means no limit", timeout: 0, exp: 0},
 		{desc: "custom timeout is kept", timeout: 2 * time.Second, exp: 2 * time.Second},
-		{desc: "negative disables", timeout: -1, exp: 0},
 	}
 
 	for _, tc := range tests {
@@ -237,4 +239,65 @@ func TestInitializeClientRequestTimeout(t *testing.T) {
 			assert.Equal(t, tc.exp, httpClient.Timeout)
 		})
 	}
+}
+
+func TestConnectReturnsAgainstSilentServer(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done() // accept, never answer
+	}))
+	defer ts.Close()
+	defer ts.CloseClientConnections()
+
+	old := connectTimeout
+	connectTimeout = 50 * time.Millisecond
+
+	t.Cleanup(func() { connectTimeout = old })
+
+	mockLogger := NewMockLogger(gomock.NewController(t))
+
+	mockLogger.EXPECT().Debugf("connecting to OpenTSDB at host %s", gomock.Any())
+	mockLogger.EXPECT().Debug(gomock.Any())
+	mockLogger.EXPECT().Errorf("error while connecting to OpenTSDB: %v", gomock.Any())
+
+	// Timeout is not set, so only the Connect deadline can return here.
+	client := New(Config{Host: strings.TrimPrefix(ts.URL, "http://")})
+	client.UseLogger(mockLogger)
+
+	start := time.Now()
+	client.Connect()
+
+	assert.Less(t, time.Since(start), 5*time.Second)
+}
+
+func TestSlowQueryTimeout(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer ts.Close()
+
+	host := strings.TrimPrefix(ts.URL, "http://")
+
+	mockLogger := NewMockLogger(gomock.NewController(t))
+
+	mockLogger.EXPECT().Debug(gomock.Any()).Times(2)
+	mockLogger.EXPECT().Log("aggregators fetched successfully")
+
+	slow := New(Config{Host: host})
+	slow.UseLogger(mockLogger)
+	slow.initializeClient()
+	slow.endpoint = ts.URL
+
+	var resp AggregatorsResponse
+
+	require.NoError(t, slow.GetAggregators(context.Background(), &resp),
+		"slow query is not cut off when Timeout is not set")
+
+	limited := New(Config{Host: host, Timeout: 50 * time.Millisecond})
+	limited.UseLogger(mockLogger)
+	limited.initializeClient()
+	limited.endpoint = ts.URL
+
+	require.Error(t, limited.GetAggregators(context.Background(), &resp),
+		"slow query is cut off when Timeout is set")
 }

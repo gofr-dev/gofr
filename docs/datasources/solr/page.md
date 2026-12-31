@@ -13,6 +13,10 @@ To connect to `Solr` DB, you need to provide the following environment variables
 - `HOST`: The hostname or IP address of your Solr DB server.
 - `PORT`: The port number.
 
+The `Timeout` field on `solr.Config` bounds every request. Leaving it at zero means no limit,
+so slow searches are not cut off. The health check made while connecting always has its own
+30 second deadline, so a server that accepts the connection but never answers cannot hang startup.
+
 ## Setup
 GoFr supports injecting Solr database that supports the following interface. Any driver that implements the interface can be added
 using `app.AddSolr()` method, and user's can use Solr DB across application with `gofr.Context`.

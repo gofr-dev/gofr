@@ -550,12 +550,11 @@ func Test_SpanEndedForEveryOperation(t *testing.T) {
 }
 
 func Test_RequestTimeout(t *testing.T) {
-	assert.Equal(t, defaultRequestTimeout, New(Config{}).client.Timeout)
+	assert.Zero(t, New(Config{}).client.Timeout, "zero means no limit")
 	assert.Equal(t, 2*time.Second, New(Config{Timeout: 2 * time.Second}).client.Timeout)
-	assert.Zero(t, New(Config{Timeout: -1}).client.Timeout)
 }
 
-func Test_HealthCheckTimesOutOnSilentServer(t *testing.T) {
+func Test_ConnectReturnsAgainstSilentServer(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done() // accept, never answer
 	}))
@@ -564,19 +563,59 @@ func Test_HealthCheckTimesOutOnSilentServer(t *testing.T) {
 
 	addr := strings.Split(ts.Listener.Addr().String(), ":")
 
+	old := connectTimeout
+	connectTimeout = 50 * time.Millisecond
+
+	t.Cleanup(func() { connectTimeout = old })
+
 	ctrl := gomock.NewController(t)
 	mockLogger := NewMockLogger(ctrl)
 	mockMetrics := NewMockMetrics(ctrl)
-	mockLogger.EXPECT().Debug(gomock.Any())
-	mockMetrics.EXPECT().RecordHistogram(gomock.Any(), "app_solr_stats", gomock.Any(), "type", gomock.Any())
 
-	client := New(Config{Host: addr[0], Port: addr[1], Timeout: 50 * time.Millisecond})
+	mockLogger.EXPECT().Debugf("connecting to Solr at %v", gomock.Any())
+	mockLogger.EXPECT().Debug(gomock.Any())
+	mockLogger.EXPECT().Errorf("error while connecting to Solr: %v", gomock.Any())
+	mockMetrics.EXPECT().NewHistogram("app_solr_stats", gomock.Any(), gomock.Any())
+	mockMetrics.EXPECT().RecordHistogram(gomock.Any(), "app_solr_stats", gomock.Any(), "type", "HealthCheck")
+
+	// Timeout is not set, so only the Connect deadline can return here.
+	client := New(Config{Host: addr[0], Port: addr[1]})
 	client.logger = mockLogger
 	client.metrics = mockMetrics
 
 	start := time.Now()
-	_, err := client.HealthCheck(context.Background())
+	client.Connect()
 
-	require.Error(t, err)
 	assert.Less(t, time.Since(start), 5*time.Second)
+}
+
+func Test_SlowSearchTimeout(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer ts.Close()
+
+	addr := strings.Split(ts.Listener.Addr().String(), ":")
+
+	ctrl := gomock.NewController(t)
+	mockLogger := NewMockLogger(ctrl)
+	mockMetrics := NewMockMetrics(ctrl)
+
+	mockLogger.EXPECT().Debug(gomock.Any()).Times(2)
+	mockMetrics.EXPECT().RecordHistogram(gomock.Any(), "app_solr_stats", gomock.Any(), "type", "Search").Times(2)
+
+	slow := New(Config{Host: addr[0], Port: addr[1]})
+	slow.logger = mockLogger
+	slow.metrics = mockMetrics
+
+	_, err := slow.Search(context.Background(), "test", nil)
+	require.NoError(t, err, "slow search is not cut off when Timeout is not set")
+
+	limited := New(Config{Host: addr[0], Port: addr[1], Timeout: 50 * time.Millisecond})
+	limited.logger = mockLogger
+	limited.metrics = mockMetrics
+
+	_, err = limited.Search(context.Background(), "test", nil)
+	require.Error(t, err, "slow search is cut off when Timeout is set")
 }

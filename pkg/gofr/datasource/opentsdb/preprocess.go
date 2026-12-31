@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"strings"
-	"time"
 )
 
 var errInvalidDataPoint = errors.New("invalid data points")
@@ -379,7 +378,7 @@ func (c *Client) initializeClient() {
 
 	c.client = &http.Client{
 		Transport: transport,
-		Timeout:   requestTimeout(c.config.Timeout),
+		Timeout:   c.config.Timeout,
 	}
 
 	if c.config.MaxPutPointsNum <= 0 {
@@ -395,14 +394,3 @@ func (c *Client) initializeClient() {
 	}
 }
 
-// requestTimeout resolves Config.Timeout to the http.Client timeout.
-func requestTimeout(timeout time.Duration) time.Duration {
-	switch {
-	case timeout < 0:
-		return 0
-	case timeout == 0:
-		return defaultRequestTimeout
-	default:
-		return timeout
-	}
-}
