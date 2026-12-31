@@ -22,6 +22,7 @@ import (
 	"gofr.dev/pkg/gofr/config"
 	"gofr.dev/pkg/gofr/container"
 	gofrHTTP "gofr.dev/pkg/gofr/http"
+	"gofr.dev/pkg/gofr/http/response"
 	"gofr.dev/pkg/gofr/testutil"
 )
 
@@ -897,4 +898,108 @@ func TestRun_CanceledStartupExitsZero(t *testing.T) {
 	})
 
 	assert.False(t, exited, "a startup canceled by signal is a clean stop, not a failure")
+}
+
+func TestRouterTools_Call_NonJSONBodyIsText(t *testing.T) {
+	app, rt := testRouterTools(t)
+	app.GET("/report", func(*Context) (any, error) {
+		return response.File{Content: []byte("a,b\n1,2\n"), ContentType: "text/csv"}, nil
+	})
+
+	res, err := rt.Call(t.Context(), "get_report", nil)
+	require.NoError(t, err)
+
+	assert.Equal(t, "a,b\n1,2\n", res.Value())
+
+	_, err = res.JSON()
+	require.NoError(t, err)
+}
+
+func TestRouterTools_Call_OversizeResultFails(t *testing.T) {
+	app, rt := testRouterTools(t)
+	app.GET("/big", func(*Context) (any, error) {
+		return response.File{Content: []byte(strings.Repeat("x", 5<<20)), ContentType: "text/plain"}, nil
+	})
+
+	_, err := rt.Call(t.Context(), "get_big", nil)
+
+	require.ErrorIs(t, err, errToolResultTooLarge)
+	assert.Contains(t, err.Error(), "4 MiB")
+}
+
+func TestRouterTools_Call_BinaryResultFails(t *testing.T) {
+	app, rt := testRouterTools(t)
+	app.GET("/img", func(*Context) (any, error) {
+		return response.File{Content: []byte{0x89, 'P', 'N', 'G', 0xff, 0xfe}, ContentType: "image/png"}, nil
+	})
+
+	_, err := rt.Call(t.Context(), "get_img", nil)
+
+	require.ErrorIs(t, err, errToolResultNotText)
+}
+
+func TestRouterTools_Call_ResultAtCapSucceeds(t *testing.T) {
+	app, rt := testRouterTools(t)
+	app.GET("/cap", func(*Context) (any, error) {
+		return response.File{Content: []byte(strings.Repeat("x", maxToolResponseBytes)), ContentType: "text/plain"}, nil
+	})
+
+	res, err := rt.Call(t.Context(), "get_cap", nil)
+	require.NoError(t, err)
+
+	text, ok := res.Value().(string)
+	require.True(t, ok)
+	assert.Len(t, text, maxToolResponseBytes)
+}
+
+func TestRouterTools_Call_TextNotUTF8NamesTheEncoding(t *testing.T) {
+	app, rt := testRouterTools(t)
+	app.GET("/latin", func(*Context) (any, error) {
+		return response.File{Content: []byte("name\ncaf\xe9\n"), ContentType: "text/csv"}, nil
+	})
+
+	_, err := rt.Call(t.Context(), "get_latin", nil)
+
+	require.ErrorIs(t, err, errToolResultNotText)
+	assert.Contains(t, err.Error(), "UTF-8")
+}
+
+func TestRouterTools_Call_EmptyBody(t *testing.T) {
+	app, rt := testRouterTools(t)
+	app.GET("/empty", func(*Context) (any, error) {
+		return response.File{ContentType: "text/plain"}, nil
+	})
+
+	res, err := rt.Call(t.Context(), "get_empty", nil)
+
+	require.NoError(t, err)
+	assert.Nil(t, res.Value())
+}
+
+func TestRouterTools_Call_JSONWithoutJSONContentType(t *testing.T) {
+	app, rt := testRouterTools(t)
+	app.GET("/raw", func(*Context) (any, error) {
+		return response.File{Content: []byte(`{"a":1}`), ContentType: "text/plain"}, nil
+	})
+
+	res, err := rt.Call(t.Context(), "get_raw", nil)
+
+	require.NoError(t, err)
+
+	raw, ok := res.Value().(json.RawMessage)
+	require.True(t, ok, "a JSON body must stay JSON, not become a string")
+	assert.JSONEq(t, `{"a":1}`, string(raw))
+}
+
+func TestIsJSONContentType(t *testing.T) {
+	for contentType, want := range map[string]bool{
+		"application/json":                true,
+		"Application/JSON; charset=utf-8": true,
+		"application/problem+json":        true,
+		"text/csv":                        false,
+		"application/jsonp":               false,
+		"":                                false,
+	} {
+		assert.Equal(t, want, isJSONContentType(contentType), contentType)
+	}
 }
