@@ -355,7 +355,7 @@ func (d *Client) NewReadOnlyTxn() any {
 // HealthCheck performs a basic health check by pinging the Dgraph server.
 func (d *Client) HealthCheck(ctx context.Context) (any, error) {
 	healthResponse, err := d.client.NewTxn().Query(ctx, `{
-        health(func: has(dgraph.type)) {
+        health(func: has(dgraph.type), first: 1) {
             status
         }
     }`)

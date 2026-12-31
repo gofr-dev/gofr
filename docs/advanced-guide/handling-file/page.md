@@ -384,33 +384,19 @@ err := ctx.File.MkdirAll("my_dir/sub_dir", os.ModePerm)
 
 ### Get current Directory
 
+`Getwd` returns `local` on the local store, the bucket name with a leading `/` on S3, the server address on FTP, and the working directory on SFTP.
+
 ```go
-currentDir, err := ctx.File.Getwd()
+location, err := ctx.File.Getwd()
 ```
 
 ### Change current Directory
 
-To switch to parent directory
+`ChDir(dirname string) error` always returns an error. Pass full paths to the other methods instead.
 
 ```go
-currentDir, err := ctx.File.Chdir("..")
+err := ctx.File.ChDir("sub_dir") // always returns an error
 ```
-
-To switch to another directory in same parent directory
-
-```go
-currentDir, err := ctx.File.Chdir("../my_dir2")
-```
-
-To switch to a subfolder of the current directory
-
-```go
-currentDir, err := ctx.File.Chdir("sub_dir")
-```
-
-> Note: This method attempts to change the directory, but S3's flat structure and fixed bucket
-> make this operation inapplicable. Similarly, GCS uses a flat structure where directories are simulated through object prefixes.
-> Azure File Storage supports directory operations natively, so `Chdir` works as expected.
 
 ### Read a Directory
 
