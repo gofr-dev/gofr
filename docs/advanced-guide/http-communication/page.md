@@ -214,12 +214,6 @@ if err != nil {
 	a.Logger().Fatalf("invalid API key config: %v", err)
 }
 
-// The password must be base64 encoded: "cGFzc3dvcmQ=" is "password".
-basicAuth, err := service.NewBasicAuthConfig("username", "cGFzc3dvcmQ=")
-if err != nil {
-	a.Logger().Fatalf("invalid basic auth config: %v", err)
-}
-
 oauth, err := service.NewOAuthConfig("clientID", "clientSecret",
 	"https://tokenurl.com", nil, nil, 0)
 if err != nil {
@@ -236,7 +230,6 @@ a.AddHTTPService("cat-facts", "https://catfact.ninja",
 
 	// Other options can follow in any order
 	apiKey,
-	basicAuth,
 
 	&service.CircuitBreakerConfig{
 		Threshold: 4,
@@ -248,6 +241,7 @@ a.AddHTTPService("cat-facts", "https://catfact.ninja",
 	&service.HealthConfig{
 		HealthEndpoint: "breeds",
 	},
+	// OAuth and basic auth both set the Authorization header, so they can't be combined on one service.
 	oauth,
 
 	&service.RetryConfig{
