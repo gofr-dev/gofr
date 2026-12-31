@@ -1,10 +1,13 @@
 package gofr
 
 import (
+	"bytes"
 	stdsql "database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 
 	"gofr.dev/pkg/gofr/datasource/sql"
 	gofrHTTP "gofr.dev/pkg/gofr/http"
@@ -305,6 +308,11 @@ func (e *entity) Update(c *Context) (any, error) {
 		fieldValues = append(fieldValues, reflect.ValueOf(newEntity).Elem().Field(i).Interface())
 	}
 
+	err = e.validateNotNullPresent(c)
+	if err != nil {
+		return nil, err
+	}
+
 	stmt := sql.UpdateByQuery(c.SQL.Dialect(), e.tableName, fieldNames[1:], e.primaryKey)
 
 	result, err := c.SQL.ExecContext(c, stmt, append(fieldValues[1:], id)...)
@@ -339,6 +347,47 @@ func (e *entity) Update(c *Context) (any, error) {
 	}
 
 	return fmt.Sprintf("%s successfully updated with id: %s", e.name, id), nil
+}
+
+// validateNotNullPresent rejects a PUT body that leaves out, or sends null for, a not_null field.
+// Only presence is checked: a value the client sent on purpose, such as 0, "" or false, is valid
+// for a NOT NULL column and is written as is. The primary key comes from the path, so it is skipped.
+func (e *entity) validateNotNullPresent(c *Context) error {
+	var sent map[string]json.RawMessage
+
+	// Bodies that are not JSON objects cannot be inspected for presence, so they are not checked here.
+	if err := c.Bind(&sent); err != nil {
+		return nil //nolint:nilerr // the body already bound to the entity; only the presence check is skipped
+	}
+
+	// Keys that differ only in case collapse to one name. The field counts as sent when any of
+	// them is non-null, so the result does not depend on Go's map iteration order.
+	keys := make(map[string]bool, len(sent))
+
+	for k, v := range sent {
+		lk := strings.ToLower(k)
+		keys[lk] = keys[lk] || string(bytes.TrimSpace(v)) != "null"
+	}
+
+	for i := 1; i < e.entityType.NumField(); i++ {
+		field := e.entityType.Field(i)
+		fieldName := toSnakeCase(field.Name)
+
+		if !e.constraints[fieldName].NotNull || e.constraints[fieldName].AutoIncrement {
+			continue
+		}
+
+		key := field.Name
+		if name, _, _ := strings.Cut(field.Tag.Get("json"), ","); name != "" && name != "-" {
+			key = name
+		}
+
+		if !keys[strings.ToLower(key)] {
+			return fmt.Errorf("%w: %s", errFieldCannotBeNull, fieldName)
+		}
+	}
+
+	return nil
 }
 
 func (e *entity) Delete(c *Context) (any, error) {
