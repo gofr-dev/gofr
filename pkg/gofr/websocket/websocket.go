@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"gofr.dev/pkg/gofr/internal/wsrequest"
 )
 
 // WSKey defines the key type for WSConnectionKey.
@@ -21,8 +23,20 @@ const WSConnectionKey WSKey = "ws-connection-key"
 type Connection struct {
 	*websocket.Conn
 
+	// request keeps the HTTP request that performed the WebSocket upgrade. It is
+	// set by the WebSocket route before the handler runs so request metadata is
+	// still available after Context.Request is replaced with this connection.
+	request wsrequest.Request
+
 	// Mutex to prevent race conditions on write operations
 	writeMutex sync.Mutex
+}
+
+//nolint:gochecknoinits // Register the internal hook without exporting a setter on Connection.
+func init() {
+	wsrequest.Set = func(conn any, req wsrequest.Request) {
+		conn.(*Connection).request = req
+	}
 }
 
 // ErrorConnection is the connection error that occurs when websocket connection cannot be established.
@@ -70,16 +84,28 @@ func NewWSUpgrader(opts ...Options) *WSUpgrader {
 	}
 }
 
-func (*Connection) Context() context.Context {
-	return context.TODO() // Implement proper context handling if needed
+func (w *Connection) Context() context.Context {
+	if w.request != nil {
+		return w.request.Context()
+	}
+
+	return context.TODO()
 }
 
-func (*Connection) Param(_ string) string {
-	return "" // Not applicable for WebSocket, can be implemented if needed
+func (w *Connection) Param(key string) string {
+	if w.request != nil {
+		return w.request.Param(key)
+	}
+
+	return ""
 }
 
-func (*Connection) PathParam(_ string) string {
-	return "" // Not applicable for WebSocket, can be implemented if needed
+func (w *Connection) PathParam(key string) string {
+	if w.request != nil {
+		return w.request.PathParam(key)
+	}
+
+	return ""
 }
 
 func (w *Connection) Bind(v any) error {
@@ -125,8 +151,12 @@ func (w *Connection) SetWriteDeadline(t time.Time) error {
 	return w.Conn.SetWriteDeadline(t)
 }
 
-func (*Connection) HostName() string {
-	return "" // Not applicable for WebSocket, can be implemented if needed
+func (w *Connection) HostName() string {
+	if w.request != nil {
+		return w.request.HostName()
+	}
+
+	return ""
 }
 
 // Manager is a websocket manager that handles the upgrader and manages all
@@ -211,6 +241,10 @@ func (ws *Manager) CloseConnection(connID string) {
 	}
 }
 
-func (*Connection) Params(string) []string {
+func (w *Connection) Params(key string) []string {
+	if w.request != nil {
+		return w.request.Params(key)
+	}
+
 	return nil
 }

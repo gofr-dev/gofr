@@ -14,6 +14,8 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"gofr.dev/pkg/gofr/internal/wsrequest"
 )
 
 func TestMain(m *testing.M) {
@@ -986,9 +988,9 @@ func TestManager_EdgeCases(t *testing.T) {
 	})
 }
 
-// TestConnection_UnimplementedMethods tests unimplemented methods.
-// These methods are intentionally unimplemented for WebSocket connections.
-func TestConnection_UnimplementedMethods(t *testing.T) {
+// TestConnection_DefaultRequestMethods keeps outbound connections, which have
+// no originating HTTP request, safe to query.
+func TestConnection_DefaultRequestMethods(t *testing.T) {
 	conn := &Connection{}
 
 	// Test Param method - should return empty string
@@ -1007,6 +1009,42 @@ func TestConnection_UnimplementedMethods(t *testing.T) {
 	// Test Params method - should return nil
 	params := conn.Params("test")
 	assert.Nil(t, params)
+}
+
+type requestMetadata struct {
+	ctx    context.Context
+	param  string
+	path   string
+	host   string
+	params []string
+}
+
+type requestMetadataKey struct{}
+
+func (r *requestMetadata) Context() context.Context { return r.ctx }
+func (r *requestMetadata) Param(string) string      { return r.param }
+func (r *requestMetadata) PathParam(string) string  { return r.path }
+func (r *requestMetadata) HostName() string         { return r.host }
+func (r *requestMetadata) Params(string) []string   { return r.params }
+
+func TestConnection_RequestMetadataDelegatesToUpgradeRequest(t *testing.T) {
+	ctx := context.WithValue(t.Context(), requestMetadataKey{}, "request-context")
+	params := []string{"one", "two"}
+
+	conn := &Connection{}
+	wsrequest.Set(conn, &requestMetadata{
+		ctx:    ctx,
+		param:  "query-value",
+		path:   "room-value",
+		host:   "https://example.test",
+		params: params,
+	})
+
+	assert.Same(t, ctx, conn.Context())
+	assert.Equal(t, "query-value", conn.Param("query"))
+	assert.Equal(t, "room-value", conn.PathParam("room"))
+	assert.Equal(t, "https://example.test", conn.HostName())
+	assert.Equal(t, params, conn.Params("tag"))
 }
 
 // TestConnection_ConcurrentWriteMessage tests concurrent WriteMessage calls.

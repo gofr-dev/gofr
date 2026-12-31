@@ -14,6 +14,7 @@ import (
 	gWebsocket "github.com/gorilla/websocket"
 
 	"gofr.dev/pkg/gofr/config"
+	"gofr.dev/pkg/gofr/internal/wsrequest"
 	"gofr.dev/pkg/gofr/logging"
 	"gofr.dev/pkg/gofr/websocket"
 )
@@ -88,6 +89,7 @@ func (a *App) WebSocket(route string, handler Handler) {
 			return nil, websocket.ErrorConnection
 		}
 
+		wsrequest.Set(conn, ctx.Request)
 		ctx.Request = conn
 
 		a.applyWebSocketReadLimit(conn.Conn)
