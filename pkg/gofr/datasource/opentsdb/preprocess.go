@@ -161,21 +161,16 @@ type PutResponse struct {
 	Errors  []PutError `json:"errors,omitempty"`
 }
 
-func (c *Client) getResponse(ctx context.Context, putEndpoint string, datapoints []DataPoint,
+// getResponse sends one already-marshaled /api/put batch body.
+func (c *Client) getResponse(ctx context.Context, putEndpoint, reqBodyCnt string,
 	message *string) (*PutResponse, error) {
-	marshaled, err := json.Marshal(datapoints)
-	if err != nil {
-		*message = fmt.Sprintf("getPutBodyContents error: %s", err)
-		c.logger.Errorf(*message)
-	}
-
-	reqBodyCnt := string(marshaled)
-
 	putResp := PutResponse{}
 
-	if err = c.sendRequest(ctx, http.MethodPost, putEndpoint, reqBodyCnt, &putResp); err != nil {
+	if err := c.sendRequest(ctx, http.MethodPost, putEndpoint, reqBodyCnt, &putResp); err != nil {
 		*message = fmt.Sprintf("error processing Put request at url %q: %s", putEndpoint, err)
-		return nil, err
+		// Return the parsed body too: a 400 with ?details carries the
+		// per-point failed/errors result the caller needs to see.
+		return &putResp, err
 	}
 
 	return &putResp, nil

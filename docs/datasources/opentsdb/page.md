@@ -12,9 +12,11 @@ nextjs:
 ## Configuration
 To connect to `OpenTSDB`, you need to provide the following environment variables:
 - `HOSTS`: The hostname or IP address of your OpenTSDB server.
-- `MAXCONTENTLENGTH`: Max length of the request body in bytes.
-- `MAXPUTPOINTSNUM`: Max number of data points that can be sent in a single `PUT` request.
-- `DETECTDELTANUM`: The number of data points that OpenTSDB looks at to spot unusual time gaps.
+- `MAXCONTENTLENGTH`: Max length of one `/api/put` request body in bytes. A large put is split into batches that fit, though a single data point is always sent even if it alone is longer. Defaults to `40960` when unset or not positive.
+- `MAXPUTPOINTSNUM`: Max number of data points sent in a single `/api/put` request. A large put is split into batches of at most this many points. Defaults to `75` when unset or not positive.
+- `DETECTDELTANUM`: Step used to shrink a batch whose body is still longer than `MAXCONTENTLENGTH`: the batch drops this many points at a time until it fits. Defaults to `3` when unset or not positive.
+
+These three are `int` fields on `opentsdb.Config`, so parse them from the string config values, as in the example below. Leaving one at `0` uses its default.
 
 ## Setup
 GoFr supports injecting OpenTSDB to facilitate interaction with OpenTSDB's REST APIs.
@@ -118,6 +120,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"strconv"
 	"time"
 	"gofr.dev/pkg/gofr"
 	"gofr.dev/pkg/gofr/datasource/opentsdb"
@@ -126,12 +129,18 @@ import (
 func main() {
 	app := gofr.New()
 
+	// The batch limits are int fields, so parse them from config strings.
+	// A missing or invalid value parses to 0, which uses the default.
+	maxContentLength, _ := strconv.Atoi(app.Config.Get("MAXCONTENTLENGTH"))
+	maxPutPointsNum, _ := strconv.Atoi(app.Config.Get("MAXPUTPOINTSNUM"))
+	detectDeltaNum, _ := strconv.Atoi(app.Config.Get("DETECTDELTANUM"))
+
 	// Initialize OpenTSDB connection
 	app.AddOpenTSDB(opentsdb.New(opentsdb.Config{
 		Host:             app.Config.Get("HOST"),
-		MaxContentLength: app.Config.Get("MAXCONTENTLENGTH"),
-		MaxPutPointsNum:  app.Config.Get("MAXPUTPOINTSNUM"),
-		DetectDeltaNum:   app.Config.Get("DETECTDELTANUM"),
+		MaxContentLength: maxContentLength,
+		MaxPutPointsNum:  maxPutPointsNum,
+		DetectDeltaNum:   detectDeltaNum,
 	}))
 
 	// Register routes

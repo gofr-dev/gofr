@@ -5,6 +5,7 @@ package opentsdb
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -97,7 +98,7 @@ type Config struct {
 
 	// The maximal body content length per /api/put method to insert datapoints
 	// into opentsdb.
-	// This value is optional, and if it is not set, client.defaultMaxPutPointsNum
+	// This value is optional, and if it is not set, client.defaultMaxContentLength
 	// will be used in the opentsdb client.
 	MaxContentLength int
 }
@@ -221,20 +222,130 @@ func (c *Client) PutDataPoints(ctx context.Context, datas any, queryParam string
 		putEndpoint = fmt.Sprintf("%s?%s", putEndpoint, queryParam)
 	}
 
-	tempResp, err := c.getResponse(ctx, putEndpoint, datapoints, &message)
+	*putResp = PutResponse{}
+
+	bodies, err := c.putBatches(datapoints)
 	if err != nil {
+		message = fmt.Sprintf("getPutBodyContents error: %s", err)
 		return err
 	}
 
-	if len(tempResp.Errors) > 0 {
-		return parsePutErrorMsg(tempResp)
+	// Send every batch: one batch with a bad point, or an empty 204 reply
+	// that reads as an error, must not lose the points in later batches.
+	// Only an unreachable server stops the loop early.
+	var errs []error
+
+	for _, body := range bodies {
+		tempResp, err := c.getResponse(ctx, putEndpoint, body, &message)
+		if tempResp != nil {
+			putResp.Success += tempResp.Success
+			putResp.Failed += tempResp.Failed
+			putResp.Errors = append(putResp.Errors, tempResp.Errors...)
+		}
+
+		if err != nil {
+			errs = append(errs, err)
+
+			var urlErr *url.Error
+			if errors.As(err, &urlErr) {
+				break
+			}
+		}
+	}
+
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+
+	if len(putResp.Errors) > 0 {
+		return parsePutErrorMsg(putResp)
 	}
 
 	status = statusSuccess
 	message = fmt.Sprintf("put request to url %q processed successfully", putEndpoint)
-	*putResp = *tempResp
 
 	return nil
+}
+
+// putBatches splits datapoints into /api/put request bodies so no request
+// carries more than MaxPutPointsNum points or a body longer than
+// MaxContentLength bytes. DetectDeltaNum is the step used to shrink a batch
+// that is still too long. A single point is always sent, even if it alone
+// exceeds the length limit. Each point is marshaled once and the batch body
+// is assembled from those bytes, so sending a batch marshals nothing again.
+func (c *Client) putBatches(datapoints []DataPoint) ([]string, error) {
+	maxPoints := c.config.MaxPutPointsNum
+	if maxPoints <= 0 {
+		maxPoints = defaultMaxPutPointsNum
+	}
+
+	maxLength := c.config.MaxContentLength
+	if maxLength <= 0 {
+		maxLength = defaultMaxContentLength
+	}
+
+	delta := c.config.DetectDeltaNum
+	if delta <= 0 {
+		delta = defaultDetectDeltaNum
+	}
+
+	pointBodies := make([][]byte, len(datapoints))
+
+	for i, datapoint := range datapoints {
+		body, err := json.Marshal(datapoint)
+		if err != nil {
+			return nil, err
+		}
+
+		pointBodies[i] = body
+	}
+
+	var batches []string
+
+	for start := 0; start < len(pointBodies); {
+		n := min(maxPoints, len(pointBodies)-start)
+
+		for n > 1 && batchBodyLength(pointBodies[start:start+n]) > maxLength {
+			n -= delta
+			if n < 1 {
+				n = 1
+			}
+		}
+
+		batches = append(batches, batchBody(pointBodies[start:start+n]))
+		start += n
+	}
+
+	return batches, nil
+}
+
+// batchBodyLength is the length of the JSON array body for these points:
+// brackets, the point bodies, and a comma between each pair.
+func batchBodyLength(pointBodies [][]byte) int {
+	length := 2 + len(pointBodies) - 1
+
+	for _, body := range pointBodies {
+		length += len(body)
+	}
+
+	return length
+}
+
+func batchBody(pointBodies [][]byte) string {
+	buffer := bytes.NewBuffer(make([]byte, 0, batchBodyLength(pointBodies)))
+	buffer.WriteByte('[')
+
+	for i, body := range pointBodies {
+		if i > 0 {
+			buffer.WriteByte(',')
+		}
+
+		buffer.Write(body)
+	}
+
+	buffer.WriteByte(']')
+
+	return buffer.String()
 }
 
 func (c *Client) QueryDataPoints(ctx context.Context, parameters, resp any) error {
