@@ -3,6 +3,7 @@ package sqs
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -804,12 +805,20 @@ func TestClient_CloseCancelsPendingRetry(t *testing.T) {
 	require.True(t, client.isRetrying.Load(), "expected initial connection failure to start retry goroutine")
 	require.False(t, client.isConnected())
 
+	client.retryMu.Lock()
+	done := client.retryDone
+	client.retryMu.Unlock()
+	require.NotNil(t, done)
+
 	require.NoError(t, client.Close())
 	assert.False(t, client.isRetrying.Load(), "expected Close() to stop pending retry goroutine")
 	assert.False(t, client.isConnected())
 
-	// Wait longer than defaultRetryDuration to confirm no retry fires after Close().
-	time.Sleep(defaultRetryDuration + 200*time.Millisecond)
+	select {
+	case <-done:
+	default:
+		t.Fatal("Close returned before the retry goroutine exited")
+	}
 
 	assert.Equal(t, int32(1), requests.Load(), "expected no SQS requests after Close()")
 	assert.False(t, client.isConnected(), "expected client to remain disconnected after Close()")
@@ -820,4 +829,83 @@ func TestClient_CloseCancelsPendingRetry(t *testing.T) {
 	assert.Equal(t, int32(2), requests.Load())
 
 	require.NoError(t, client.Close())
+}
+
+func TestClient_CloseCancelsInFlightRetry(t *testing.T) {
+	isolateAWSEnv(t)
+
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	release := make(chan struct{})
+
+	var requests atomic.Int32
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-amz-json-1.0")
+
+		switch requests.Add(1) {
+		case 1:
+			w.WriteHeader(http.StatusBadRequest)
+		case 2:
+			// Drain the body so the server can observe the client disconnect.
+			_, _ = io.Copy(io.Discard, r.Body)
+
+			close(started)
+
+			select {
+			case <-r.Context().Done():
+				close(canceled)
+			case <-release:
+			}
+
+			return
+		}
+
+		_, _ = w.Write([]byte("{}"))
+	}))
+	t.Cleanup(server.Close)
+
+	client := New(&Config{
+		Region:          "us-east-1",
+		Endpoint:        server.URL,
+		AccessKeyID:     "test",
+		SecretAccessKey: "test",
+	})
+	client.UseLogger(NewMockLogger())
+	t.Cleanup(func() { _ = client.Close() })
+	t.Cleanup(func() { close(release) })
+	client.Connect()
+
+	waitForRetrySignal(t, started, defaultRetryDuration+5*time.Second, "retry did not reach ListQueues")
+
+	closed := make(chan error, 1)
+
+	go func() { closed <- client.Close() }()
+
+	waitForRetrySignal(t, canceled, 2*time.Second, "Close did not cancel the in-flight ListQueues request")
+
+	select {
+	case err := <-closed:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not return after cancellation")
+	}
+
+	require.False(t, client.isRetrying.Load())
+	require.False(t, client.isConnected())
+
+	client.Connect()
+	require.True(t, client.isConnected())
+	assert.Equal(t, int32(3), requests.Load())
+	require.NoError(t, client.Close())
+}
+
+func waitForRetrySignal(t *testing.T, signal <-chan struct{}, timeout time.Duration, message string) {
+	t.Helper()
+
+	select {
+	case <-signal:
+	case <-time.After(timeout):
+		t.Fatal(message)
+	}
 }

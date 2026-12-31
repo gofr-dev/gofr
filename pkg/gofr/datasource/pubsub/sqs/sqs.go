@@ -66,6 +66,7 @@ type Client struct {
 	cacheMu       sync.RWMutex
 
 	connMu      sync.Mutex
+	retryMu     sync.Mutex // Guards retryCancel and retryDone, never held during network I/O.
 	retryCancel context.CancelFunc
 	retryDone   chan struct{}
 	isRetrying  atomic.Bool
@@ -108,12 +109,12 @@ func (c *Client) UseTracer(tracer any) {
 // stopRetry cancels any running retry goroutine and waits for it to exit.
 // Callers must NOT hold c.connMu when calling stopRetry.
 func (c *Client) stopRetry() {
-	c.connMu.Lock()
+	c.retryMu.Lock()
 	cancel := c.retryCancel
 	done := c.retryDone
 	c.retryCancel = nil
 	c.retryDone = nil
-	c.connMu.Unlock()
+	c.retryMu.Unlock()
 
 	if cancel != nil {
 		cancel()
@@ -171,8 +172,11 @@ func (c *Client) Connect() {
 		if c.isRetrying.CompareAndSwap(false, true) {
 			retryCtx, cancel := context.WithCancel(context.Background())
 			done := make(chan struct{})
+
+			c.retryMu.Lock()
 			c.retryCancel = cancel
 			c.retryDone = done
+			c.retryMu.Unlock()
 
 			go c.retryConnect(retryCtx, done)
 		}
