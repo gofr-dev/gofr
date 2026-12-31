@@ -156,7 +156,7 @@ func newGRPCServer(c *container.Container, port int, cfg config.Config) (*grpcSe
 	// client gets the generic one. Off leaves the chain as it was.
 	if errhide.Enabled() {
 		middleware = append(middleware, hideErrorsUnaryInterceptor())
-		streamMiddleware = append(streamMiddleware, hideErrorsStreamInterceptor(c.Logger))
+		streamMiddleware = append(streamMiddleware, hideErrorsStreamInterceptor())
 	}
 
 	middleware = append(middleware,

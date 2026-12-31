@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
+	"errors"
 	"testing"
 	"time"
 
@@ -19,6 +20,8 @@ import (
 	"gofr.dev/pkg/gofr/container"
 	auth "gofr.dev/pkg/gofr/http/middleware"
 )
+
+var errUnauthenticated = errors.New("unauthenticated")
 
 type mockKeyProvider struct {
 	key *rsa.PublicKey
@@ -535,4 +538,71 @@ func TestOAuthUnaryInterceptor_TokenWithoutKid(t *testing.T) {
 			}
 		})
 	}
+}
+
+type fakeStream struct {
+	grpc.ServerStream
+}
+
+func (*fakeStream) Context() context.Context { return context.Background() }
+
+// Health Check and Watch skip auth so probes work without credentials. Reflection,
+// SetServingStatus and normal methods still require it.
+func TestAuthInterceptors_HealthExempt(t *testing.T) {
+	validator := func(_ context.Context) (any, error) {
+		return nil, errUnauthenticated
+	}
+
+	type ctxKey string
+
+	unary := NewAuthUnaryInterceptor(validator, ctxKey("identity"))
+	handler := func(_ context.Context, _ any) (any, error) { return "ok", nil }
+
+	for _, method := range []string{
+		"/grpc.health.v1.Health/Check",
+		"/grpc.health.v1.Health/Watch",
+	} {
+		resp, err := unary(context.Background(), nil, &grpc.UnaryServerInfo{FullMethod: method}, handler)
+		require.NoError(t, err, method)
+		assert.Equal(t, "ok", resp, method)
+	}
+
+	for _, method := range []string{
+		"/grpc.health.v1.Health/SetServingStatus",
+		"/grpc.reflection.v1.ServerReflection/ServerReflectionInfo",
+		"/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo",
+		"/test.Service/Method",
+	} {
+		_, err := unary(context.Background(), nil, &grpc.UnaryServerInfo{FullMethod: method}, handler)
+		require.ErrorIs(t, err, errUnauthenticated, method)
+	}
+
+	// A nil info must not panic; it just goes through auth.
+	_, err := unary(context.Background(), nil, nil, handler)
+	require.ErrorIs(t, err, errUnauthenticated)
+}
+
+func TestAuthStreamInterceptor_HealthWatchExempt(t *testing.T) {
+	validator := func(_ context.Context) (any, error) {
+		return nil, errUnauthenticated
+	}
+
+	type ctxKey string
+
+	stream := NewAuthStreamInterceptor(validator, ctxKey("identity"))
+	handler := func(_ any, _ grpc.ServerStream) error { return nil }
+
+	err := stream(nil, &fakeStream{}, &grpc.StreamServerInfo{FullMethod: "/grpc.health.v1.Health/Watch"}, handler)
+	require.NoError(t, err)
+
+	for _, method := range []string{
+		"/grpc.reflection.v1.ServerReflection/ServerReflectionInfo",
+		"/test.Service/Stream",
+	} {
+		err = stream(nil, &fakeStream{}, &grpc.StreamServerInfo{FullMethod: method}, handler)
+		require.ErrorIs(t, err, errUnauthenticated, method)
+	}
+
+	err = stream(nil, &fakeStream{}, nil, handler)
+	require.ErrorIs(t, err, errUnauthenticated)
 }

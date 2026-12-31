@@ -4,6 +4,7 @@ package grpc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -115,7 +116,7 @@ func StreamObservabilityInterceptor(logger Logger, metrics Metrics) grpc.StreamS
 
 		// Process the stream
 		err := handler(srv, wrappedStream)
-		if err != nil && isServerError(err) {
+		if err != nil && !errors.Is(err, context.Canceled) && isServerError(err) {
 			logger.Errorf("error while handling gRPC request to method %q: %q", info.FullMethod, err)
 		}
 

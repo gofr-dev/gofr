@@ -23,6 +23,8 @@ By default, the authentication middleware exempts every path under `/.well-known
 - `/.well-known/health` — readiness/health probe with the aggregate service status
 - `/.well-known/swagger` — Swagger UI (when an `openapi.json` is present in `static/`)
 
+For gRPC, the health methods `Health/Check` and `Health/Watch` are exempt for the same reason: probes cannot send credentials. Everything else requires auth, including gRPC reflection and `Health/SetServingStatus`.
+
 `/.well-known/health` returns only `{"name", "status"}` — no hosts, ports, credentials, or per-datasource detail — so it is safe to leave unauthenticated for probes. If you still want it off the public internet, scope its visibility at the network layer (private listener, mesh policy, or ingress rule) rather than expecting the auth middleware to gate it — the framework will not.
 
 ## 1. Basic Auth

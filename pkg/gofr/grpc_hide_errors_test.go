@@ -5,6 +5,7 @@ package gofr
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -15,7 +16,6 @@ import (
 
 	"gofr.dev/pkg/gofr/config"
 	"gofr.dev/pkg/gofr/container"
-	"gofr.dev/pkg/gofr/logging"
 	"gofr.dev/pkg/gofr/testutil"
 )
 
@@ -78,7 +78,7 @@ func TestGRPC_HideErrorsStreamInterceptor(t *testing.T) {
 		var err error
 
 		logs := testutil.StderrOutputForFunc(func() {
-			interceptor := hideErrorsStreamInterceptor(logging.NewMockLogger(logging.DEBUG))
+			interceptor := hideErrorsStreamInterceptor()
 
 			err = interceptor(nil, incomingStream{ctx: t.Context()}, &grpc.StreamServerInfo{FullMethod: "/svc/Watch"},
 				func(any, grpc.ServerStream) error { return tc.err })
@@ -86,10 +86,9 @@ func TestGRPC_HideErrorsStreamInterceptor(t *testing.T) {
 
 		assertGRPCHidden(t, tc, err)
 
-		if !tc.kept {
-			assert.Contains(t, logs, tc.err.Error(), "%s: the original error must be logged", tc.desc)
-			assert.Contains(t, logs, "/svc/Watch", "%s: the log must name the method", tc.desc)
-		}
+		// Logging the original error is observability's job; this interceptor stays silent
+		// so the error is not logged twice in the full chain.
+		assert.Empty(t, logs, "%s: hide-errors must not log", tc.desc)
 	}
 }
 
@@ -135,25 +134,30 @@ func TestGRPC_HideErrorsUnaryOutermost(t *testing.T) {
 }
 
 // TestGRPC_HideErrorsStreamOutermost checks the stream interceptor sits outside stream observability:
-// observability logs the code of the original error (Unknown), not the replaced one (Internal).
+// observability logs the code of the original error (Unknown), not the replaced one (Internal), and
+// the original error is logged exactly once.
 func TestGRPC_HideErrorsStreamOutermost(t *testing.T) {
 	hideErrors(t, true)
 
 	var err error
 
+	stderr := ""
 	logs := testutil.StdoutOutputForFunc(func() {
-		c := container.NewContainer(config.NewMockConfig(nil))
+		stderr = testutil.StderrOutputForFunc(func() {
+			c := container.NewContainer(config.NewMockConfig(nil))
 
-		g, gErr := newGRPCServer(c, testutil.GetFreePort(t), config.NewMockConfig(nil))
-		require.NoError(t, gErr)
+			g, gErr := newGRPCServer(c, testutil.GetFreePort(t), config.NewMockConfig(nil))
+			require.NoError(t, gErr)
 
-		err = chainedStream(g.streamInterceptors)(nil, incomingStream{ctx: t.Context()},
-			&grpc.StreamServerInfo{FullMethod: "/svc/Watch", IsServerStream: true},
-			func(any, grpc.ServerStream) error { return errDriverDetail })
+			err = chainedStream(g.streamInterceptors)(nil, incomingStream{ctx: t.Context()},
+				&grpc.StreamServerInfo{FullMethod: "/svc/Watch", IsServerStream: true},
+				func(any, grpc.ServerStream) error { return errDriverDetail })
+		})
 	})
 
 	assert.Equal(t, codes.Internal, status.Code(err))
 	assert.Contains(t, logs, `"statusCode":2`, "observability must see the original (Unknown) error")
+	assert.Equal(t, 1, strings.Count(logs+stderr, errDriverDetail.Error()), "original error must be logged exactly once")
 }
 
 // chainedStream composes stream interceptors the way grpc.ChainStreamInterceptor does: the first is outermost.

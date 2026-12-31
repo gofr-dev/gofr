@@ -862,9 +862,9 @@ func TestEnableAPIKeyAuth_EmptyKeyGRPCFailClosed(t *testing.T) {
 	}
 }
 
-// grpcHealthClient serves the app's gRPC server on an in-memory listener and returns a health
-// client connected to it.
-func grpcHealthClient(t *testing.T, app *App) grpc_health_v1.HealthClient {
+// grpcClientConn serves the app's gRPC server on an in-memory listener and returns a client
+// connection to it.
+func grpcClientConn(t *testing.T, app *App) *grpc.ClientConn {
 	t.Helper()
 
 	srv, err := app.grpcServer.ensureServer()
@@ -883,11 +883,50 @@ func grpcHealthClient(t *testing.T, app *App) grpc_health_v1.HealthClient {
 
 	t.Cleanup(func() { _ = conn.Close() })
 
-	return grpc_health_v1.NewHealthClient(conn)
+	return conn
+}
+
+// grpcHealthClient returns a health client connected to the app's gRPC server.
+func grpcHealthClient(t *testing.T, app *App) grpc_health_v1.HealthClient {
+	t.Helper()
+
+	return grpc_health_v1.NewHealthClient(grpcClientConn(t, app))
+}
+
+// echoServiceDesc is a normal service with one unary and one server-streaming method, written
+// by hand so no generated code is needed.
+func echoServiceDesc() *grpc.ServiceDesc {
+	return &grpc.ServiceDesc{
+		ServiceName: "gofr.test.Echo",
+		HandlerType: (*any)(nil),
+		Methods: []grpc.MethodDesc{{
+			MethodName: "Unary",
+			Handler: func(srv any, ctx context.Context, dec func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
+				in := new(emptypb.Empty)
+				if err := dec(in); err != nil {
+					return nil, err
+				}
+
+				info := &grpc.UnaryServerInfo{Server: srv, FullMethod: "/gofr.test.Echo/Unary"}
+
+				return interceptor(ctx, in, info, func(context.Context, any) (any, error) {
+					return &emptypb.Empty{}, nil
+				})
+			},
+		}},
+		Streams: []grpc.StreamDesc{{
+			StreamName:    "Stream",
+			ServerStreams: true,
+			Handler: func(_ any, ss grpc.ServerStream) error {
+				return ss.SendMsg(&emptypb.Empty{})
+			},
+		}},
+	}
 }
 
 // TestApp_EnableAuthAfterRegisterService pins that authentication enabled after a gRPC service is
-// registered still guards its unary and stream RPCs, as it does when enabled first.
+// registered still guards its unary and stream RPCs, as it does when enabled first. Health
+// Check and Watch stay open so probes work without credentials.
 func TestApp_EnableAuthAfterRegisterService(t *testing.T) {
 	tests := []struct {
 		desc   string
@@ -939,22 +978,37 @@ func TestApp_EnableAuthAfterRegisterService(t *testing.T) {
 			t.Setenv("HTTP_PORT", strconv.Itoa(testutil.GetFreePort(t)))
 
 			app := New()
+			desc := echoServiceDesc()
+			app.RegisterService(desc, struct{}{})
 			app.RegisterService(&grpc_health_v1.Health_ServiceDesc, health.NewServer())
 			tc.enable(app)
 
-			client := grpcHealthClient(t, app)
+			conn := grpcClientConn(t, app)
+			client := grpc_health_v1.NewHealthClient(conn)
 
-			_, err := client.Check(t.Context(), &grpc_health_v1.HealthCheckRequest{})
+			err := conn.Invoke(t.Context(), "/gofr.test.Echo/Unary", &emptypb.Empty{}, &emptypb.Empty{})
 			assert.Equal(t, codes.Unauthenticated, status.Code(err), "unary call without credentials")
+
+			stream, err := conn.NewStream(t.Context(), &desc.Streams[0], "/gofr.test.Echo/Stream")
+			require.NoError(t, err)
+			assert.Equal(t, codes.Unauthenticated, status.Code(stream.RecvMsg(&emptypb.Empty{})),
+				"stream call without credentials")
+
+			err = conn.Invoke(metadata.NewOutgoingContext(t.Context(), tc.creds),
+				"/gofr.test.Echo/Unary", &emptypb.Empty{}, &emptypb.Empty{})
+			assert.Equal(t, tc.expRPC, status.Code(err), "unary call with credentials")
+
+			// Health probes cannot send credentials, so Check and Watch work without a login.
+			resp, err := client.Check(t.Context(), &grpc_health_v1.HealthCheckRequest{})
+			require.NoError(t, err, "health check without credentials")
+			assert.Equal(t, grpc_health_v1.HealthCheckResponse_SERVING, resp.GetStatus())
 
 			watch, err := client.Watch(t.Context(), &grpc_health_v1.HealthCheckRequest{})
 			require.NoError(t, err)
 
-			_, err = watch.Recv()
-			assert.Equal(t, codes.Unauthenticated, status.Code(err), "stream call without credentials")
-
-			_, err = client.Check(metadata.NewOutgoingContext(t.Context(), tc.creds), &grpc_health_v1.HealthCheckRequest{})
-			assert.Equal(t, tc.expRPC, status.Code(err), "unary call with credentials")
+			resp, err = watch.Recv()
+			require.NoError(t, err, "health watch without credentials")
+			assert.Equal(t, grpc_health_v1.HealthCheckResponse_SERVING, resp.GetStatus())
 		})
 	}
 }

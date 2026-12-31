@@ -2,7 +2,6 @@ package middleware
 
 import (
 	"context"
-	"strings"
 
 	"google.golang.org/grpc"
 )
@@ -26,21 +25,21 @@ func (w *wrappedStream) Context() context.Context {
 type AuthValidator func(ctx context.Context) (any, error)
 
 // isAuthExempt reports whether a method is served without credentials. Health probes cannot
-// send credentials, and reflection is how tools discover the service; both are exempt, the
-// same way HTTP auth skips /.well-known/ paths. SetServingStatus still requires auth.
+// send credentials, so Check and Watch are exempt. Everything else requires auth, including
+// reflection and Health/SetServingStatus.
 func isAuthExempt(fullMethod string) bool {
 	switch fullMethod {
 	case "/grpc.health.v1.Health/Check", "/grpc.health.v1.Health/Watch":
 		return true
 	default:
-		return strings.HasPrefix(fullMethod, "/grpc.reflection.")
+		return false
 	}
 }
 
 // NewAuthUnaryInterceptor creates a unary interceptor using the provided validator and auth method.
 func NewAuthUnaryInterceptor(validator AuthValidator, method any) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		if isAuthExempt(info.FullMethod) {
+		if info != nil && isAuthExempt(info.FullMethod) {
 			return handler(ctx, req)
 		}
 
@@ -56,7 +55,7 @@ func NewAuthUnaryInterceptor(validator AuthValidator, method any) grpc.UnaryServ
 // NewAuthStreamInterceptor creates a stream interceptor using the provided validator and auth method.
 func NewAuthStreamInterceptor(validator AuthValidator, method any) grpc.StreamServerInterceptor {
 	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-		if isAuthExempt(info.FullMethod) {
+		if info != nil && isAuthExempt(info.FullMethod) {
 			return handler(srv, ss)
 		}
 

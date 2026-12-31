@@ -471,6 +471,22 @@ func TestStreamObservabilityInterceptor_WithError(t *testing.T) {
 	require.Error(t, err)
 }
 
+// A client that leaves mid-stream is not a server error: no ERROR log on disconnect.
+func TestStreamObservabilityInterceptor_ContextCanceledNotLogged(t *testing.T) {
+	mockLogger, mockMetrics, ctrl := createMocks(t)
+	defer ctrl.Finish()
+
+	interceptor := StreamObservabilityInterceptor(mockLogger, mockMetrics)
+	info := &grpc.StreamServerInfo{FullMethod: "/test.Service/Stream", IsServerStream: true}
+	handler := func(_ any, _ grpc.ServerStream) error { return context.Canceled }
+
+	mockLogger.EXPECT().Info(gomock.Any()).Times(1)
+	mockMetrics.EXPECT().RecordHistogram(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(1)
+
+	err := interceptor(nil, &mockServerStream{}, info, handler)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
 func TestInitializeSpanContext_NoSpanCreated(t *testing.T) {
 	tests := []struct {
 		name string
